@@ -1,0 +1,2 @@
+# Pointing Interaction Repo
+A collection of tools to enable pointing interactions, recognising and supporting different pointing postures, utilise probabilistic reasoning to increase accuracy and enable casual pointing interaction, and tools/questionnaires to evaluate the tools.
