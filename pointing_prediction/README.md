@@ -16,13 +16,13 @@ Potential features to utilise in Probabilities Density Functions, for predicting
     - Interaction Intent Metrics?
         - RIDS wrist movement model to infer intent from gesture movement?
         - Gaze behaviour based intent inference (Requires gaze tracking)
-    - 
     - Gaze Fixation History\
         What is the decay? Need to recompute fixation relative positions as user move (requires depth)\ 
         Also requires gaze tracking...
     - Pointing Pose\ 
         What to encode?\
-        Does pose influence what users may be interacting with?
+        Does pose influence what users may be interacting with?\
+        Will require training with dropout and ablation to test performance where some body pose is not trackable.
         - Velocity and Acceleration?
         - Pose relative to body
         - gesture class

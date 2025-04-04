@@ -7,4 +7,12 @@ As such we will need to provide a method to track the hand around the HMD, regar
 - Meta Quest Pro?
 - LeapMotion Controller 1 (maybe 2?)
 
-Need to determine how to integrate the additional hand tracking hardware onto and into the HMD.
+
+## Outstanding Questions:
+- Verify hand-tracking FoV of chosen HMD, as may require additional hardware to track out-of-view and casual gestures.
+    - Need to determine how to integrate the additional hand tracking hardware onto and into the HMD.
+    - For the leap motion, do we get any arm pose, or just hand? \
+        May require IK comp to get any arm pose for behaviour classification, which may mean we lose behaviour classification for subsequent pointing detection and prediction...
+- Can we run ML on-device, or will we need to run a service on a machine the HMD is tethered to, and communicate data between devices?
+    - Looks like can run ML models via UnrealEngine, if they'be been exported in the ONNX format.\
+        Unsure about Unity. Looks like there is some ML/AI agents, but need to investigate further.
