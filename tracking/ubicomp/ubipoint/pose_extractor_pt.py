@@ -32,39 +32,23 @@ print(torch.cuda.is_available())
 # cap = cv.VideoCapture('E:/PhD/pilot_data/2023-11-14_Precise_Single_Focused/Task 1_Miqus_13_30797.avi')
 
 landmarks = {
-    0 : "nose",
-    1 : "left eye (inner)",
-    2 : "left eye",
-    3 : "left eye (outer)",
-    4 : "right eye (inner)",
-    5 : "right eye",
-    6 : "right eye (outer)",
-    7 : "left ear",
-    8 : "right ear",
-    9 : "mouth (left)",
-    10 : "mouth (right)",
-    11 : "left shoulder",
-    12 : "right shoulder",
-    13 : "left elbow",
-    14 : "right elbow",
-    15 : "left wrist",
-    16 : "right wrist",
-    17 : "left pinky",
-    18 : "right pinky",
-    19 : "left index",
-    20 : "right index",
-    21 : "left thumb",
-    22 : "right thumb",
-    23 : "left hip",
-    24 : "right hip",
-    25 : "left knee",
-    26 : "right knee",
-    27 : "left ankle",
-    28 : "right ankle",
-    29 : "left heel",
-    30 : "right heel",
-    31 : "left foot index",
-    32 : "right foot index"
+    0 :  ("nose", (100, 100, 255), "head"),
+    1 :  ("left eye", (100, 100, 255), "head"),
+    2 :  ("right eye", (100, 100, 255), "head"),
+    3 :  ("left ear", (100, 100, 255), "head"),
+    4 :  ("right ear", (100, 100, 255), "head"),
+    5 :  ("left shoulder", (255, 100, 100), "l_arm"),
+    6 :  ("right shoulder", (100, 255, 100), "r_arm"),
+    7 :  ("left elbow", (255, 100, 100), "l_arm"),
+    8 :  ("right elbow", (100, 255, 100), "r_arm"),
+    9 :  ("left wrist", (255, 100, 100), "l_arm"),
+    10 : ("right wrist", (100, 255, 100), "r_arm"),
+    11 : ("left hip", (100, 100, 100), "l_leg"),
+    12 : ("right hip", (100, 100, 100), "r_leg"),
+    13 : ("left knee", (100, 100, 100), "l_leg"),
+    14 : ("right knee", (100, 100, 100), "r_leg"),
+    15 : ("left ankle", (100, 100, 100), "l_leg"),
+    16 : ("right ankle", (100, 100, 100), "r_leg")
 }
 
 def get_pose(frame, inferencer, show):
@@ -116,7 +100,6 @@ def main():
     frame_timestamp_ms = int(frame_idx * frame_length)
     seek_success = cap.set(cv.CAP_PROP_POS_FRAMES, 6100)
     print(f"Seek to frame: {frame_idx} was successful: {seek_success}")
-    ret, frame = cap.read()
     vis = VISUALIZERS.build(pose_estimator.cfg.visualizer)
     with Progress() as p_bar:
         c_task = p_bar.add_task(f"Extracting Pose Data", total=frame_count-frame_idx)
@@ -131,6 +114,7 @@ def main():
                 print("Can't receive frame (stream end?). Exiting ...")
                 break
             # print("Scheduling Task")
+            print(f"Frame Dim: {frame.shape}")
 
             det_result = inference_detector(detector, frame)
             pred_instance = det_result.pred_instances.cpu().numpy()
@@ -138,7 +122,7 @@ def main():
             bboxes = pred_instance.bboxes
             bboxes = bboxes[pred_instance.scores > 0.8]
             pose_est_results = inference_topdown(pose_estimator, frame, bboxes)
-            if True: #frame_idx>6000:
+            if frame_idx % 100 == 0: #frame_idx>6000:
                 # vis = Pose3dLocalVisualizer(backend='opencv')
                 for idx, pose_est_result in enumerate(pose_est_results):
                     pose_est_result.track_id = pose_est_results[idx].get('track_id', 1e4)
@@ -152,16 +136,49 @@ def main():
                     if keypoints.ndim == 4:
                         keypoints = np.squeeze(keypoints, axis=1)
 
-                    keypoints = -keypoints[..., [0, 2, 1]]
-
+                    print(pose_est_results[idx])
+                    # keypoints = -keypoints[..., [0, 2, 1]] # eh?
+                    print(keypoints)
                     # # rebase height (z-axis)
                     # if not args.disable_rebase_keypoint:
                     #     keypoints[..., 2] -= np.min(
                     #         keypoints[..., 2], axis=-1, keepdims=True)
-
-                    pose_est_results[idx].pred_instances.keypoints = keypoints
+                    # pose_est_results[idx].pred_instances.keypoints = keypoints
+                    world_markers = np.zeros((len(landmarks), 3))
+                    segments = []
+                    scores = []
+                    max_depth = np.min(keypoints[0][:, 2])
+                    min_depth = np.max(keypoints[0][:, 2])
+                    depth_range = min_depth - max_depth
+                    for i, lm_idx in enumerate(landmarks.keys()):
+                        lm = keypoints[0][lm_idx]
+                        depth = int(((lm[2]-max_depth)/depth_range) * 5) + 1  # Clip z to between -1.0 and 1.0
+                        # print(depth)
+                        colour = landmarks[lm_idx][1] #(int(255 * (1 - depth)), 0, int(255 * depth))  # Red for close, blue for far
+                        world_markers[i] = lm
+                        # Map depth value to color
+                        # Convert landmark positions to pixel coordinates
+                        # h, w, _ = frame.shape
+                        
+                        score = pose_est_results[idx].pred_instances.keypoint_scores[0][lm_idx]
+                        scores.append(score)
+                        if score > 0.3:
+                            segments.append(landmarks[lm_idx][2])
+                            x_pos = int(pose_est_results[idx].pred_instances.transformed_keypoints[0][lm_idx][0])
+                            y_pos = int(pose_est_results[idx].pred_instances.transformed_keypoints[0][lm_idx][1])
+                            # y_pos = int(lm[1] * h)
+                            cv.circle(frame, (x_pos, y_pos), depth, colour, -1)
+                    scores = np.array(scores)
+                    world_markers = world_markers[(scores>0.3)]
+                    world_markers = pd.DataFrame(world_markers, columns=["X", "Y", "Z"])
+                    world_markers["segment"] = segments
+                    fig = px.scatter_3d(world_markers, x='X', y='Y', z='Z', color="segment")
+                    fig.show()
+                    
+                    cv.imshow(f'frame:  {frame_idx}', frame)
+                    cv.waitKey(0)
                     print(pose_est_results[idx])
-                vis.add_datasample('result', image=frame, data_sample=pose_est_results, det_data_sample=pose_est_results, draw_2d=True, show=True)
+                # vis.add_datasample('result', image=frame, data_sample=pose_est_results, det_data_sample=pose_est_results, draw_2d=True, show=True)
                 # pred_3d_data_samples = merge_data_samples(pose_est_results)
                 # vis.show(backend='opencv')
             frame_idx = frame_idx+1
