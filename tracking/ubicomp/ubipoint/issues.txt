@@ -1,0 +1,14 @@
+rtmpose3d Issues:
+
+
+deprecated torch calls, since been corrected:
+C:\Users\James\anaconda3\envs\ubi\Lib\site-packages\mmdet\models\layers\se_layer.py:158: FutureWarning: `torch.cuda.amp.autocast(args...)` is deprecated. Please use `torch.amp.autocast('cuda', args...)` instead.
+  with torch.cuda.amp.autocast(enabled=False):
+C:\Users\James\anaconda3\envs\ubi\Lib\site-packages\mmdet\models\backbones\csp_darknet.py:118: FutureWarning: `torch.cuda.amp.autocast(args...)` is deprecated. Please use `torch.amp.autocast('cuda', args...)` instead.
+  with torch.cuda.amp.autocast(enabled=False):
+  
+Need to download rtmpose3d project from repo and include in own project to actually use it...
+Also requires setting the python path to it's parent dir to ensure it is able to be used as a module...
+
+bbox default value missing...set them to default to 1
+unsupported operand type(s) for *: 'float' and 'NoneType'

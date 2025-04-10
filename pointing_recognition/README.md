@@ -4,7 +4,12 @@ Model/s to detect when pointing occurs (or is occurring) and to determine the ty
 ## Pointing Detection Model
 Model to detect that a pointing gesture has occurred. Will be utilising ML techniques, as want to learn from data.
 - Long-Short Term Memory (LSTM)
+    - Extension of RNN, where each 'cell' provides a cell state (encoding the longer-term knowledge) alongside the hidden state (recent knowledge).
     - Can we enhance with Attention? Basically letting the model decrease the weights of frames with less relevance to the task, like what's used in LMM, NLP, and Image classification / annotation.
+- Gated Recurrent Unit (GRU)
+    - Similar to LSTM, but without the cell state. These represent long and short-term memory in the same state, determining when the state is updated with different gates. It is simpler, so should be more efficient to train?
+- Temporal Convolution Network (TCN)
+    - Utilise convolutions over time to extract features. Requires data be provided in a sliding window (my original understanding of LSTMs and such). Typically use dilation (e.g. applying kernel over sparse data, leaving gaps between frames, and use of zero padding) to incorporate more data from prior frames to predict output (with an FCN to classify the output). Doesn't 'remember' old data, can only process data within the provided batch of frames. Could maybe utilise with RNN cells, e.g. do convolutions over data taken from the RNN (or derivatives) outputs?
 - Hidden Markov Model (HMM)
 - Gesture Segmentation Techniques + Typical Classification
 - Probably not RL, at least not at this stage.
