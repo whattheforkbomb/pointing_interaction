@@ -1,0 +1,16 @@
+@startuml "Webcam Pointing Processor"
+
+[webcam]
+component MediaPipe {
+    [BodyPoser]
+    [HandPosers]
+}
+
+component Plotly {
+    [WebcamFeed]
+    [EstimatedPose]
+}
+
+webcam -> MediaPipe
+
+@enduml
