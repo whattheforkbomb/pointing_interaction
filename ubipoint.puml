@@ -1,0 +1,68 @@
+@startuml "Pointing Framework"
+
+package "Pointing Sensing" as Sensing {
+
+    package Visualisation {
+
+    }
+
+    package Video {
+        package Input {
+            
+        }
+
+        package Posing {
+
+        }    
+    }
+
+    package Kinect {
+        package Input {
+
+        }
+
+        package Posing {
+
+        }    
+    }
+
+    package Wearables {
+
+    }
+
+    package "MR Headset" as HMD {
+
+    } 
+
+    database "Skeleton Data" as skeleton
+} 
+
+package "Pointing Detection" as Detection {
+    package {
+        [LSTM]
+    }
+
+    package {
+        [HMM]
+    }
+
+    package {
+        [TCN]
+    }
+} 
+
+package "Pointing Prediction" as Prediction {
+    package "Element Prediction" as Element {
+
+    }
+
+    package "Vector Prediction" as Vector {
+
+    }
+
+    package "Voxel Prediction" as Voxel {
+
+    }
+} 
+
+@enduml

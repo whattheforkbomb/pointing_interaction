@@ -1,7 +1,8 @@
 import sys
 # from os.path import realpath, dirname
 # script_root = dirname(dirname(realpath(__file__)))
-sys.path.insert(1, "C:/Users/James/Documents/Dev/pointing_interaction_study/tracking/ubicomp/ubipoint/mmpose_dep/rtmpose3d")
+# sys.path.insert(1, "C:/Users/James/Documents/Dev/pointing_interaction_study/tracking/ubicomp/ubipoint/mmpose_dep/rtmpose3d")
+sys.path.insert(1, "/home/whiff/dev/PhD/pointing_interaction/tracking/ubicomp/ubipoint/mmpose_dep/rtmpose3d")
 
 from mmpose.utils import adapt_mmdet_pipeline
 from mmpose.apis import MMPoseInferencer, init_model, inference_topdown
@@ -68,7 +69,8 @@ def get_next_frame(cap):
 # video_frame_queue = JoinableQueue(1000)
 # processed_queue = 
 def main():
-    cap = cv.VideoCapture('E:/PhD/pilot_data/2023-11-14_Precise_Single_Focused/Task 1_Miqus_13_30797.avi')
+    # cap = cv.VideoCapture('E:/PhD/pilot_data/2023-11-14_Precise_Single_Focused/Task 1_Miqus_12_30793.avi')
+    cap = cv.VideoCapture('/mnt/c/Users/james/Downloads/Task 1_Miqus_12_30793.avi')
     # inferencer = MMPoseInferencer(
     #     pose3d='mmpose_dep/rtmw3d-l_8xb64_cocktail14-384x288.py',
     #     pose3d_weights='mmpose_dep/rtmw3d-l_cock14-0d4ad840_20240422.pth',
@@ -113,6 +115,7 @@ def main():
     frame_timestamp_ms = 0
     frame_idx = 0
     frame_rate = cap.get(cv.CAP_PROP_FPS)
+    print(frame_rate, cap.isOpened())
     frame_length = 1000 / frame_rate
     frame_count = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
     frame_idx = int(0.1*frame_count)
@@ -230,25 +233,25 @@ def main():
                     fig.update_xaxes(range=[min(0, z_c - axis_limit / 2), z_c + axis_limit / 2])
                     fig.show()
 
-                    visualizer.add_datasample(
-                        'result',
-                        frame,
-                        data_sample=pred_3d_data_samples,
-                        det_data_sample=pred_3d_data_samples,
-                        draw_gt=False,
-                        draw_2d=True,
-                        dataset_2d=pose_det_dataset_name,
-                        dataset_3d=pose_det_dataset_name,
-                        show=True,
-                        draw_bbox=True,
-                        kpt_thr=0.3,
-                        convert_keypoint=False,
-                        axis_limit=400,
-                        axis_azimuth=70,
-                        axis_elev=15,
-                        num_instances=len(pose_est_results),
-                        wait_time=0
-                    )
+                    # visualizer.add_datasample(
+                    #     'result',
+                    #     frame,
+                    #     data_sample=pred_3d_data_samples,
+                    #     det_data_sample=pred_3d_data_samples,
+                    #     draw_gt=False,
+                    #     draw_2d=True,
+                    #     dataset_2d=pose_det_dataset_name,
+                    #     dataset_3d=pose_det_dataset_name,
+                    #     show=True,
+                    #     draw_bbox=True,
+                    #     kpt_thr=0.3,
+                    #     convert_keypoint=False,
+                    #     axis_limit=400,
+                    #     axis_azimuth=70,
+                    #     axis_elev=15,
+                    #     num_instances=len(pose_est_results),
+                    #     wait_time=0
+                    # )
                     
                     cv.imshow(f'frame:  {frame_idx}', frame)
                     cv.waitKey(0)

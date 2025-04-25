@@ -1,6 +1,7 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import sys
-sys.path.insert(1, "C:/Users/James/Documents/Dev/pointing_interaction_study/tracking/ubicomp/ubipoint/mmpose_dep/rtmpose3d")
+# sys.path.insert(1, "C:/Users/James/Documents/Dev/pointing_interaction_study/tracking/ubicomp/ubipoint/mmpose_dep/rtmpose3d")
+sys.path.insert(1, "/home/whiff/dev/PhD/pointing_interaction/tracking/ubicomp/ubipoint/mmpose_dep/rtmpose3d/rtmpose3d")
 import logging
 import mimetypes
 import os
