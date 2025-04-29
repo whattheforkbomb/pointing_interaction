@@ -1,0 +1,14 @@
+@startuml "Recognition Networks"
+
+package "Network Cascade" as cascade {
+    collections Frames
+    note top of Frames: "Matrix of features derived from static pose of user, \nwith each column representing a different frame"
+    component "Pointing Detection" as Detection {
+        collections "LSTM cells" as LSTM
+        
+    }
+
+    Frames -> []
+}
+
+@enduml
