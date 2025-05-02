@@ -28,4 +28,17 @@
 # - Only update missing columns / files (unless explicitly forced)
 # - Try to process multiple participants / trials simultaneously
 # - Track progress, to allow an auto-resume in the event of a crash for a given participant / batch
-# - 
+# - Need the main thread to report progress and allow stopping, shift processing to threads which can push to queue to track completion.
+
+
+# 0. Choose augmentations to perform (register them with identifiers (e.g. how to check if already done))
+# 1. Find files (given path)
+# 2. Batch Trials (by participant, condition, or count?)
+# 3. For each trial, 
+#   - load csv
+#   - For each augmentation
+#       - Check if already done
+#       - If not, run through logic for each frame (where applicable)
+#   - Once trial is processed, write output CSV.
+#   - Track progress by sending message to main thread queue
+#       - Write changes to file, to potentially enable a way to skip rerunning trials already processed, in the event of a crash.

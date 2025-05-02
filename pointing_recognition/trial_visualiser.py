@@ -25,4 +25,9 @@ class PointingInteractionVisualiser():
             print("Frame generator has no more output")
             return
         
+        # Each section should be a dictionary of different sets of data
+        #       Element:  name/id, position (in world) and orientation, size?
+        #         Poses:  id/number, skeleton, position of torso in world (probably only going to be the one, but worth expecting multiple)
+        #   Predictions:  id/number of person, within which: id/name of prediction, prediction (element ID, vector, voxel)
         elements, poses, predictions = frame
+        
