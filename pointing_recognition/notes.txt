@@ -1,0 +1,5 @@
+Using an attention layer
+Attention is typically utilised in CNN models (to identify regions of interest), or with encoders (to identify important 'frames' or features).
+It isn't strictly used to identify relevant features, rather determine where in the input provides the most relevance to the prediction.
+I believe it does this by computing an Attention matrix based on the spatial or time-series data, which is then used to 'mask' the data, reducing the weights for irrelevant features/regions/frames.
+It uses a query (the thing you are testing)
