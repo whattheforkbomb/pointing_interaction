@@ -99,7 +99,7 @@ data_dir = None
 metadata_path = None
 TRIAL_RECORDINGS_DIR = "AGGREGATED"
 AUGMENTED_TRIAL_DIR = "AUGMENTED"
-
+NULL = "NULL"
 
 console = Console()
 parser = ArgumentParser(description="Aggregate Data From QTM, Theia, and Target Controller")
@@ -172,6 +172,8 @@ class TrialMetadata():
         ]
         self.active_target_str = f"({self.target[0]}{self.target[1]})[{self.sub_target[-1]}]"
 
+        self.augmented_fname = f"{self.condition[-1]}_{self.idx}_Target-{self.target[0]}{self.target[1]}{self.sub_target[0]}{self.sub_target[1]}{self.sub_target[2]}.csv"
+
         # Pointing Phases
 #           - Start[beginning]: GESTURE_START_DELAY_MS / 10
 #           - Start[end]: Start[beginning] + (INITIAL_BALLISTIC_MS / 10)
@@ -206,79 +208,252 @@ class TrialMetadata():
         md_table.add_row("Gesture Hold", f"{self.pointing_hold[0]} - {self.pointing_hold[1]}")
         md_table.add_row("Gesture End", f"{self.pointing_end[0]} - {self.pointing_end[1]}")
         return md_table
-    
-    def get_recording(self, data_dir):
-        participant_path = [join(data_dir, d) for d in listdir(data_dir) if isdir(join(data_dir, d)) and self.participant in d]
+
+class TrialAugmenter():
+    def get_participant_dir(self, trial_metadata):
+        participant_path = [join(self.data_dir, d) for d in listdir(self.data_dir) if isdir(join(self.data_dir, d)) and trial_metadata.participant in d]
         if len(participant_path) < 1:
-            console.print(f"[red]Unable to locate trial recording for: {self.participant} - {self.recording_fname}[/red]")
+            console.print(f"[red]Unable to locate trial recording for: {trial_metadata.participant} - {trial_metadata.recording_fname}[/red]")
             return None
         if len(participant_path) > 1:
-            console.print(f"[red]Multiple participant directories found for: {self.participant} - {self.recording_fname}[/red]")
+            console.print(f"[red]Multiple participant directories found for: {trial_metadata.participant} - {trial_metadata.recording_fname}[/red]")
+            return None
+        return participant_path[0]
+
+    def get_recording(self, trial_metadata):
+        participant_path = self.get_participant_dir(trial_metadata)
+        if participant_path is None:
             return None
         trial_recording_path = join(
-            participant_path[0], 
+            participant_path, 
             TRIAL_RECORDINGS_DIR, 
-            f"{self.recording_fname}"
+            f"{trial_metadata.recording_fname}"
         )
         if not isfile(trial_recording_path):
-            console.print(f"[red]Trial recording not found: {self.participant} - {self.recording_fname}[/red]")
+            console.print(f"[red]Trial recording not found: {trial_metadata.participant} - {trial_metadata.recording_fname}[/red]")
             return None
         
         trial_recording = pd.read_csv(trial_recording_path, index_col=0)
-        trial_recording = trial_recording.reset_index()
+        trial_recording = trial_recording.set_index(pd.Index(list(range(trial_recording.shape[0]))))
 
         return trial_recording
+    
+    def get_augmented_trial(self, trial_metadata):
+        participant_path = self.get_participant_dir(trial_metadata)
+        if participant_path is None:
+            return None
+        augmented_trial_path = join(
+            participant_path, 
+            AUGMENTED_TRIAL_DIR, 
+            f"{trial_metadata.augmented_fname}"
+        )
+        if not isfile(augmented_trial_path):
+            console.print(f"[orange]Augmented trial not found: {trial_metadata.participant} - {trial_metadata.augmented_fname}[/orange]")
+            return None
+        
+        augmented_trial = pd.read_csv(augmented_trial_path, index_col=0)
+        augmented_trial = augmented_trial.set_index(pd.Index(list(range(augmented_trial.shape[0]))))
 
-class TrialAugmenter():
-    def __init__(self, data_dir, augmentation_keys = [], forced_augmentation = []):
+        return augmented_trial
+    
+    def save_augmented_trial(self, augmented_trial, trial_metadata):
+        participant_path = self.get_participant_dir(trial_metadata)
+        if participant_path is None:
+            return False
+        augmented_trial_path = join(
+            participant_path, 
+            AUGMENTED_TRIAL_DIR
+        )
+        
+        if not isdir(augmented_trial_path):
+            try:
+                makedirs(augmented_trial_path)
+            except Exception as ex:
+                console.print_exception(ex)
+                return False
+
+        augmented_trial_path = join(
+            augmented_trial_path, 
+            f"{trial_metadata.augmented_fname}"
+        )
+        augmented_trial.to_csv(augmented_trial_path, index=True)
+        return True
+
+    def augment(self, trial_metadata):
+        trial = self.get_recording(trial_metadata)
+        augmented_trial = self.get_augmented_trial(trial_metadata)
+        if trial is None:
+            return None
+        if augmented_trial is None:
+            augmented_trial = trial.copy(deep=True)
+        errors = []
+        # print(trial)
+        for k, augmentation in self.augmentations.items():
+            augmented_trial, err = augmentation(augmented_trial, trial, trial_metadata, self.force_augmentation == True or k in self.force_augmentation)
+            errors += err
+        # print(trial)
+        if augmented_trial is not None:
+            saved = self.save_augmented_trial(augmented_trial, trial_metadata)
+            if not saved:
+                console.print(f"[red]Unable to successfully save augmented trial data: {trial_metadata.participant} - {trial_metadata.augmented_fname}")
+        return augmented_trial # ?
+    
+    def __init__(self, data_dir, augmentation_keys = [], force_augmentation = []):
         self.data_dir = data_dir
         self.augmentations = {
-            "TARGET": self.target_augmentation
+            "TARGET": TrialAugmenter.target_augmentation,
+            "JOINTS": TrialAugmenter.joint_features,
+            "TRANSLATE": TrialAugmenter.torso_origin_positions,
+            "BEHAVIOURS": TrialAugmenter.behaviour_labelling,
+            "POINTING": TrialAugmenter.pointing_labelling,
+            "HFRC": TrialAugmenter.hfrc,
+            "EFRC-C": TrialAugmenter.efrc,
+            "IFRC": TrialAugmenter.ifrc,
+            "FRC": TrialAugmenter.frc,
+            "TRC": TrialAugmenter.optimal_torso_ray,
+            "HRC": TrialAugmenter.optimal_head_ray,
+            "BEST_RAY": TrialAugmenter.best_ray,
+            # "FIXATIONS": TrialAugmenter.fixations, # label each frame's fixation (if present) and the median position of the fixation with error to target (maybe label saccades?)
+            "TIDY": TrialAugmenter.remove_unused,
         }
+        self.force_augmentation = force_augmentation
         
         if len(augmentation_keys) > 0:
             for augmentation in self.augmentations:
                 if augmentation not in augmentation_keys:
                     del self.augmentations[augmentation]
 
+    def joint_features(augmented_trial, recording, metadata, force_augmentation):
+        # TODO: 
+        #   - Get Cyclops eye
+        #   - Get body axes: Sagittal, Transverse, Frontal
+        #   - Distances (normalised by average forearm length) between pairwise joints
+        #   - Angles between pairwise (about a third), e.g. elbow flexion
+        #   - Angles between vectors (relative to Sagittal axis <=> torso normal), e.g. angle of forearm to spine, finger and head
+        return (augmented_trial, [])
 
-    def augment(self, trial_metadata):
-        trial = trial_metadata.get_recording(self.data_dir)
-        # print(trial)
-        for k, augmentation in self.augmentations.items():
-            trial = augmentation(trial, trial_metadata)
-        # print(trial)
-        return trial # ?
+    def torso_origin_positions(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - Joint positions (and targets?) translated to have torso as origin 
+        #       - subtract torso position from all points
+        #       - 'Rotate' each point about the torso
+        #       - Divide each point by average forearm magnitude 
+        #   Only necessary if passing raw points into models, as need to make sure model doesn't learn based on user positioning or size (can't avoid learning from proportions...)
+        return (augmented_trial, [])
+
+    def behaviour_labelling(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - For each pointing frame, add a label for:
+        #       - pose
+        #       - orientation
+        #       - finger
+        #       - Hand (and if dominant...)
+        
+        return (augmented_trial, [])
+
+    def pointing_labelling(augmented_trial, recording, metadata, force_augmentation):
+        pointing_phase_df = pd.DataFrame(index=augmented_trial.index.copy())
+        pointing_phases = pd.Series(data=["NULL" for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=str)
+        for phase_key, region in [("START_PHASE", metadata.pointing_start), ("HOLD_PHASE", metadata.pointing_hold), ("END_PHASE", metadata.pointing_end)]:
+            pointing_phases[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_key
+            if phase_key == "HOLD_PHASE":
+                if "IS_POINTING" not in augmented_trial or force_augmentation:
+                    pointing_phase_df["IS_POINTING"] = ((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))
+        
+        if "POINTING_PHASE" not in augmented_trial or force_augmentation:
+            pointing_phase_df["POINTING_PHASE"] = pointing_phases
+        return (pd.concat([augmented_trial, pointing_phase_df], axis=1), [])
+
+    def hfrc(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - For each pointing frame:
+        #       - calculate HFRC ray relative to the Sagittal axis
+        #       - get the error
+        return (augmented_trial, [])
+
+    def efrc(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - For each pointing frame:
+        #       - calculate EFRC-C ray relative to the Sagittal axis
+        #       - get the error
+        return (augmented_trial, [])
+
+    def ifrc(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - For each pointing frame:
+        #       - calculate IFRC ray relative to the Sagittal axis
+        #       - get the error
+        return (augmented_trial, [])
+
+    def frc(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - For each pointing frame:
+        #       - calculate FRC ray relative to the Sagittal axis
+        #       - get the error
+        return (augmented_trial, [])
+
+    def optimal_torso_ray(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - For each pointing frame:
+        #       - calculate the ray from the torso that goes to the target
+        return (augmented_trial, [])
     
-    def target_augmentation(self, augmented_trial, metadata):
+    def optimal_head_ray(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - For each pointing frame:
+        #       - calculate the ray from the head that goes to the target
+        return (augmented_trial, [])
+
+    def best_ray(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - For each cast ray, determine which is best
+        #       - Split by origin (head or arm)
+        #       - Get overall best
+        return (augmented_trial, [])
+
+    def remove_unused(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - Identify any columns that we should drop
+        #       - Old Target markers
+        #       - Tobii markers
+        #       - velocity?
+        #       - ...
+        return (augmented_trial, [])
+    
+    def target_augmentation(augmented_trial, recording, metadata, force_augmentation):
         participant_path = [join(data_dir, d) for d in listdir(data_dir) if isdir(join(data_dir, d)) and metadata.participant in d]
         if len(participant_path) < 1:
-            console.print(f"[red]Unable to locate trial recording for: {metadata.participant} - {metadata.targets_fname}[/red]")
-            return None
+            err = f"Unable to locate trial recording for: {metadata.participant} - {metadata.targets_fname}"
+            console.print(f"[red]{err}[/red]")
+            return (augmented_trial, [err])
         if len(participant_path) > 1:
-            console.print(f"[red]Multiple participant directories found for: {metadata.participant} - {metadata.targets_fname}[/red]")
-            return None
+            err = f"Multiple participant directories found for: {metadata.participant} - {metadata.targets_fname}"
+            console.print(f"[red]{err}[/red]")
+            return (augmented_trial, [err])
         trial_targets_path = join(
             participant_path[0], 
             TRIAL_RECORDINGS_DIR, 
             f"{metadata.targets_fname}"
         )
         if not isfile(trial_targets_path):
-            console.print(f"[red]Trial targets not found: {metadata.participant} - {metadata.targets_fname}[/red]")
-            return None
+            err = f"Trial targets not found: {metadata.participant} - {metadata.targets_fname}"
+            console.print(f"[red]{err}[/red]")
+            return (augmented_trial, [err])
 
         trial_targets_json = None
         with open(trial_targets_path, 'r') as trial_targets_file:
             trial_targets_json = json.load(trial_targets_file)
 
         if trial_targets_json is None:
-            console.print(f"[red]Unable to load trial targets {metadata.participant} - {metadata.targets_fname}[/red]")
-            return None
+            err = f"Unable to load trial targets {metadata.participant} - {metadata.targets_fname}"
+            console.print(f"[red]{err}[/red]")
+            return (augmented_trial, [err])
         
         active_target = (metadata.target[0], metadata.target[1])
         if trial_targets_json["ACTIVE"] != metadata.active_target_str:
-            console.print(f"[red]Trial metadata does not match target data ({trial_targets_json['ACTIVE']} != {metadata.active_target_str}): {metadata.participant} - {metadata.targets_fname}[/red]")
-            return None
+            err = f"Trial metadata does not match target data ({trial_targets_json['ACTIVE']} != {metadata.active_target_str}): {metadata.participant} - {metadata.targets_fname}"
+            console.print(f"[red]{err}[/red]")
+            return (augmented_trial, [err])
         
         target_df = pd.DataFrame(index=augmented_trial.index.copy())
         for row in range(3):
@@ -292,11 +467,15 @@ class TrialAugmenter():
                 if "OVERRIDES" in target:
                     overrides = dict(target["OVERRIDES"])
                 for field in ["X", "Y", "Z", "ROLL", "PITCH", "YAW"]:
-                    vals = np.zeros(target_df.shape[0])
-                    vals[:] = overrides[field][0] if field in overrides else target[field]
-                    target_df[f"{field_prefix}_{field}"] = vals[:]
+                    augmented_field_name = f"{field_prefix}_{field}"
+                    if augmented_field_name not in augmented_trial or force_augmentation:
+                        vals = np.zeros(target_df.shape[0])
+                        vals[:] = overrides[field][0] if field in overrides else target[field]
+                        target_df[augmented_field_name] = vals[:]
+                        if augmented_field_name in augmented_trial:
+                            target_df.drop(augmented_field_name, axis=1, inplace=True)
         # print(target_df)
-        return pd.concat([augmented_trial, target_df], axis=1)
+        return (pd.concat([augmented_trial, target_df], axis=1), [])
 
 
 ## Program Start
