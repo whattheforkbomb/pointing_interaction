@@ -327,6 +327,7 @@ class TrialAugmenter():
         # TODO: 
         #   - Get Cyclops eye
         #   - Get body axes: Sagittal, Transverse, Frontal
+        #   - Average Forearm Length
         #   - Distances (normalised by average forearm length) between pairwise joints
         #   - Angles between pairwise (about a third), e.g. elbow flexion
         #   - Angles between vectors (relative to Sagittal axis <=> torso normal), e.g. angle of forearm to spine, finger and head
@@ -342,14 +343,14 @@ class TrialAugmenter():
         return (augmented_trial, [])
 
     def behaviour_labelling(augmented_trial, recording, metadata, force_augmentation):
-        # TODO:
-        #   - For each pointing frame, add a label for:
-        #       - pose
-        #       - orientation
-        #       - finger
-        #       - Hand (and if dominant...)
+        behaviour_df = pd.DataFrame(index=augmented_trial.index.copy())
+        for behaviour_key, behaviour in [("GESTURE_ORIENTATION", metadata.orientation), ("ARM_POSE", metadata.pose), ("FINGER_INCORPORATION", metadata.finger), ("HAND", metadata.hand), ("IS_DOMINANT_HAND", metadata.is_dominant_hand)]:
+            if behaviour_key not in augmented_trial or force_augmentation:
+                behaviour_series = pd.Series(data=["NULL" for i in range(behaviour_df.shape[0])], index=behaviour_df.index.copy(), dtype=str)
+                behaviour_series[((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))] = behaviour
+                behaviour_df[behaviour_key] = behaviour_series
         
-        return (augmented_trial, [])
+        return (pd.concat([augmented_trial, behaviour_df], axis=1), [])
 
     def pointing_labelling(augmented_trial, recording, metadata, force_augmentation):
         pointing_phase_df = pd.DataFrame(index=augmented_trial.index.copy())
@@ -527,11 +528,10 @@ while not meta_valid:
         metadata_path = args.meta
 
 # TODO:
-# - Read through metadata file row-by-row
-# - Extract trial metadata (e.g. participant, condition, trialIdx, ...)
-# - Find appropriate trial data (csv)
-# - record error if missing
-# - Print new file_path name of augmented files...
+# - Batch processing into chunks from metadata csv
+#   - Will want a thread safe queue that threads can write to to report complete trials, main thread can the report progress and errors?
+# - Finish writing augmentations
+# - Verify labels with metadata json files (should be the same regions...)
 
 meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadata.METADATA_COLS)
 augmenter = TrialAugmenter(data_dir)
