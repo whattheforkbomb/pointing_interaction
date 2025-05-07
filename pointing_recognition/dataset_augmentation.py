@@ -66,6 +66,10 @@ from os.path import isfile, isdir, join
 from os import listdir, environ, getcwd, makedirs
 import re
 
+# Parallel Processing
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from queue import Queue
+
 # Data
 import numpy as np
 import pandas as pd
@@ -109,6 +113,64 @@ parser.add_argument("-f", "--force", action='store_const', const=True, default=F
 
 
 ## Logic
+def get_vector_orientation(v0, inverse = False):
+    yaw = np.rad2deg(np.arcsin(v0[:,1]))
+    if inverse:
+        yaw = 0 - yaw
+    pitch = np.rad2deg(np.arcsin(v0[:,2]))
+    return yaw, pitch
+
+def get_vector_cosine(x, y):
+    # d = np.dot(x, y)
+    ## Vectorised dot product from copilot
+    norm_x = np.linalg.norm(x, axis=1, keepdims=True)
+    norm_y = np.linalg.norm(y, axis=1, keepdims=True)
+    unit_x = x / norm_x
+    unit_y = y / norm_y
+    
+    d = np.clip(np.sum(unit_x * unit_y, axis=1), -1.0, 1.0)
+    return np.rad2deg(np.arccos(d))
+
+def get_vector_cosine_from_angles(a, b):
+    a_yaw = np.deg2rad(a[1])
+    a_pitch = np.deg2rad(a[0])
+    b_yaw = np.deg2rad(b[1])
+    b_pitch = np.deg2rad(b[0])
+    
+    # Reconstruct unit vectors from yaw and pitch
+    x = np.array([np.cos(a_pitch) * np.cos(a_yaw), np.cos(a_pitch) * np.sin(a_yaw), np.sin(a_pitch)])
+    y = np.array([np.cos(b_pitch) * np.cos(b_yaw), np.cos(b_pitch) * np.sin(b_yaw), np.sin(b_pitch)])
+    return get_vector_cosine(x, y)
+
+# This is also the ray logic...
+def get_unit_vector(out, data_frame, point_0, point_1):
+    for point_label in set((point_0, point_1)):
+        if f"{point_label} X" not in data_frame:
+            out[:, 0:5] = np.array([np.nan, np.nan, np.nan, np.nan, np.nan])
+            return False
+        
+    p0 = data_frame[[f"{point_0} {axis}" for axis in ["X", "Y", "Z"]]].values
+    p1 = data_frame[[f"{point_1} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
+    p1 = p1 / np.linalg.norm(p1)
+    yaw, pitch = get_vector_orientation(p1)
+    out[:,0:3] = p1
+    out[:,3] = yaw
+    out[:,4] = pitch
+    return True
+
+def get_midpoint(out, data_frame, point_0, point_1):
+    for point_label in set((point_0, point_1)):
+        if f"{point_label} X" not in data_frame:
+            out[:, 0:5] = np.array([np.nan, np.nan, np.nan, np.nan, np.nan])
+            return False
+        
+    p0 = data_frame[[f"{point_0} {axis}" for axis in ["X", "Y", "Z"]]].values
+    p1 = data_frame[[f"{point_1} {axis}" for axis in ["X", "Y", "Z"]]].values
+    out[:, 0] = (p0[0] + p1[0]) / 2
+    out[:, 1] = (p0[1] + p1[1]) / 2
+    out[:, 2] = (p0[2] + p1[2]) / 2
+    return True
+
 class TrialMetadata():
     TRIAL_COLS = [
         "PARTICIPANT",
@@ -324,14 +386,145 @@ class TrialAugmenter():
                     del self.augmentations[augmentation]
 
     def joint_features(augmented_trial, recording, metadata, force_augmentation):
+        def get_joint_distance(out, joint_frame, joint_0, joint_1, normalised_to = None):
+            p0_labels = [f"{joint_0} {axis}" for axis in ["X", "Y", "Z"]]
+            p1_labels = [f"{joint_1} {axis}" for axis in ["X", "Y", "Z"]]
+            # duration = joint_frames.shape[0]
+            # print(f"Getting Joint Distance: {point_0}, {point_1}")
+            for joint_label in set(p0_labels) | set(p1_labels):
+                if joint_label not in joint_frame:
+                    out[:] = np.nan
+                    return False
+            
+            p0 = joint_frame[p0_labels].values
+            p1 = joint_frame[p1_labels].values
+            delta = p0 - p1
+            delta = (np.linalg.norm(delta) / normalised_to) if normalised_to is not None else np.linalg.norm(delta)
+            out[:] = np.abs(delta)
+
+            return True
+
+        # out: [yaw, pitch, vector_cosine]
+        def get_joint_angles(out, joint_frame, origin_0, origin_1, joint_0, joint_1, normalised):
+            for joint_label in set((origin_0, origin_1, joint_0, joint_1)):
+                if f"{joint_label} X" not in joint_frame:
+                    out[:, 0:2] = np.array([np.nan, np.nan])
+                    return False
+
+            v_0 = np.zeros((joint_frame.shape[0], 5))
+            get_unit_vector(v_0, joint_frame, origin_0, joint_0)
+            v_1 = np.zeros((joint_frame.shape[0], 5))
+            get_unit_vector(v_1, joint_frame, origin_1, joint_1)
+
+            # transform to a new axis? TODO: Double check this...
+            if normalised is not None:
+                v_0 = v_0 - normalised
+                v_1 = v_1 - normalised
+
+            out[:, 0] = v_1[:,3] - v_0[:,3]
+            out[:, 1] = v_1[:,4] - v_0[:,4]
+            out[:, 2] = get_vector_cosine(v_0[:,0:3], v_1[:,0:3])
+            return True
+
+        def get_plane_normal(out, joint_frame, origin, joint_0, joint_1):
+            for joint_label in set((origin, joint_0, joint_1)):
+                if f"{joint_label} X" not in joint_frame:
+                    out[:, 0:5] = np.array([np.nan, np.nan, np.nan, np.nan, np.nan])
+                    return False
+            yaw = np.nan
+            pitch = np.nan
+            p0 = joint_frame[[f"{origin} {axis}" for axis in ["X", "Y", "Z"]]].values
+            p1 = joint_frame[[f"{joint_0} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
+            p1 = p1 / np.linalg.norm(p1)
+            p2 = joint_frame[[f"{joint_1} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
+            p2 = p2 / np.linalg.norm(p2)
+            normal = np.cross(p1, p2)
+
+            normal = normal / np.linalg.norm(normal)
+            yaw, pitch = get_vector_orientation(normal)
+            out[:, 3] = yaw
+            out[:, 4] = pitch
+            return True
+        
+        features = [augmented_trial]
+        left_forearm = np.zeros(augmented_trial.shape[0])
+        left_found = get_joint_distance(left_forearm, augmented_trial, "l_larm", "l_hand")
+        right_forearm = np.zeros(augmented_trial.shape[0])
+        right_found = get_joint_distance(left_forearm, augmented_trial, "r_larm", "r_hand")
+
+        median_forearm = np.nanmedian(np.column_stack((left_forearm, right_forearm)), axis=1)
+        features.append(pd.DataFrame(median_forearm, index=augmented_trial.index.copy(), columns=["MEDIAN_FOREARM_LENGTH"]))
+        median_forearm_over_trial = np.nanmedian(median_forearm)
+
+        # Define useful Axes
+        body_axis_labels = ["X", "Y", "Z", "YAW", "PITCH"]
+        # Derive Sagittal axis (unit vector, origin from torso)
+        if f"SAGITTAL_AXIS_{body_axis_labels[0]}" not in augmented_trial or force_augmentation:
+            sagittal_axis = np.zeros((augmented_trial.shape[0], 5))
+            get_plane_normal(sagittal_axis, augmented_trial, "pelvis", "l_uarm", "r_uarm")
+            features.append(pd.DataFrame(sagittal_axis, index=augmented_trial.index.copy(), columns=[f"SAGITTAL_AXIS_{a}" for a in body_axis_labels]))
+            if f"SAGITTAL_AXIS_{body_axis_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"SAGITTAL_AXIS_{a}" for a in body_axis_labels])
+        else:
+            sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in body_axis_labels]].to_numpy()
+
+        # Derive Transverse axis (unit vector, origin from torso)
+        if f"TRANSVERSE_AXIS_{body_axis_labels[0]}" not in augmented_trial or force_augmentation:
+            transverse_axis = np.zeros((augmented_trial.shape[0], 5))
+            get_unit_vector(transverse_axis, augmented_trial, "l_uarm", "r_uarm")
+            features.append(pd.DataFrame(transverse_axis, index=augmented_trial.index.copy(), columns=[f"TRANSVERSE_AXIS_{a}" for a in body_axis_labels]))
+            if f"TRANSVERSE_AXIS_{body_axis_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"TRANSVERSE_AXIS_{a}" for a in body_axis_labels])
+        else:
+            transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in body_axis_labels]].to_numpy()
+
+        # Derive Frontal axis from cross product (unit vector, origin from torso)
+        if f"FRONTAL_AXIS_{body_axis_labels[0]}" not in augmented_trial or force_augmentation:
+            frontal_axis = np.zeros((augmented_trial.shape[0], 5))
+            frontal_axis[:,0:3] = np.cross(sagittal_axis[:,0:3], transverse_axis[:,0:3])
+            frontal_yaw, frontal_pitch = get_vector_orientation(frontal_axis[:,0:3])
+            frontal_axis[:,3] = frontal_yaw
+            frontal_axis[:,4] = frontal_pitch
+            features.append(pd.DataFrame(frontal_axis, index=augmented_trial.index.copy(), columns=[f"FRONTAL_AXIS_{a}" for a in body_axis_labels]))
+            if f"FRONTAL_AXIS_{body_axis_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"FRONTAL_AXIS_{a}" for a in body_axis_labels])
+        else:
+            frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in body_axis_labels]].to_numpy()
+
+        left_forearm_axis = np.zeros((augmented_trial.shape[0], 5))
+        get_plane_normal(left_forearm_axis, augmented_trial, "l_larm", "LH_LWristIn", "LH_LWristOut")
+        right_forearm_axis = np.zeros((augmented_trial.shape[0], 5))
+        get_plane_normal(right_forearm_axis, augmented_trial, "r_larm", "RH_RWristIn", "RH_RWristOut")
+        left_hand_axis = np.zeros((augmented_trial.shape[0], 5))
+        get_plane_normal(left_hand_axis, augmented_trial, "LH_LWristIn", "LH_LIndexTip", "LH_LWristOut")
+        right_hand_axis = np.zeros((augmented_trial.shape[0], 5))
+        get_plane_normal(right_hand_axis, augmented_trial, "RH_RWristIn", "RH_RIndexTip", "RH_RWristOut")
+
+        joint_angle_labels = ["YAW", "PITCH", "VECTOR_COSINE"]
+        for label, origin_0, origin_1, joint_0, joint_1, axis in [
+            ("LEFT_ELBOW_FLEXION", "l_larm", "l_larm", "l_uarm", "l_hand", sagittal_axis),
+            ("RIGHT_ELBOW_FLEXION", "r_larm", "r_larm", "r_uarm", "r_hand", sagittal_axis),
+            ("LEFT_WRIST_FLEXION", "l_hand", "LH_LWristIn", "l_larm", "LH_LHandIn", left_forearm_axis),
+            ("RIGHT_WRIST_FLEXION", "r_hand", "RH_RWristIn", "r_larm", "RH_RHandIn", right_forearm_axis),
+            ("LEFT_FINGER_FLEXION", "LH_LHandIn", "LH_LHandIn", "LH_LWristIn", "LH_LIndexTip", left_hand_axis),
+            ("RIGHT_FINGER_FLEXION", "RH_RHandIn", "RH_RHandIn", "RH_RWristIn", "RH_RIndexTip", right_hand_axis),
+            ("LEFT_SHOULDER_FLEXION", "l_uarm", "l_uarm", "r_uarm", "l_larm", sagittal_axis),
+            ("RIGHT_SHOULDER_FLEXION", "r_uarm", "r_uarm", "l_uarm", "r_larm", sagittal_axis),
+            # TODO... Want to double check the yaw and pitch, as might not be useful
+        ]:
+                angles = np.zeros((augmented_trial.shape[0], 3))
+                if f"{label}_{joint_angle_labels[0]}" not in augmented_trial or force_augmentation:
+                    get_joint_angles(angles, augmented_trial, origin_0, origin_1, joint_0, joint_1, axis)
+                    features.append(pd.DataFrame(angles, index=augmented_trial.index.copy(), columns=[f"{label}_{a}" for a in joint_angle_labels]))
+                    if f"{label}_{joint_angle_labels[0]}" in augmented_trial:
+                        augmented_trial.drop([f"{label}_{a}" for a in joint_angle_labels])
+
         # TODO: 
         #   - Get Cyclops eye
-        #   - Get body axes: Sagittal, Transverse, Frontal
-        #   - Average Forearm Length
         #   - Distances (normalised by average forearm length) between pairwise joints
         #   - Angles between pairwise (about a third), e.g. elbow flexion
         #   - Angles between vectors (relative to Sagittal axis <=> torso normal), e.g. angle of forearm to spine, finger and head
-        return (augmented_trial, [])
+        return (pd.concat(features, axis=1), [])
 
     def torso_origin_positions(augmented_trial, recording, metadata, force_augmentation):
         # TODO:
@@ -403,6 +596,7 @@ class TrialAugmenter():
         # TODO:
         #   - For each pointing frame:
         #       - calculate the ray from the head that goes to the target
+
         return (augmented_trial, [])
 
     def best_ray(augmented_trial, recording, metadata, force_augmentation):
@@ -490,7 +684,7 @@ class TrialAugmenter():
             console.print(f"[red]{err}[/red]")
             return (augmented_trial, [err])
         
-        target_df = pd.DataFrame(index=augmented_trial.index.copy())
+        target_dfs = [augmented_trial]
         for row in range(3):
             for col in range(5):
                 target_key = f"({row}{col})"
@@ -500,26 +694,33 @@ class TrialAugmenter():
                 if "OVERRIDES" in target:
                     overrides = dict(target["OVERRIDES"])
                 fields = ["X", "Y", "Z", "ROLL", "PITCH", "YAW"]
-                for field in fields:
+                vals = np.zeros((augmented_trial.shape[0], 6))
+                skip = True
+                for i, field in enumerate(fields):
                     augmented_field_name = f"{field_prefix}_CENTRE_{field}"
                     if augmented_field_name not in augmented_trial or force_augmentation:
-                        vals = np.zeros(target_df.shape[0])
-                        vals[:] = overrides[field][0] if field in overrides else target[field]
-                        target_df[augmented_field_name] = vals[:]
+                        vals[:, i] = overrides[field][0] if field in overrides else target[field]
+                        skip = False
                         if augmented_field_name in augmented_trial:
-                            target_df.drop(augmented_field_name, axis=1, inplace=True)
+                            augmented_trial.drop(augmented_field_name, axis=1, inplace=True)
+                # target_df[augmented_field_name] = vals[:]
+                if not skip:
+                    target_df = pd.DataFrame(vals, index=augmented_trial.index.copy(), columns = [f"{field_prefix}_CENTRE_{field}" for field in fields])
+                    target_dfs.append(target_df) 
+                    target_centre = target_df.loc[0, [f"{field_prefix}_CENTRE_{f}" for f in fields]].tolist()
+                    # print(target_centre)
+                    corners = np.zeros((target_df.shape[0], 12))
+                    get_corners(corners, *target_centre)
+                    corner_cols = [f"{field_prefix}_{c}_{f}" for c in ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"] for f in ["X", "Y", "Z"]]
+                    # print(corner_cols)
+                    target_dfs.append(pd.DataFrame(corners, index = augmented_trial.index.copy(), columns = corner_cols))
 
-                target_centre = target_df.loc[0, [f"{field_prefix}_CENTRE_{f}" for f in fields]].tolist()
-                corners = np.zeros((target_df.shape[0], 12))
-                get_corners(corners, *target_centre)
-                target_df[[f"{field_prefix}_{c}_{f}" for f in fields for c in ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"]]] = corners
-
-                if active_target == (row, col):
-                    subtarget = np.zeros((target_df.shape[0], 3))
-                    get_subtarget(subtarget, metadata.sub_target[-1], *target_centre)
-                    target_df[[f"ACTIVE_LED_{a}" for a in ["X", "Y", "Z"]]] = subtarget
+                    if active_target == (row, col):
+                        subtarget = np.zeros((augmented_trial.shape[0], 3))
+                        get_subtarget(subtarget, metadata.sub_target[-1], *target_centre)
+                        target_dfs.append(pd.DataFrame(subtarget, index = augmented_trial.index.copy(), columns = [f"ACTIVE_LED_{a}" for a in ["X", "Y", "Z"]]))
         # print(target_df)
-        return (pd.concat([augmented_trial, target_df], axis=1), [])
+        return (pd.concat(target_dfs, axis=1), [])
 
 
 ## Program Start
@@ -571,13 +772,44 @@ while not meta_valid:
         metadata_path = args.meta
 
 # TODO:
-# - Batch processing into chunks from metadata csv
-#   - Will want a thread safe queue that threads can write to to report complete trials, main thread can the report progress and errors?
 # - Finish writing augmentations
 # - Verify labels with metadata json files (should be the same regions...)
 
+## Test solo
 meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadata.METADATA_COLS)
 augmenter = TrialAugmenter(data_dir)
-md_test = TrialMetadata(meta_df.loc[0,:])
-console.print(md_test.metadata_table())
-augmenter.augment(md_test)
+augmenter.augment(TrialMetadata(meta_df.loc[0,:]))
+
+## Copilot code to parallelise processing the data
+# Function to process a single row
+def process_row(row, augmenter, queue):
+    try:
+        augmenter.augment(TrialMetadata(row))
+        queue.put(f"Completed trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}")
+    except Exception as e:
+        queue.put(f"Error processing trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}: {e}")
+
+# Initialize the queue
+completion_queue = Queue()
+
+# Create the augmenter
+augmenter = TrialAugmenter(data_dir)
+
+# Process the DataFrame in parallel using 16 threads
+with ThreadPoolExecutor(max_workers=16) as executor:
+    futures = [
+        executor.submit(process_row, row, augmenter, completion_queue)
+        for _, row in meta_df.iterrows()
+    ]
+
+    # Monitor completion
+    with Progress() as p_bar:
+        c_task = p_bar.add_task(f"Augmenting dataset: ", total=meta_df.shape[0])
+        for future in as_completed(futures):
+            while not completion_queue.empty():
+                message = completion_queue.get()
+                if "Error" in message:
+                    console.print(f"[red]{message}[/red]")
+                # else:
+                #     console.print(f"[green]{message}[/green]")
+                p_bar.update(c_task, advance=1)
