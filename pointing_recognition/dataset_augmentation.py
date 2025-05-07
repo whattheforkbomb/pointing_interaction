@@ -421,7 +421,41 @@ class TrialAugmenter():
         #       - ...
         return (augmented_trial, [])
     
-    def target_augmentation(augmented_trial, recording, metadata, force_augmentation):
+    def target_augmentation(augmented_trial, recording, metadata, force_augmentation):#
+        length = 190
+        led_separation = 85
+        def rotate_about_point(c_x, c_y, c_z, origin, yaw, pitch, roll):
+                yaw_rad = np.deg2rad(yaw)
+                pitch_rad = np.deg2rad(pitch)
+                roll_rad = np.deg2rad(roll)
+                rot_arr = np.array([
+                    [ (np.cos(yaw_rad) * np.cos(pitch_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) - (np.sin(yaw_rad) * np.cos(roll_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) + (np.sin(yaw_rad) * np.sin(roll_rad)) ],
+                    [ (np.sin(yaw_rad) * np.cos(pitch_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) + (np.cos(yaw_rad) * np.cos(roll_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) - (np.cos(yaw_rad) * np.sin(roll_rad)) ],
+                    [ -np.sin(pitch_rad), np.cos(pitch_rad) * np.sin(roll_rad), np.cos(pitch_rad) * np.cos(roll_rad) ]
+                ])
+                rotated = np.dot(rot_arr, np.array([c_x, c_y, c_z]))
+                corner = origin + rotated
+                return np.copy(corner)
+        
+        def get_corners(corners, x, y, z, yaw, pitch, roll):
+            origin = np.array([x, y, z])
+            
+            top_left = rotate_about_point(0, length/2, length/2, origin, yaw, pitch, roll)
+            top_right = rotate_about_point(0, -length/2, length/2, origin, yaw, pitch, roll)
+            bottom_left = rotate_about_point(0, length/2, -length/2, origin, yaw, pitch, roll)
+            bottom_right = rotate_about_point(0, -length/2, -length/2, origin, yaw, pitch, roll)
+            corners[:, 0:3] = top_left
+            corners[:, 3:6] = top_right
+            corners[:, 6:9] = bottom_left
+            corners[:, 9:12] = bottom_right
+            # return (top_left, top_right, bottom_left, bottom_right)
+
+        def get_subtarget(subtarget, id, x, y, z, yaw, pitch, roll):
+            origin = np.array([x, y, z])
+            sub_col = (id % 3)
+            sub_row = (id // 3)
+            subtarget[:] = rotate_about_point(0, (1-sub_col) * -led_separation, (1-sub_row) * led_separation, origin, yaw, pitch, roll)
+
         participant_path = [join(data_dir, d) for d in listdir(data_dir) if isdir(join(data_dir, d)) and metadata.participant in d]
         if len(participant_path) < 1:
             err = f"Unable to locate trial recording for: {metadata.participant} - {metadata.targets_fname}"
@@ -461,20 +495,29 @@ class TrialAugmenter():
             for col in range(5):
                 target_key = f"({row}{col})"
                 field_prefix = f"TARGET_{row}{col}"
-                if active_target == (row, col):
-                    field_prefix = f"ACTIVE_{field_prefix}"
                 target = trial_targets_json[target_key]
                 overrides = {}
                 if "OVERRIDES" in target:
                     overrides = dict(target["OVERRIDES"])
-                for field in ["X", "Y", "Z", "ROLL", "PITCH", "YAW"]:
-                    augmented_field_name = f"{field_prefix}_{field}"
+                fields = ["X", "Y", "Z", "ROLL", "PITCH", "YAW"]
+                for field in fields:
+                    augmented_field_name = f"{field_prefix}_CENTRE_{field}"
                     if augmented_field_name not in augmented_trial or force_augmentation:
                         vals = np.zeros(target_df.shape[0])
                         vals[:] = overrides[field][0] if field in overrides else target[field]
                         target_df[augmented_field_name] = vals[:]
                         if augmented_field_name in augmented_trial:
                             target_df.drop(augmented_field_name, axis=1, inplace=True)
+
+                target_centre = target_df.loc[0, [f"{field_prefix}_CENTRE_{f}" for f in fields]].tolist()
+                corners = np.zeros((target_df.shape[0], 12))
+                get_corners(corners, *target_centre)
+                target_df[[f"{field_prefix}_{c}_{f}" for f in fields for c in ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"]]] = corners
+
+                if active_target == (row, col):
+                    subtarget = np.zeros((target_df.shape[0], 3))
+                    get_subtarget(subtarget, metadata.sub_target[-1], *target_centre)
+                    target_df[[f"ACTIVE_LED_{a}" for a in ["X", "Y", "Z"]]] = subtarget
         # print(target_df)
         return (pd.concat([augmented_trial, target_df], axis=1), [])
 
