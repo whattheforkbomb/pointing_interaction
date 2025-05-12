@@ -120,15 +120,19 @@ def get_vector_orientation(v0, inverse = False):
     pitch = np.rad2deg(np.arcsin(v0[:,2]))
     return yaw, pitch
 
-def get_vector_cosine(x, y):
-    # d = np.dot(x, y)
-    ## Vectorised dot product from copilot
+## Vectorised dot product from copilot
+def vectorised_dot(x, y):
     norm_x = np.linalg.norm(x, axis=1, keepdims=True)
     norm_y = np.linalg.norm(y, axis=1, keepdims=True)
     unit_x = x / norm_x
     unit_y = y / norm_y
     
     d = np.clip(np.sum(unit_x * unit_y, axis=1), -1.0, 1.0)
+    return d
+
+def get_vector_cosine(x, y):
+    # d = np.dot(x, y)
+    d = vectorised_dot(x, y)
     return np.rad2deg(np.arccos(d))
 
 def get_vector_cosine_from_angles(a, b):
@@ -143,19 +147,29 @@ def get_vector_cosine_from_angles(a, b):
     return get_vector_cosine(x, y)
 
 # This is also the ray logic...
-def get_unit_vector(out, data_frame, point_0, point_1):
-    for point_label in set((point_0, point_1)):
-        if f"{point_label} X" not in data_frame:
-            out[:, 0:5] = np.array([np.nan, np.nan, np.nan, np.nan, np.nan])
-            return False
-        
-    p0 = data_frame[[f"{point_0} {axis}" for axis in ["X", "Y", "Z"]]].values
-    p1 = data_frame[[f"{point_1} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
-    p1 = p1 / np.linalg.norm(p1)
-    yaw, pitch = get_vector_orientation(p1)
-    out[:,0:3] = p1
+def get_unit_vector(out, data_frame, point_0, point_1, normalised):
+    vec = np.zeros((data_frame.shape[0], 3))
+    points_exist = get_vector(vec, data_frame, point_0, point_1, normalised)
+    if not points_exist:
+        return False
+    
+    vec = vec / np.linalg.norm(vec)
+    yaw, pitch = get_vector_orientation(vec)
+    out[:,0:3] = vec
     out[:,3] = yaw
     out[:,4] = pitch
+    return True
+
+def get_vector(out, data_frame, point_0, point_1, normalised):
+    for point_label in set((point_0, point_1)):
+        if f"{point_label} X" not in data_frame:
+            out[:, 0:3] = np.array([np.nan, np.nan, np.nan])
+            return False
+    
+    p0 = data_frame[[f"{point_0} {axis}" for axis in ["X", "Y", "Z"]]].values
+    out[:, 0:3] = data_frame[[f"{point_1} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
+    if normalised is not None:
+        out[:, 0:3] = vectorised_dot(out[:, 0:3], normalised)
     return True
 
 def get_midpoint(out, data_frame, point_0, point_1):
@@ -450,16 +464,13 @@ class TrialAugmenter():
                     out[:, 0:2] = np.array([np.nan, np.nan])
                     return False
             
-            # TODO: Probably want to use the 'normalised' param here to get the angles relative to the chosen axis, then get the diff between the two vectors relative to this axis.
             v_0 = np.zeros((joint_frame.shape[0], 5))
-            get_unit_vector(v_0, joint_frame, origin_0, joint_0)
+            get_vector(v_0, joint_frame, origin_0, joint_0, normalised)
             v_1 = np.zeros((joint_frame.shape[0], 5))
-            get_unit_vector(v_1, joint_frame, origin_1, joint_1)
+            get_vector(v_1, joint_frame, origin_1, joint_1, normalised)
 
-            # transform to a new axis? TODO: Double check this...
-            if normalised is not None:
-                v_0 = v_0 - normalised
-                v_1 = v_1 - normalised
+            v_0[:, 3:5] = np.array(get_vector_orientation(v_0))
+            v_1[:, 3:5] = np.array(get_vector_orientation(v_1))
 
             out[:, 0] = v_1[:,3] - v_0[:,3]
             out[:, 1] = v_1[:,4] - v_0[:,4]
@@ -838,26 +849,26 @@ def process_row(row, augmenter, queue):
         queue.put(f"Error processing trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}: {e}")
 
 # Initialize the queue
-completion_queue = Queue()
+# completion_queue = Queue()
 
-# Create the augmenter
-augmenter = TrialAugmenter(data_dir)
+# # Create the augmenter
+# augmenter = TrialAugmenter(data_dir)
 
-# Process the DataFrame in parallel using 16 threads
-with ThreadPoolExecutor(max_workers=16) as executor:
-    futures = [
-        executor.submit(process_row, row, augmenter, completion_queue)
-        for _, row in meta_df.iterrows()
-    ]
+# # Process the DataFrame in parallel using 16 threads
+# with ThreadPoolExecutor(max_workers=16) as executor:
+#     futures = [
+#         executor.submit(process_row, row, augmenter, completion_queue)
+#         for _, row in meta_df.iterrows()
+#     ]
 
-    # Monitor completion
-    with Progress() as p_bar:
-        c_task = p_bar.add_task(f"Augmenting dataset: ", total=meta_df.shape[0])
-        for future in as_completed(futures):
-            while not completion_queue.empty():
-                message = completion_queue.get()
-                if "Error" in message:
-                    console.print(f"[red]{message}[/red]")
-                # else:
-                #     console.print(f"[green]{message}[/green]")
-                p_bar.update(c_task, advance=1)
+#     # Monitor completion
+#     with Progress() as p_bar:
+#         c_task = p_bar.add_task(f"Augmenting dataset: ", total=meta_df.shape[0])
+#         for future in as_completed(futures):
+#             while not completion_queue.empty():
+#                 message = completion_queue.get()
+#                 if "Error" in message:
+#                     console.print(f"[red]{message}[/red]")
+#                 # else:
+#                 #     console.print(f"[green]{message}[/green]")
+#                 p_bar.update(c_task, advance=1)
