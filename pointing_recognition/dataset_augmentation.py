@@ -171,6 +171,44 @@ def get_midpoint(out, data_frame, point_0, point_1):
     out[:, 2] = (p0[2] + p1[2]) / 2
     return True
 
+# From copilot
+def get_cosine_in_plane(vectors_a, vectors_b, plane="XY"):
+    """
+    Calculate the cosine of the angle between two vectors projected onto a specified plane.
+
+    Args:
+        vectors_a (np.ndarray): Array of shape (N, 3) representing the first set of vectors.
+        vectors_b (np.ndarray): Array of shape (N, 3) representing the second set of vectors.
+        plane (str): The plane onto which to project the vectors ("XY", "XZ", or "YZ").
+
+    Returns:
+        np.ndarray: Array of shape (N,) containing the cosine of the angle between the vectors in the specified plane.
+    """
+    # Project vectors onto the specified plane
+    if plane == "XY":
+        vectors_a[:, 2] = 0  # Zero out the Z-component
+        vectors_b[:, 2] = 0
+    elif plane == "XZ":
+        vectors_a[:, 1] = 0  # Zero out the Y-component
+        vectors_b[:, 1] = 0
+    elif plane == "YZ":
+        vectors_a[:, 0] = 0  # Zero out the X-component
+        vectors_b[:, 0] = 0
+    else:
+        raise ValueError("Invalid plane specified. Choose from 'XY', 'XZ', or 'YZ'.")
+
+    # Normalize the projected vectors
+    norm_a = np.linalg.norm(vectors_a, axis=1, keepdims=True)
+    norm_b = np.linalg.norm(vectors_b, axis=1, keepdims=True)
+    unit_a = vectors_a / norm_a
+    unit_b = vectors_b / norm_b
+
+    # Compute the dot product of the normalized vectors
+    dot_product = np.sum(unit_a * unit_b, axis=1)
+
+    # Clip the dot product to avoid numerical issues and return the cosine
+    return np.rad2deg(np.arccos(np.clip(dot_product, -1.0, 1.0)))
+
 class TrialMetadata():
     TRIAL_COLS = [
         "PARTICIPANT",
@@ -405,12 +443,14 @@ class TrialAugmenter():
             return True
 
         # out: [yaw, pitch, vector_cosine]
+        # Normalised should be a rotation matrix, or set of points to derive one...
         def get_joint_angles(out, joint_frame, origin_0, origin_1, joint_0, joint_1, normalised):
             for joint_label in set((origin_0, origin_1, joint_0, joint_1)):
                 if f"{joint_label} X" not in joint_frame:
                     out[:, 0:2] = np.array([np.nan, np.nan])
                     return False
-
+            
+            # TODO: Probably want to use the 'normalised' param here to get the angles relative to the chosen axis, then get the diff between the two vectors relative to this axis.
             v_0 = np.zeros((joint_frame.shape[0], 5))
             get_unit_vector(v_0, joint_frame, origin_0, joint_0)
             v_1 = np.zeros((joint_frame.shape[0], 5))
@@ -491,6 +531,14 @@ class TrialAugmenter():
         else:
             frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in body_axis_labels]].to_numpy()
 
+        # Derived from copilot for transposing data into new axes
+        # Just take dot product of vectors we want to transpose np.dot(vector, rot_mat)
+        body_plane_rotation_matrix = np.array([
+            sagittal_axis, 
+            transverse_axis,
+            frontal_axis
+        ]).T
+
         left_forearm_axis = np.zeros((augmented_trial.shape[0], 5))
         get_plane_normal(left_forearm_axis, augmented_trial, "l_larm", "LH_LWristIn", "LH_LWristOut")
         right_forearm_axis = np.zeros((augmented_trial.shape[0], 5))
@@ -502,14 +550,14 @@ class TrialAugmenter():
 
         joint_angle_labels = ["YAW", "PITCH", "VECTOR_COSINE"]
         for label, origin_0, origin_1, joint_0, joint_1, axis in [
-            ("LEFT_ELBOW_FLEXION", "l_larm", "l_larm", "l_uarm", "l_hand", sagittal_axis),
-            ("RIGHT_ELBOW_FLEXION", "r_larm", "r_larm", "r_uarm", "r_hand", sagittal_axis),
+            ("LEFT_ELBOW_FLEXION", "l_larm", "l_larm", "l_uarm", "l_hand", body_plane_rotation_matrix),
+            ("RIGHT_ELBOW_FLEXION", "r_larm", "r_larm", "r_uarm", "r_hand", body_plane_rotation_matrix),
             ("LEFT_WRIST_FLEXION", "l_hand", "LH_LWristIn", "l_larm", "LH_LHandIn", left_forearm_axis),
             ("RIGHT_WRIST_FLEXION", "r_hand", "RH_RWristIn", "r_larm", "RH_RHandIn", right_forearm_axis),
             ("LEFT_FINGER_FLEXION", "LH_LHandIn", "LH_LHandIn", "LH_LWristIn", "LH_LIndexTip", left_hand_axis),
             ("RIGHT_FINGER_FLEXION", "RH_RHandIn", "RH_RHandIn", "RH_RWristIn", "RH_RIndexTip", right_hand_axis),
-            ("LEFT_SHOULDER_FLEXION", "l_uarm", "l_uarm", "r_uarm", "l_larm", sagittal_axis),
-            ("RIGHT_SHOULDER_FLEXION", "r_uarm", "r_uarm", "l_uarm", "r_larm", sagittal_axis),
+            ("LEFT_SHOULDER_FLEXION", "l_uarm", "l_uarm", "r_uarm", "l_larm", body_plane_rotation_matrix),
+            ("RIGHT_SHOULDER_FLEXION", "r_uarm", "r_uarm", "l_uarm", "r_larm", body_plane_rotation_matrix),
             # TODO... Want to double check the yaw and pitch, as might not be useful
         ]:
                 angles = np.zeros((augmented_trial.shape[0], 3))
