@@ -113,11 +113,13 @@ parser.add_argument("-f", "--force", action='store_const', const=True, default=F
 
 
 ## Logic
-def get_vector_orientation(v0, inverse = False):
-    yaw = np.rad2deg(np.arcsin(v0[:,1]))
+def get_vector_orientation(v0, inverse = False, normalise=False):
+    v0_norm = v0 / np.linalg.norm(v0, axis=1, keepdims=True) if normalise else v0
+    # print(v0_norm[:, 1])
+    yaw = np.rad2deg(np.arctan2(v0_norm[:,1], v0_norm[:,0]))
     if inverse:
         yaw = 0 - yaw
-    pitch = np.rad2deg(np.arcsin(v0[:,2]))
+    pitch = np.rad2deg(np.arcsin(v0_norm[:,2]))
     return yaw, pitch
 
 ## Vectorised dot product from copilot
@@ -126,7 +128,6 @@ def vectorised_dot(x, y):
     norm_y = np.linalg.norm(y, axis=1, keepdims=True)
     unit_x = x / norm_x
     unit_y = y / norm_y
-    
     d = np.clip(np.sum(unit_x * unit_y, axis=1), -1.0, 1.0)
     return d
 
@@ -147,20 +148,20 @@ def get_vector_cosine_from_angles(a, b):
     return get_vector_cosine(x, y)
 
 # This is also the ray logic...
-def get_unit_vector(out, data_frame, point_0, point_1, normalised):
+def get_unit_vector(out, data_frame, point_0, point_1, transpose = None):
     vec = np.zeros((data_frame.shape[0], 3))
-    points_exist = get_vector(vec, data_frame, point_0, point_1, normalised)
+    points_exist = get_vector(vec, data_frame, point_0, point_1, transpose)
     if not points_exist:
         return False
     
-    vec = vec / np.linalg.norm(vec)
+    vec = vec / np.linalg.norm(vec, axis=1, keepdims=True)
     yaw, pitch = get_vector_orientation(vec)
     out[:,0:3] = vec
     out[:,3] = yaw
     out[:,4] = pitch
     return True
 
-def get_vector(out, data_frame, point_0, point_1, normalised):
+def get_vector(out, data_frame, point_0, point_1, transpose = None):
     for point_label in set((point_0, point_1)):
         if f"{point_label} X" not in data_frame:
             out[:, 0:3] = np.array([np.nan, np.nan, np.nan])
@@ -168,8 +169,8 @@ def get_vector(out, data_frame, point_0, point_1, normalised):
     
     p0 = data_frame[[f"{point_0} {axis}" for axis in ["X", "Y", "Z"]]].values
     out[:, 0:3] = data_frame[[f"{point_1} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
-    if normalised is not None:
-        out[:, 0:3] = vectorised_dot(out[:, 0:3], normalised)
+    if transpose is not None:
+        out[:, 0:3] = np.einsum('nij,nj->ni', transpose, out[:, 0:3])
     return True
 
 def get_midpoint(out, data_frame, point_0, point_1):
@@ -451,28 +452,43 @@ class TrialAugmenter():
             p0 = joint_frame[p0_labels].values
             p1 = joint_frame[p1_labels].values
             delta = p0 - p1
-            delta = (np.linalg.norm(delta) / normalised_to) if normalised_to is not None else np.linalg.norm(delta)
+            delta = (np.linalg.norm(delta, axis=1) / normalised_to) if normalised_to is not None else np.linalg.norm(delta, axis=1)
             out[:] = np.abs(delta)
 
             return True
 
         # out: [yaw, pitch, vector_cosine]
         # Normalised should be a rotation matrix, or set of points to derive one...
-        def get_joint_angles(out, joint_frame, origin_0, origin_1, joint_0, joint_1, normalised):
-            for joint_label in set((origin_0, origin_1, joint_0, joint_1)):
+        def get_joint_angles(out, joint_frame, origin_0, origin_1, joint_0, joint_1, transposed, inverse_yaw, abs_yaw):
+            for joint_label in set([j for j in [origin_0, origin_1, joint_0, joint_1] if j is not None and type(j) is str]):
                 if f"{joint_label} X" not in joint_frame:
                     out[:, 0:2] = np.array([np.nan, np.nan])
                     return False
             
+            normalise_0 = True
             v_0 = np.zeros((joint_frame.shape[0], 5))
-            get_vector(v_0, joint_frame, origin_0, joint_0, normalised)
-            v_1 = np.zeros((joint_frame.shape[0], 5))
-            get_vector(v_1, joint_frame, origin_1, joint_1, normalised)
+            if origin_0 is not None:
+                get_vector(v_0, joint_frame, origin_0, joint_0, transposed)
+            else:
+                v_0[:,0:3] = joint_0[:, 0:3]
+                normalise_0 = False
 
-            v_0[:, 3:5] = np.array(get_vector_orientation(v_0))
-            v_1[:, 3:5] = np.array(get_vector_orientation(v_1))
+            normalise_1 = True
+            v_1 = np.zeros((joint_frame.shape[0], 5))
+            if origin_1 is not None:
+                get_vector(v_1, joint_frame, origin_1, joint_1, transposed)
+            else:
+                v_1[:,0:3] = joint_1[:, 0:3]
+                normalise_1 = False
+            
+            v_0_yaw, v_0_pitch = get_vector_orientation(v_0, inverse_yaw, normalise=normalise_0)
+            v_1_yaw, v_1_pitch = get_vector_orientation(v_1, inverse_yaw, normalise=normalise_1)
+            v_0[:, 3:5] = np.column_stack([v_0_yaw, v_0_pitch])
+            v_1[:, 3:5] = np.column_stack([v_1_yaw, v_1_pitch])
 
             out[:, 0] = v_1[:,3] - v_0[:,3]
+            if abs_yaw:
+                out[:, 0] = np.abs(out[:, 0])
             out[:, 1] = v_1[:,4] - v_0[:,4]
             out[:, 2] = get_vector_cosine(v_0[:,0:3], v_1[:,0:3])
             return True
@@ -485,17 +501,53 @@ class TrialAugmenter():
             yaw = np.nan
             pitch = np.nan
             p0 = joint_frame[[f"{origin} {axis}" for axis in ["X", "Y", "Z"]]].values
-            p1 = joint_frame[[f"{joint_0} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
-            p1 = p1 / np.linalg.norm(p1)
-            p2 = joint_frame[[f"{joint_1} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
-            p2 = p2 / np.linalg.norm(p2)
-            normal = np.cross(p1, p2)
-
-            normal = normal / np.linalg.norm(normal)
+            v1 = joint_frame[[f"{joint_0} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
+            # p1 = p1 / np.linalg.norm(p1)
+            v2 = joint_frame[[f"{joint_1} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
+            # p2 = p2 / np.linalg.norm(p2)
+            normal = np.cross(v1, v2)
+            normal = normal / np.linalg.norm(normal, axis=1, keepdims=True)
+            # print((origin, joint_0, joint_1), normal)
             yaw, pitch = get_vector_orientation(normal)
+            out[:, 0:3] = normal
             out[:, 3] = yaw
             out[:, 4] = pitch
             return True
+        
+        def get_body_derived_axis_vectors(joint_frame, points_on_plane, y_axis_points):
+            x_axis = np.zeros((joint_frame.shape[0], 5))
+            found_x_axis = get_plane_normal(x_axis, joint_frame, *points_on_plane)
+            if not found_x_axis:
+                return (None, None, None)
+            
+            for y in y_axis_points:
+                if y not in points_on_plane:
+                    return False
+            y_axis = np.zeros((joint_frame.shape[0], 5))
+            found_y_axis = get_unit_vector(y_axis, joint_frame, *y_axis_points)
+            if not found_y_axis:
+                return (None, None, None)
+            
+            z_axis = np.zeros((joint_frame.shape[0], 5))
+            z_axis[:,0:3] = np.cross(x_axis[:,0:3], y_axis[:,0:3])
+            z_axis[:,0:3] = z_axis[:,0:3] / np.linalg.norm(z_axis[:,0:3], axis=1, keepdims=True)
+            z_axis_yaw, z_axis_pitch = get_vector_orientation(z_axis[:,0:3])
+            z_axis[:, 3] = z_axis_yaw
+            z_axis[:, 4] = z_axis_pitch
+
+            print(points_on_plane)
+            print(x_axis[0,3], y_axis[0,3], z_axis[0,3])
+            print(x_axis[0,4], y_axis[0,4], z_axis[0,4])
+            print(np.linalg.norm(x_axis[0,0:3]), np.linalg.norm(y_axis[0,0:3]), np.linalg.norm(z_axis[0,0:3]))
+            print(f"XY | Should be 0: {np.dot(x_axis[0,0:3], y_axis[0,0:3])}")
+            print(f"XZ | Should be 0: {np.dot(x_axis[0,0:3], z_axis[0,0:3])}")
+            print(f"YZ | Should be 0: {np.dot(y_axis[0,0:3], z_axis[0,0:3])}")
+            return x_axis, y_axis, z_axis
+
+        def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
+            return np.stack(
+                [x_axis[:,0:3], y_axis[:,0:3], z_axis[:,0:3]], axis=-1
+            )
         
         features = [augmented_trial]
         left_forearm = np.zeros(augmented_trial.shape[0])
@@ -510,70 +562,85 @@ class TrialAugmenter():
         # Define useful Axes
         body_axis_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         # Derive Sagittal axis (unit vector, origin from torso)
-        if f"SAGITTAL_AXIS_{body_axis_labels[0]}" not in augmented_trial or force_augmentation:
-            sagittal_axis = np.zeros((augmented_trial.shape[0], 5))
-            get_plane_normal(sagittal_axis, augmented_trial, "pelvis", "l_uarm", "r_uarm")
+        if f"SAGITTAL_AXIS_{body_axis_labels[0]}" not in augmented_trial or \
+            f"TRANSVERSE_AXIS_{body_axis_labels[0]}" not in augmented_trial or \
+            f"FRONTAL_AXIS_{body_axis_labels[0]}" not in augmented_trial or \
+            force_augmentation:
+            sagittal_axis, transverse_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "l_uarm", "r_uarm"), ("l_uarm", "r_uarm"))
+
+            if sagittal_axis is None:
+                console.print("[red]Unable to derive torso axes[/red]")
+                return
+
             features.append(pd.DataFrame(sagittal_axis, index=augmented_trial.index.copy(), columns=[f"SAGITTAL_AXIS_{a}" for a in body_axis_labels]))
             if f"SAGITTAL_AXIS_{body_axis_labels[0]}" in augmented_trial:
                 augmented_trial.drop([f"SAGITTAL_AXIS_{a}" for a in body_axis_labels])
-        else:
-            sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in body_axis_labels]].to_numpy()
 
-        # Derive Transverse axis (unit vector, origin from torso)
-        if f"TRANSVERSE_AXIS_{body_axis_labels[0]}" not in augmented_trial or force_augmentation:
-            transverse_axis = np.zeros((augmented_trial.shape[0], 5))
-            get_unit_vector(transverse_axis, augmented_trial, "l_uarm", "r_uarm")
             features.append(pd.DataFrame(transverse_axis, index=augmented_trial.index.copy(), columns=[f"TRANSVERSE_AXIS_{a}" for a in body_axis_labels]))
             if f"TRANSVERSE_AXIS_{body_axis_labels[0]}" in augmented_trial:
                 augmented_trial.drop([f"TRANSVERSE_AXIS_{a}" for a in body_axis_labels])
-        else:
-            transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in body_axis_labels]].to_numpy()
 
-        # Derive Frontal axis from cross product (unit vector, origin from torso)
-        if f"FRONTAL_AXIS_{body_axis_labels[0]}" not in augmented_trial or force_augmentation:
-            frontal_axis = np.zeros((augmented_trial.shape[0], 5))
-            frontal_axis[:,0:3] = np.cross(sagittal_axis[:,0:3], transverse_axis[:,0:3])
-            frontal_yaw, frontal_pitch = get_vector_orientation(frontal_axis[:,0:3])
-            frontal_axis[:,3] = frontal_yaw
-            frontal_axis[:,4] = frontal_pitch
             features.append(pd.DataFrame(frontal_axis, index=augmented_trial.index.copy(), columns=[f"FRONTAL_AXIS_{a}" for a in body_axis_labels]))
             if f"FRONTAL_AXIS_{body_axis_labels[0]}" in augmented_trial:
                 augmented_trial.drop([f"FRONTAL_AXIS_{a}" for a in body_axis_labels])
+
+                
         else:
+            sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in body_axis_labels]].to_numpy()
+            transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in body_axis_labels]].to_numpy()
             frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in body_axis_labels]].to_numpy()
 
-        # Derived from copilot for transposing data into new axes
-        # Just take dot product of vectors we want to transpose np.dot(vector, rot_mat)
-        body_plane_rotation_matrix = np.array([
-            sagittal_axis, 
-            transverse_axis,
-            frontal_axis
-        ]).T
+        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
 
-        left_forearm_axis = np.zeros((augmented_trial.shape[0], 5))
-        get_plane_normal(left_forearm_axis, augmented_trial, "l_larm", "LH_LWristIn", "LH_LWristOut")
-        right_forearm_axis = np.zeros((augmented_trial.shape[0], 5))
-        get_plane_normal(right_forearm_axis, augmented_trial, "r_larm", "RH_RWristIn", "RH_RWristOut")
-        left_hand_axis = np.zeros((augmented_trial.shape[0], 5))
-        get_plane_normal(left_hand_axis, augmented_trial, "LH_LWristIn", "LH_LIndexTip", "LH_LWristOut")
-        right_hand_axis = np.zeros((augmented_trial.shape[0], 5))
-        get_plane_normal(right_hand_axis, augmented_trial, "RH_RWristIn", "RH_RIndexTip", "RH_RWristOut")
+        # TODO: load if already generated and not overwriting
+        left_forearm_axis = get_body_derived_axis_vectors(augmented_trial, ("l_larm", "LH_LWristIn", "LH_LWristOut"), ("LH_LWristIn", "LH_LWristOut"))
+        left_forearm_rotation_matrix = get_axis_rotation_matrix(left_forearm_axis[1], left_forearm_axis[2], left_forearm_axis[0])
+
+        right_forearm_axis = get_body_derived_axis_vectors(augmented_trial, ("r_larm", "RH_RWristIn", "RH_RWristOut"), ("RH_RWristIn", "RH_RWristOut"))
+        right_forearm_rotation_matrix = get_axis_rotation_matrix(right_forearm_axis[1], right_forearm_axis[2], right_forearm_axis[0])
+
+        left_hand_axis = get_body_derived_axis_vectors(augmented_trial, ("LH_LHandIn", "LH_LWristIn", "LH_LHandOut"), ("LH_LHandIn", "LH_LHandOut"))
+        left_hand_rotation_matrix = get_axis_rotation_matrix(left_hand_axis[1], left_hand_axis[2], left_hand_axis[0])
+        
+        right_hand_axis = get_body_derived_axis_vectors(augmented_trial, ("RH_RHandIn", "RH_RWristIn", "RH_RHandOut"), ("RH_RHandIn", "RH_RHandOut"))
+        right_hand_rotation_matrix = get_axis_rotation_matrix(right_hand_axis[1], right_hand_axis[2], right_hand_axis[0])
 
         joint_angle_labels = ["YAW", "PITCH", "VECTOR_COSINE"]
-        for label, origin_0, origin_1, joint_0, joint_1, axis in [
-            ("LEFT_ELBOW_FLEXION", "l_larm", "l_larm", "l_uarm", "l_hand", body_plane_rotation_matrix),
-            ("RIGHT_ELBOW_FLEXION", "r_larm", "r_larm", "r_uarm", "r_hand", body_plane_rotation_matrix),
-            ("LEFT_WRIST_FLEXION", "l_hand", "LH_LWristIn", "l_larm", "LH_LHandIn", left_forearm_axis),
-            ("RIGHT_WRIST_FLEXION", "r_hand", "RH_RWristIn", "r_larm", "RH_RHandIn", right_forearm_axis),
-            ("LEFT_FINGER_FLEXION", "LH_LHandIn", "LH_LHandIn", "LH_LWristIn", "LH_LIndexTip", left_hand_axis),
-            ("RIGHT_FINGER_FLEXION", "RH_RHandIn", "RH_RHandIn", "RH_RWristIn", "RH_RIndexTip", right_hand_axis),
-            ("LEFT_SHOULDER_FLEXION", "l_uarm", "l_uarm", "r_uarm", "l_larm", body_plane_rotation_matrix),
-            ("RIGHT_SHOULDER_FLEXION", "r_uarm", "r_uarm", "l_uarm", "r_larm", body_plane_rotation_matrix),
-            # TODO... Want to double check the yaw and pitch, as might not be useful
+        for label, origin_0, origin_1, joint_0, joint_1, axis, inverse_yaw, abs_yaw in [
+            # Yaw and pitch for elbow are useless
+            ("LEFT_ELBOW_FLEXION", "l_larm", "l_larm", "l_uarm", "l_hand", body_plane_rotation_matrix, True, False),
+            ("RIGHT_ELBOW_FLEXION", "r_larm", "r_larm", "r_uarm", "r_hand", body_plane_rotation_matrix, False, False),
+            # Yaw is shoulder flexion, pitch is abduction, cosine is angle between upper arm and transverse axis
+            ("LEFT_SHOULDER_FLEXION", "l_uarm", "l_uarm", "r_uarm", "l_larm", body_plane_rotation_matrix, True, False),
+            ("RIGHT_SHOULDER_FLEXION", "r_uarm", "r_uarm", "l_uarm", "r_larm", body_plane_rotation_matrix, False, False),
+            # TODO: Cosines look good, but not 100% certain on the yaw and pitch, might be a case of argument order or axis order for rotation matrix...
+            ("LEFT_WRIST_FLEXION", "l_hand", "LH_LWristIn", "l_larm", "LH_LHandIn", left_forearm_rotation_matrix, False, False),
+            ("RIGHT_WRIST_FLEXION", "r_hand", "RH_RWristIn", "r_larm", "RH_RHandIn", right_forearm_rotation_matrix, False, False),
+            ("LEFT_FINGER_FLEXION", "LH_LHandIn", "LH_LHandIn", "LH_LWristIn", "LH_LIndexTip", left_hand_rotation_matrix, False, False),
+            ("RIGHT_FINGER_FLEXION", "RH_RHandIn", "RH_RHandIn", "RH_RWristIn", "RH_RIndexTip", right_hand_rotation_matrix, False, False),
+            ## non-limb angles
+            # head
+            ("HEAD_ORIENTATION", "head", None, "chin", sagittal_axis, body_plane_rotation_matrix, False, True),
+            ("LEFT_FOREARM_HEAD_ALIGNMENT", "head", "l_larm", "chin", "l_hand", body_plane_rotation_matrix, True, False),
+            ("RIGHT_FOREARM_HEAD_ALIGNMENT", "head", "r_larm", "chin", "r_hand", body_plane_rotation_matrix, False, False),
+            ("LEFT_FINGER_HEAD_ALIGNMENT", "head", "LH_LHandIn", "chin", "LH_LIndexTip", body_plane_rotation_matrix, True, False),
+            ("RIGHT_FINGER_HEAD_ALIGNMENT", "head", "RH_RHandIn", "chin", "RH_RIndexTip", body_plane_rotation_matrix, False, False),
+            # hand
+            ("RIGHT_HAND_ALIGNMENT", "r_uarm", "r_uarm", "l_uarm", "r_hand", body_plane_rotation_matrix, False, False),
+            ("LEFT_HAND_ALIGNMENT", "l_uarm", "l_uarm", "r_uarm", "l_hand", body_plane_rotation_matrix, True, False),
+            # rays
+            ("LEFT_HFRC_IFRC_ALIGNMENT", "head", "LH_LHandIn", "LH_LIndexTip", "LH_LIndexTip", body_plane_rotation_matrix, True, False),
+            ("RIGHT_HFRC_IFRC_ALIGNMENT", "head", "RH_RHandIn", "RH_RIndexTip", "RH_RIndexTip", body_plane_rotation_matrix, False, False),
+            ("LEFT_FRC_IFRC_ALIGNMENT", "l_larm", "LH_LHandIn", "l_hand", "LH_LIndexTip", body_plane_rotation_matrix, True, False),
+            ("RIGHT_FRC_IFRC_ALIGNMENT", "r_larm", "RH_RHandIn", "r_hand", "RH_RIndexTip", body_plane_rotation_matrix, False, False),
+            ("LEFT_FRC_HFRC_ALIGNMENT", "l_larm", "head", "LH_LIndexTip", "LH_LIndexTip", body_plane_rotation_matrix, True, False),
+            ("RIGHT_FRC_HFRC_ALIGNMENT", "r_larm", "head", "RH_RIndexTip", "RH_RIndexTip", body_plane_rotation_matrix, False, False),
+            ("LEFT_HFRC_HEAD_ALIGNMENT", "head", "head", "LH_LIndexTip", "chin", body_plane_rotation_matrix, True, False),
+            ("RIGHT_HFRC_HEAD_ALIGNMENT", "head", "head", "RH_RIndexTip", "chin", body_plane_rotation_matrix, False, False),
         ]:
                 angles = np.zeros((augmented_trial.shape[0], 3))
                 if f"{label}_{joint_angle_labels[0]}" not in augmented_trial or force_augmentation:
-                    get_joint_angles(angles, augmented_trial, origin_0, origin_1, joint_0, joint_1, axis)
+                    get_joint_angles(angles, augmented_trial, origin_0, origin_1, joint_0, joint_1, axis, inverse_yaw, abs_yaw)
                     features.append(pd.DataFrame(angles, index=augmented_trial.index.copy(), columns=[f"{label}_{a}" for a in joint_angle_labels]))
                     if f"{label}_{joint_angle_labels[0]}" in augmented_trial:
                         augmented_trial.drop([f"{label}_{a}" for a in joint_angle_labels])
