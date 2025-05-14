@@ -645,6 +645,20 @@ class TrialAugmenter():
                     if f"{label}_{joint_angle_labels[0]}" in augmented_trial:
                         augmented_trial.drop([f"{label}_{a}" for a in joint_angle_labels])
 
+
+        # TODO: Joint Distances
+        joint_distance_labels = ["DISTANCE"]
+        for label, joint_0, joint_1, unit_length in [
+            # Yaw and pitch for elbow are useless
+            ("LEFT_SHOULDER_LEFT_HAND", "l_uarm", "l_hand", left_forearm),
+            ("RIGHT_SHOULDER_RIGHT_HAND", "r_uarm", "r_hand", right_forearm),
+        ]:
+                distance = np.zeros(augmented_trial.shape[0])
+                if f"{label}_{joint_distance_labels[0]}" not in augmented_trial or force_augmentation:
+                    get_joint_distance(distance, augmented_trial, joint_0, joint_1, unit_length)
+                    features.append(pd.DataFrame(distance, index=augmented_trial.index.copy(), columns=[f"{label}_{a}" for a in joint_distance_labels]))
+                    if f"{label}_{joint_distance_labels[0]}" in augmented_trial:
+                        augmented_trial.drop([f"{label}_{a}" for a in joint_distance_labels])
         # TODO: 
         #   - Get Cyclops eye
         #   - Distances (normalised by average forearm length) between pairwise joints
@@ -656,7 +670,7 @@ class TrialAugmenter():
         # TODO:
         #   - Joint positions (and targets?) translated to have torso as origin 
         #       - subtract torso position from all points
-        #       - 'Rotate' each point about the torso
+        #       - transpose with body_plane_axis_rotation_matrix
         #       - Divide each point by average forearm magnitude 
         #   Only necessary if passing raw points into models, as need to make sure model doesn't learn based on user positioning or size (can't avoid learning from proportions...)
         return (augmented_trial, [])
