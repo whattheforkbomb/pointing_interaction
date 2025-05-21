@@ -166,9 +166,10 @@ def get_vector(out, data_frame, point_0, point_1, transpose = None):
         if f"{point_label} X" not in data_frame:
             out[:, 0:3] = np.array([np.nan, np.nan, np.nan])
             return False
-    
     p0 = data_frame[[f"{point_0} {axis}" for axis in ["X", "Y", "Z"]]].values
-    out[:, 0:3] = data_frame[[f"{point_1} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
+    p1 = data_frame[[f"{point_1} {axis}" for axis in ["X", "Y", "Z"]]].values
+
+    out[:, 0:3] = p1 - p0
     if transpose is not None:
         out[:, 0:3] = np.einsum('nij,nj->ni', transpose, out[:, 0:3])
     return True
@@ -229,6 +230,35 @@ def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
         [x_axis[:,0:3], y_axis[:,0:3], z_axis[:,0:3]], axis=-1
     )
 
+def get_ray_accuracy(out, err, data, metadata, ray_origin, ray_direction, ray_key):
+    # get pointing region
+    pointing_region = ((data.index >= metadata.pointing_hold[0]) & (data.index < metadata.pointing_hold[1]))
+    pointing_frame = data.loc[pointing_region]
+
+    # get body_plane_axis
+    axis_labels = ["X", "Y", "Z"]
+    sagittal_axis = pointing_frame[[f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
+    transverse_axis = pointing_frame[[f"TRANSVERSE_AXIS {a}" for a in axis_labels]].to_numpy()
+    frontal_axis = pointing_frame[[f"FRONTAL_AXIS {a}" for a in axis_labels]].to_numpy()
+    body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
+    
+    # get rays
+    ray_to_target = np.zeros((pointing_frame.shape[0], 5)) 
+    cast_ray = np.zeros((pointing_frame.shape[0], 5)) 
+    target_ray_computed = get_unit_vector(ray_to_target, pointing_frame, ray_origin, "ACTIVE_LED", body_plane_rotation_matrix)
+    cast_ray_computed = get_unit_vector(cast_ray, pointing_frame, ray_origin, ray_direction, body_plane_rotation_matrix)
+    if not target_ray_computed or not cast_ray_computed:
+        err.append(f"Unable to compute rays to get accuracy for {ray_key} (target: {target_ray_computed}, cast: {cast_ray_computed})")
+        return False
+    
+    # calc accuracy
+    out[pointing_region, 0:5] = cast_ray
+    out[pointing_region, 5] = get_vector_cosine(ray_to_target, cast_ray)
+    out[pointing_region, 6] = ray_to_target[:, 3] - cast_ray[:, 3] if metadata.hand == "RIGHT" else cast_ray[:, 3] - ray_to_target[:, 3]
+    out[pointing_region, 7] = ray_to_target[:, 4] - cast_ray[:, 4]
+
+    return True
+
 class TrialMetadata():
     TRIAL_COLS = [
         "PARTICIPANT",
@@ -277,6 +307,8 @@ class TrialMetadata():
         self.pose = metadata_row["ARM_POSE_CLASS"]
         self.finger = metadata_row["FINGER_INCORPORATION_CLASS"]
         self.hand = metadata_row["HAND"]
+        self.non_pointing_hand = "LEFT" if metadata_row["HAND"] == "RIGHT" else ("RIGHT" if metadata_row["HAND"] == "LEFT" else "UNKNOWN")
+        self.side_key = ("l", "LH_L") if self.hand == "LEFT" else ("r", "RH_R")
         self.is_dominant_hand = metadata_row["IS_DOMINANT_HAND"]
 
         # target
@@ -402,16 +434,32 @@ class TrialAugmenter():
     def augment(self, trial_metadata):
         trial = self.get_recording(trial_metadata)
         augmented_trial = self.get_augmented_trial(trial_metadata)
+
+        # skip if no need to reprocess
+        if augmented_trial is not None and (self.force_augmentation == False or (type(self.force_augmentation) is list and len(self.force_augmentation) < 1)):
+            return augmented_trial
+        
+        # skip if cannot find trial
         if trial is None:
             return None
+        
         if augmented_trial is None:
             augmented_trial = trial.copy(deep=True)
+        else:
+            trial.drop([c for c in augmented_trial.columns if c in trial], axis=1, inplace=True)
+            augmented_trial = pd.concat([trial, augmented_trial], axis=1)
         errors = []
         # print(trial)
-        for k, augmentation in self.augmentations.items():
+        
+        # Process augmentations
+        for k, augmentation in self.augmentations:
             augmented_trial, err = augmentation(augmented_trial, trial, trial_metadata, self.force_augmentation == True or k in self.force_augmentation)
             errors += err
+        augmented_trial, err = TrialAugmenter.remove_unused(augmented_trial, trial, trial_metadata, True)
+        errors += err
         # print(trial)
+
+        # Save
         if augmented_trial is not None:
             saved = self.save_augmented_trial(augmented_trial, trial_metadata)
             if not saved:
@@ -420,22 +468,24 @@ class TrialAugmenter():
     
     def __init__(self, data_dir, augmentation_keys = [], force_augmentation = []):
         self.data_dir = data_dir
-        self.augmentations = {
-            "TARGET": TrialAugmenter.target_augmentation,
-            "JOINTS": TrialAugmenter.joint_features,
-            "TRANSLATE": TrialAugmenter.torso_origin_positions,
-            "BEHAVIOURS": TrialAugmenter.behaviour_labelling,
-            "POINTING": TrialAugmenter.pointing_labelling,
-            "HFRC": TrialAugmenter.hfrc,
-            "EFRC-C": TrialAugmenter.efrc,
-            "IFRC": TrialAugmenter.ifrc,
-            "FRC": TrialAugmenter.frc,
-            "TRC": TrialAugmenter.optimal_torso_ray,
-            "HRC": TrialAugmenter.optimal_head_ray,
-            "BEST_RAY": TrialAugmenter.best_ray,
-            # "FIXATIONS": TrialAugmenter.fixations, # label each frame's fixation (if present) and the median position of the fixation with error to target (maybe label saccades?)
-            "TIDY": TrialAugmenter.remove_unused,
-        }
+        self.augmentations = [
+            ("TARGET", TrialAugmenter.target_augmentation),
+            ("JOINTS", TrialAugmenter.joint_features),
+            # ("TRANSLATE", TrialAugmenter.torso_origin_positions),
+            ("POINTING", TrialAugmenter.pointing_labelling),
+            ("HFRC", TrialAugmenter.hfrc),
+            ("EFRC-C", TrialAugmenter.efrc),
+            ("IFRC", TrialAugmenter.ifrc),
+            ("FRC", TrialAugmenter.frc),
+            ("TORSO_RAY", TrialAugmenter.optimal_torso_ray),
+            ("HEAD_RAY", TrialAugmenter.optimal_head_ray),
+            ("HAND_RAY", TrialAugmenter.optimal_hand_ray),
+            ("FINGER_RAY", TrialAugmenter.optimal_finger_ray),
+            ("BEHAVIOURS", TrialAugmenter.behaviour_labelling),
+            # ("BEST_RAY", TrialAugmenter.best_ray),
+            # ("FIXATIONS", TrialAugmenter.fixations), # label each frame's fixation (if present) and the median position of the fixation with error to target (maybe label saccades?)
+            # ("TIDY", TrialAugmenter.remove_unused), # Always want to run
+        ]
         self.force_augmentation = force_augmentation
         
         if len(augmentation_keys) > 0:
@@ -565,15 +615,20 @@ class TrialAugmenter():
 
         # print(f"Forearms: L-{left_found}\n{left_forearm},\nR-{right_found}\n{right_forearm}")
         median_forearm = np.nanmedian(np.column_stack((left_forearm, right_forearm)), axis=1)
-        features.append(pd.DataFrame(median_forearm, index=augmented_trial.index.copy(), columns=["MEDIAN_FOREARM_LENGTH"]))
+        if "MEDIAN_FOREARM_LENGTH" not in augmented_trial or force_augmentation:
+            features.append(pd.DataFrame(median_forearm, index=augmented_trial.index.copy(), columns=["MEDIAN_FOREARM_LENGTH"]))
+            if "MEDIAN_FOREARM_LENGTH" in augmented_trial:
+                augmented_trial.drop(["MEDIAN_FOREARM_LENGTH"], axis=1, inplace=True)
+        else:
+            median_forearm = augmented_trial["MEDIAN_FOREARM_LENGTH"].values
         median_forearm_over_trial = np.nanmedian(median_forearm)
 
         # Define useful Axes
         body_axis_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         # Derive Sagittal axis (unit vector, origin from torso)
-        if f"SAGITTAL_AXIS_{body_axis_labels[0]}" not in augmented_trial or \
-            f"TRANSVERSE_AXIS_{body_axis_labels[0]}" not in augmented_trial or \
-            f"FRONTAL_AXIS_{body_axis_labels[0]}" not in augmented_trial or \
+        if f"SAGITTAL_AXIS {body_axis_labels[0]}" not in augmented_trial or \
+            f"TRANSVERSE_AXIS {body_axis_labels[0]}" not in augmented_trial or \
+            f"FRONTAL_AXIS {body_axis_labels[0]}" not in augmented_trial or \
             force_augmentation:
             sagittal_axis, transverse_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "l_uarm", "r_uarm"), ("l_uarm", "r_uarm"))
 
@@ -581,23 +636,23 @@ class TrialAugmenter():
                 console.print("[red]Unable to derive torso axes[/red]")
                 return
 
-            features.append(pd.DataFrame(sagittal_axis, index=augmented_trial.index.copy(), columns=[f"SAGITTAL_AXIS_{a}" for a in body_axis_labels]))
-            if f"SAGITTAL_AXIS_{body_axis_labels[0]}" in augmented_trial:
-                augmented_trial.drop([f"SAGITTAL_AXIS_{a}" for a in body_axis_labels])
+            features.append(pd.DataFrame(sagittal_axis, index=augmented_trial.index.copy(), columns=[f"SAGITTAL_AXIS {a}" for a in body_axis_labels]))
+            if f"SAGITTAL_AXIS {body_axis_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"SAGITTAL_AXIS {a}" for a in body_axis_labels], axis=1, inplace=True)
 
-            features.append(pd.DataFrame(transverse_axis, index=augmented_trial.index.copy(), columns=[f"TRANSVERSE_AXIS_{a}" for a in body_axis_labels]))
-            if f"TRANSVERSE_AXIS_{body_axis_labels[0]}" in augmented_trial:
-                augmented_trial.drop([f"TRANSVERSE_AXIS_{a}" for a in body_axis_labels])
+            features.append(pd.DataFrame(transverse_axis, index=augmented_trial.index.copy(), columns=[f"TRANSVERSE_AXIS {a}" for a in body_axis_labels]))
+            if f"TRANSVERSE_AXIS {body_axis_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"TRANSVERSE_AXIS {a}" for a in body_axis_labels], axis=1, inplace=True)
 
-            features.append(pd.DataFrame(frontal_axis, index=augmented_trial.index.copy(), columns=[f"FRONTAL_AXIS_{a}" for a in body_axis_labels]))
-            if f"FRONTAL_AXIS_{body_axis_labels[0]}" in augmented_trial:
-                augmented_trial.drop([f"FRONTAL_AXIS_{a}" for a in body_axis_labels])
+            features.append(pd.DataFrame(frontal_axis, index=augmented_trial.index.copy(), columns=[f"FRONTAL_AXIS {a}" for a in body_axis_labels]))
+            if f"FRONTAL_AXIS {body_axis_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"FRONTAL_AXIS {a}" for a in body_axis_labels], axis=1, inplace=True)
 
                 
         else:
-            sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in body_axis_labels]].to_numpy()
-            transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in body_axis_labels]].to_numpy()
-            frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in body_axis_labels]].to_numpy()
+            sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS {a}" for a in body_axis_labels]].to_numpy()
+            transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS {a}" for a in body_axis_labels]].to_numpy()
+            frontal_axis = augmented_trial[[f"FRONTAL_AXIS {a}" for a in body_axis_labels]].to_numpy()
 
         body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
 
@@ -649,11 +704,11 @@ class TrialAugmenter():
             ("RIGHT_HFRC_HEAD_ALIGNMENT", "head", "head", "RH_RIndexTip", "chin", body_plane_rotation_matrix, False, False),
         ]:
                 angles = np.zeros((augmented_trial.shape[0], 3))
-                if f"{label}_{joint_angle_labels[0]}" not in augmented_trial or force_augmentation:
+                if f"{label} {joint_angle_labels[0]}" not in augmented_trial or force_augmentation:
                     get_joint_angles(angles, augmented_trial, origin_0, origin_1, joint_0, joint_1, axis, inverse_yaw, abs_yaw)
-                    features.append(pd.DataFrame(angles, index=augmented_trial.index.copy(), columns=[f"{label}_{a}" for a in joint_angle_labels]))
-                    if f"{label}_{joint_angle_labels[0]}" in augmented_trial:
-                        augmented_trial.drop([f"{label}_{a}" for a in joint_angle_labels])
+                    features.append(pd.DataFrame(angles, index=augmented_trial.index.copy(), columns=[f"{label} {a}" for a in joint_angle_labels]))
+                    if f"{label} {joint_angle_labels[0]}" in augmented_trial:
+                        augmented_trial.drop([f"{label} {a}" for a in joint_angle_labels], axis=1, inplace=True)
 
         joint_distance_labels = ["DISTANCE"]
         # joint-joint distances
@@ -668,11 +723,11 @@ class TrialAugmenter():
             ("HEAD_LEFT_HAND", "head", "l_hand", left_forearm),
         ]:
                 distance = np.zeros(augmented_trial.shape[0])
-                if f"{label}_{joint_distance_labels[0]}" not in augmented_trial or force_augmentation:
+                if f"{label} {joint_distance_labels[0]}" not in augmented_trial or force_augmentation:
                     get_joint_joint_distance(distance, augmented_trial, joint_0, joint_1, unit_length)
-                    features.append(pd.DataFrame(distance, index=augmented_trial.index.copy(), columns=[f"{label}_{a}" for a in joint_distance_labels]))
-                    if f"{label}_{joint_distance_labels[0]}" in augmented_trial:
-                        augmented_trial.drop([f"{label}_{a}" for a in joint_distance_labels])
+                    features.append(pd.DataFrame(distance, index=augmented_trial.index.copy(), columns=[f"{label} {a}" for a in joint_distance_labels]))
+                    if f"{label} {joint_distance_labels[0]}" in augmented_trial:
+                        augmented_trial.drop([f"{label} {a}" for a in joint_distance_labels], axis=1, inplace=True)
 
         # joint-plane distances
         for label, joint_0, joint_1, axis_rotation_matrix, axis, unit_length in [
@@ -688,14 +743,14 @@ class TrialAugmenter():
             ("LEFT_HAND_HEAD_TRANSVERSE", "head", "l_hand", body_plane_rotation_matrix, 2, left_forearm),
         ]:
                 distance = np.zeros(augmented_trial.shape[0])
-                if f"{label}_{joint_distance_labels[0]}" not in augmented_trial or force_augmentation:
+                if f"{label} {joint_distance_labels[0]}" not in augmented_trial or force_augmentation:
                     get_joint_plane_distance(distance, augmented_trial, joint_0, joint_1, axis_rotation_matrix, axis, unit_length)
-                    features.append(pd.DataFrame(distance, index=augmented_trial.index.copy(), columns=[f"{label}_{a}" for a in joint_distance_labels]))
-                    if f"{label}_{joint_distance_labels[0]}" in augmented_trial:
-                        augmented_trial.drop([f"{label}_{a}" for a in joint_distance_labels])
+                    features.append(pd.DataFrame(distance, index=augmented_trial.index.copy(), columns=[f"{label} {a}" for a in joint_distance_labels]))
+                    if f"{label} {joint_distance_labels[0]}" in augmented_trial:
+                        augmented_trial.drop([f"{label} {a}" for a in joint_distance_labels], axis=1, inplace=True)
         
         # Get Cyclops eye
-        if f"CYCLOPS_X" not in augmented_trial or force_augmentation:
+        if f"CYCLOPS X" not in augmented_trial or force_augmentation:
             tobii_1_4 = (augmented_trial[[f"Tobii3-Set-L2-R2 - 1 {j}" for j in axis_labels]].values + augmented_trial[[f"Tobii3-Set-L2-R2 - 4 {j}" for j in axis_labels]].values) / 2
             tobii_3_6 = (augmented_trial[[f"Tobii3-Set-L2-R2 - 3 {j}" for j in axis_labels]].values + augmented_trial[[f"Tobii3-Set-L2-R2 - 6 {j}" for j in axis_labels]].values) / 2
             # print("Tobii marker arrays", tobii_1_4.shape, tobii_3_6.shape)
@@ -704,9 +759,9 @@ class TrialAugmenter():
             line_to_eye = line_to_eye / np.linalg.norm(line_to_eye, axis=1, keepdims=True)
             line_to_eye = line_to_eye*20
             cyclops = tobii_3_6 + line_to_eye
-            features.append(pd.DataFrame(cyclops, index=augmented_trial.index.copy(), columns=[f"CYCLOPS_{axis}" for axis in axis_labels]))
-            if f"CYCLOPS_X" not in augmented_trial:
-                        augmented_trial.drop([f"{label}_{a}" for a in axis_labels])
+            features.append(pd.DataFrame(cyclops, index=augmented_trial.index.copy(), columns=[f"CYCLOPS {axis}" for axis in axis_labels]))
+            if f"CYCLOPS X" in augmented_trial:
+                augmented_trial.drop([f"CYCLOPS {a}" for a in axis_labels], axis=1, inplace=True)
 
         return (pd.concat(features, axis=1), [])
 
@@ -726,6 +781,8 @@ class TrialAugmenter():
                 behaviour_series = pd.Series(data=["NULL" for i in range(behaviour_df.shape[0])], index=behaviour_df.index.copy(), dtype=str)
                 behaviour_series[((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))] = behaviour
                 behaviour_df[behaviour_key] = behaviour_series
+                if behaviour_key in augmented_trial:
+                    augmented_trial.drop(behaviour_key, axis=1, inplace=True)
         
         return (pd.concat([augmented_trial, behaviour_df], axis=1), [])
 
@@ -737,9 +794,13 @@ class TrialAugmenter():
             if phase_key == "HOLD_PHASE":
                 if "IS_POINTING" not in augmented_trial or force_augmentation:
                     pointing_phase_df["IS_POINTING"] = ((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))
+                    if "IS_POINTING" in augmented_trial:
+                        augmented_trial.drop("IS_POINTING", axis=1, inplace=True)
         
         if "POINTING_PHASE" not in augmented_trial or force_augmentation:
             pointing_phase_df["POINTING_PHASE"] = pointing_phases
+            if "POINTING_PHASE" in augmented_trial:
+                augmented_trial.drop("POINTING_PHASE", axis=1, inplace=True)
         return (pd.concat([augmented_trial, pointing_phase_df], axis=1), [])
 
     def hfrc(augmented_trial, recording, metadata, force_augmentation):
@@ -747,26 +808,26 @@ class TrialAugmenter():
         #   - For each pointing frame:
         #       - calculate HFRC ray relative to the Sagittal axis
         #       - get the error (cosine, yaw, pitch, linear on target plane?)
-        axis_labels = ["X", "Y", "Z"]
+        
+        ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
+        ray_key = "HFRC"
+        ray_origin = "head"
+        ray_direction = f"{metadata.side_key[1]}IndexTip"
+        features = [augmented_trial]
+        errors = []
 
-        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
-        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
-        
-        ray_labels = ["COSINE", "YAW", "PITCH", "LINEAR"]
-        ray_key = "hfrc"
-        ray_df = pd.DataFrame(index=augmented_trial.index.copy())
-        
-        
-        if f"{ray_key}_{ray_labels[0]}" not in augmented_trial or force_augmentation:
+        if f"{metadata.hand}_{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
             ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
-            ray_accuracy[((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))] = behaviour
-            behaviour_df[behaviour_key] = behaviour_series
+            ray_accuracy.fill(np.nan)
+            non_pointing_accuracy = np.copy(ray_accuracy)
+            ray_accuracy_computed = get_ray_accuracy(ray_accuracy, errors, augmented_trial, metadata, ray_origin, ray_direction, ray_key)
+            features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.hand}_{ray_key} {a}" for a in ray_labels]))
+            features.append(pd.DataFrame(non_pointing_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels]))
+            if f"{metadata.hand}_{ray_key} {ray_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"{metadata.hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+                augmented_trial.drop([f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
         
-        return (pd.concat([augmented_trial, behaviour_df], axis=1), [])
-        
-        return (augmented_trial, [])
+        return (pd.concat(features, axis=1), errors)
 
     def efrc(augmented_trial, recording, metadata, force_augmentation):
         # TODO:
@@ -774,64 +835,221 @@ class TrialAugmenter():
         #       - calculate EFRC-C ray relative to the Sagittal axis
         #       - get the error
         # CYCLOPS_
-        axis_labels = ["X", "Y", "Z"]
-
-        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
-        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
-        return (augmented_trial, [])
+        ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
+        ray_key = "CYCLOPS"
+        ray_origin = "CYCLOPS"
+        ray_direction = f"{metadata.side_key[1]}IndexTip"
+        features = [augmented_trial]
+        errors = []
+        
+        if f"{metadata.hand}_{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+            ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
+            ray_accuracy.fill(np.nan)
+            non_pointing_accuracy = np.copy(ray_accuracy)
+            ray_accuracy_computed = get_ray_accuracy(ray_accuracy, errors, augmented_trial, metadata, ray_origin, ray_direction, ray_key)
+            features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.hand}_{ray_key} {a}" for a in ray_labels]))
+            features.append(pd.DataFrame(non_pointing_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels]))
+            if f"{metadata.hand}_{ray_key} {ray_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"{metadata.hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+                augmented_trial.drop([f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+        
+        return (pd.concat(features, axis=1), errors)
 
     def ifrc(augmented_trial, recording, metadata, force_augmentation):
         # TODO:
         #   - For each pointing frame:
         #       - calculate IFRC ray relative to the Sagittal axis
         #       - get the error
-        axis_labels = ["X", "Y", "Z"]
-
-        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
-        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
-        return (augmented_trial, [])
+        ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
+        ray_key = "IFRC"
+        ray_origin = f"{metadata.side_key[1]}HandIn"
+        ray_direction = f"{metadata.side_key[1]}IndexTip"
+        features = [augmented_trial]
+        errors = []
+        
+        if f"{metadata.hand}_{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+            ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
+            ray_accuracy.fill(np.nan)
+            non_pointing_accuracy = np.copy(ray_accuracy)
+            ray_accuracy_computed = get_ray_accuracy(ray_accuracy, errors, augmented_trial, metadata, ray_origin, ray_direction, ray_key)
+            features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.hand}_{ray_key} {a}" for a in ray_labels]))
+            features.append(pd.DataFrame(non_pointing_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels]))
+            if f"{metadata.hand}_{ray_key} {ray_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"{metadata.hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+                augmented_trial.drop([f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+        
+        return (pd.concat(features, axis=1), errors)
 
     def frc(augmented_trial, recording, metadata, force_augmentation):
         # TODO:
         #   - For each pointing frame:
         #       - calculate FRC ray relative to the Sagittal axis
         #       - get the error
-        axis_labels = ["X", "Y", "Z"]
-
-        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
-        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
-        return (augmented_trial, [])
+        ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
+        ray_key = "FRC"
+        ray_origin = f"{metadata.side_key[0]}_larm"
+        ray_direction = f"{metadata.side_key[0]}_hand"
+        features = [augmented_trial]
+        errors = []
+        
+        if f"{metadata.hand}_{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+            ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
+            ray_accuracy.fill(np.nan)
+            non_pointing_accuracy = np.copy(ray_accuracy)
+            ray_accuracy_computed = get_ray_accuracy(ray_accuracy, errors, augmented_trial, metadata, ray_origin, ray_direction, ray_key)
+            features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.hand}_{ray_key} {a}" for a in ray_labels]))
+            features.append(pd.DataFrame(non_pointing_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels]))
+            if f"{metadata.hand}_{ray_key} {ray_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"{metadata.hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+                augmented_trial.drop([f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+        
+        return (pd.concat(features, axis=1), errors)
 
     def optimal_torso_ray(augmented_trial, recording, metadata, force_augmentation):
         # TODO:
         #   - For each pointing frame:
         #       - calculate the ray from the torso that goes to the target
-        axis_labels = ["X", "Y", "Z"]
+        ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
+        ray_key = "OPTIMAL_TORSO"
+        ray_origin = "torso"
+        ray_direction = "ACTIVE_LED"
+        features = [augmented_trial]
+        errors = []
+        
+        if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+            # get pointing region
+            pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+            pointing_frame = augmented_trial.loc[pointing_region]
+            
+            # get axis
+            axis_labels = ["X", "Y", "Z"]
+            sagittal_axis = pointing_frame[[f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
+            transverse_axis = pointing_frame[[f"TRANSVERSE_AXIS {a}" for a in axis_labels]].to_numpy()
+            frontal_axis = pointing_frame[[f"FRONTAL_AXIS {a}" for a in axis_labels]].to_numpy()
+            body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
 
-        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
-        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
-        return (augmented_trial, [])
+            # get ray
+            ray = np.zeros((augmented_trial.shape[0], len(ray_labels)))
+            ray.fill(np.nan)
+            cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
+            ray_accuracy_computed = get_unit_vector(cast_ray, pointing_frame, ray_origin, ray_direction, body_plane_rotation_matrix)
+            ray[pointing_region, :] = cast_ray
+            features.append(pd.DataFrame(ray, index=augmented_trial.index.copy(), columns=[f"{ray_key} {a}" for a in ray_labels]))
+            if f"{ray_key} {ray_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+        
+        return (pd.concat(features, axis=1), errors)
     
     def optimal_head_ray(augmented_trial, recording, metadata, force_augmentation):
         # TODO:
         #   - For each pointing frame:
         #       - calculate the ray from the head that goes to the target
-        axis_labels = ["X", "Y", "Z"]
+        ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
+        ray_key = "OPTIMAL_HEAD"
+        ray_origin = "head"
+        ray_direction = "ACTIVE_LED"
+        features = [augmented_trial]
+        errors = []
+        
+        if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+            # get pointing region
+            pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+            pointing_frame = augmented_trial.loc[pointing_region]
+            
+            # get axis
+            axis_labels = ["X", "Y", "Z"]
+            sagittal_axis = pointing_frame[[f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
+            transverse_axis = pointing_frame[[f"TRANSVERSE_AXIS {a}" for a in axis_labels]].to_numpy()
+            frontal_axis = pointing_frame[[f"FRONTAL_AXIS {a}" for a in axis_labels]].to_numpy()
+            body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
 
-        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
-        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
-        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
+            # get ray
+            ray = np.zeros((augmented_trial.shape[0], len(ray_labels)))
+            ray.fill(np.nan)
+            cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
+            ray_accuracy_computed = get_unit_vector(cast_ray, pointing_frame, ray_origin, ray_direction, body_plane_rotation_matrix)
+            ray[pointing_region, :] = cast_ray
+            features.append(pd.DataFrame(ray, index=augmented_trial.index.copy(), columns=[f"{ray_key} {a}" for a in ray_labels]))
+            if f"{ray_key} {ray_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+        
+        return (pd.concat(features, axis=1), errors)
+    
+    def optimal_hand_ray(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - For each pointing frame:
+        #       - calculate the ray from the head that goes to the target
+        ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
+        ray_key = "OPTIMAL_HAND"
+        ray_origin = f"{metadata.side_key[0]}_hand"
+        ray_direction = "ACTIVE_LED"
+        features = [augmented_trial]
+        errors = []
+        
+        if f"{metadata.hand}_{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+            # get pointing region
+            pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+            pointing_frame = augmented_trial.loc[pointing_region]
+            
+            # get axis
+            axis_labels = ["X", "Y", "Z"]
+            sagittal_axis = pointing_frame[[f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
+            transverse_axis = pointing_frame[[f"TRANSVERSE_AXIS {a}" for a in axis_labels]].to_numpy()
+            frontal_axis = pointing_frame[[f"FRONTAL_AXIS {a}" for a in axis_labels]].to_numpy()
+            body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
 
-        return (augmented_trial, [])
+            # get ray
+            ray = np.zeros((augmented_trial.shape[0], len(ray_labels)))
+            ray.fill(np.nan)
+            non_pointing_ray = np.copy(ray)
+            cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
+            ray_accuracy_computed = get_unit_vector(cast_ray, pointing_frame, ray_origin, ray_direction, body_plane_rotation_matrix)
+            ray[pointing_region, :] = cast_ray
+            features.append(pd.DataFrame(ray, index=augmented_trial.index.copy(), columns=[f"{metadata.hand}_{ray_key} {a}" for a in ray_labels]))
+            features.append(pd.DataFrame(non_pointing_ray, index=augmented_trial.index.copy(), columns=[f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels]))
+            if f"{metadata.hand}_{ray_key} {ray_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"{metadata.hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+                augmented_trial.drop([f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+        
+        return (pd.concat(features, axis=1), errors)
+    
+    def optimal_finger_ray(augmented_trial, recording, metadata, force_augmentation):
+        # TODO:
+        #   - For each pointing frame:
+        #       - calculate the ray from the head that goes to the target
+        ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
+        ray_key = "OPTIMAL_FINGER"
+        ray_origin = f"{metadata.side_key[1]}IndexTip"
+        ray_direction = "ACTIVE_LED"
+        features = [augmented_trial]
+        errors = []
+        
+        if f"{metadata.hand}_{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+            # get pointing region
+            pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+            pointing_frame = augmented_trial.loc[pointing_region]
+            
+            # get axis
+            axis_labels = ["X", "Y", "Z"]
+            sagittal_axis = pointing_frame[[f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
+            transverse_axis = pointing_frame[[f"TRANSVERSE_AXIS {a}" for a in axis_labels]].to_numpy()
+            frontal_axis = pointing_frame[[f"FRONTAL_AXIS {a}" for a in axis_labels]].to_numpy()
+            body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
+
+            # get ray
+            ray = np.zeros((augmented_trial.shape[0], len(ray_labels)))
+            ray.fill(np.nan)
+            non_pointing_ray = np.copy(ray)
+            cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
+            ray_accuracy_computed = get_unit_vector(cast_ray, pointing_frame, ray_origin, ray_direction, body_plane_rotation_matrix)
+            ray[pointing_region, :] = cast_ray
+            features.append(pd.DataFrame(ray, index=augmented_trial.index.copy(), columns=[f"{metadata.hand}_{ray_key} {a}" for a in ray_labels]))
+            features.append(pd.DataFrame(non_pointing_ray, index=augmented_trial.index.copy(), columns=[f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels]))
+            if f"{metadata.hand}_{ray_key} {ray_labels[0]}" in augmented_trial:
+                augmented_trial.drop([f"{metadata.hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+                augmented_trial.drop([f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels], axis=1, inplace=True)
+        
+        return (pd.concat(features, axis=1), errors)
 
     def best_ray(augmented_trial, recording, metadata, force_augmentation):
         # TODO:
@@ -847,6 +1065,64 @@ class TrialAugmenter():
         #       - Tobii markers
         #       - velocity?
         #       - ...
+        axis_labels = ["X", "Y", "Z"]
+        cols_to_drop = []
+
+        # Old Cyclops (unused in actual gesture analysis...)
+        cols_to_drop.extend([f"CYCLOPS_{axis}" for axis in axis_labels])
+        cols_to_drop.extend([f"CYCLOPS_{axis}_VEC" for axis in axis_labels])
+
+        # Tobii Markers
+        cols_to_drop.extend([c for c in augmented_trial.columns if c.startswith("Tobii3-Set")])
+
+        # Theia joint matricies
+        cols_to_drop.extend([
+            f"{landmark} {idx}" for idx in range(16) for landmark in [
+                "r_hand",
+                "r_larm",
+                "r_uarm",
+                "l_hand",
+                "l_larm",
+                "l_uarm",
+                "torso",
+                "head",
+                "r_toes",
+                "r_foot",
+                "r_shank",
+                "r_thigh",
+                "l_toes",
+                "l_foot",
+                "l_shank",
+                "l_thigh",
+                "pelvis"
+            ]
+        ])
+        cols_to_drop.extend(
+            [f"{landmark} {idx}" for idx in [*axis_labels, *range(16)] for landmark in ["pelvis_shifted", "l_clavicle", "r_clavicle", "worldbody"]]
+        )
+
+        # Raw Target markers
+        cols_to_drop.extend([
+            c for c in augmented_trial.columns if c.startswith(tuple([
+                "TLM_",
+                "MLM_",
+                "BLM_",
+                "TL_",
+                "ML_",
+                "BL_",
+                "TC_",
+                "MC_",
+                "BC_",
+                "TR_",
+                "MR_",
+                "BR_",
+                "TRM_",
+                "MRM_",
+                "BRM_"
+            ])) and c.endswith(tuple([" X", " Y", " Z"]))
+        ])
+        cols_to_drop.extend(augmented_trial.columns[augmented_trial.columns.str.match('Unnamed')])
+        augmented_trial.drop([c for c in cols_to_drop if c in augmented_trial], axis=1, inplace=True)
         return (augmented_trial, [])
     
     def target_augmentation(augmented_trial, recording, metadata, force_augmentation):#
@@ -931,7 +1207,7 @@ class TrialAugmenter():
                 vals = np.zeros((augmented_trial.shape[0], 6))
                 skip = True
                 for i, field in enumerate(fields):
-                    augmented_field_name = f"{field_prefix}_CENTRE_{field}"
+                    augmented_field_name = f"{field_prefix}_CENTRE {field}"
                     if augmented_field_name not in augmented_trial or force_augmentation:
                         vals[:, i] = overrides[field][0] if field in overrides else target[field]
                         skip = False
@@ -939,20 +1215,24 @@ class TrialAugmenter():
                             augmented_trial.drop(augmented_field_name, axis=1, inplace=True)
                 # target_df[augmented_field_name] = vals[:]
                 if not skip:
-                    target_df = pd.DataFrame(vals, index=augmented_trial.index.copy(), columns = [f"{field_prefix}_CENTRE_{field}" for field in fields])
+                    target_df = pd.DataFrame(vals, index=augmented_trial.index.copy(), columns = [f"{field_prefix}_CENTRE {field}" for field in fields])
                     target_dfs.append(target_df) 
-                    target_centre = target_df.loc[0, [f"{field_prefix}_CENTRE_{f}" for f in fields]].tolist()
+                    target_centre = target_df.loc[0, [f"{field_prefix}_CENTRE {f}" for f in fields]].tolist()
                     # print(target_centre)
                     corners = np.zeros((target_df.shape[0], 12))
                     get_corners(corners, *target_centre)
-                    corner_cols = [f"{field_prefix}_{c}_{f}" for c in ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"] for f in ["X", "Y", "Z"]]
+                    corner_cols = [f"{field_prefix}_{c} {f}" for c in ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"] for f in ["X", "Y", "Z"]]
                     # print(corner_cols)
                     target_dfs.append(pd.DataFrame(corners, index = augmented_trial.index.copy(), columns = corner_cols))
+                    if corner_cols[0] in augmented_trial:
+                        augmented_trial.drop(corner_cols, axis=1, inplace=True)
 
                     if active_target == (row, col):
                         subtarget = np.zeros((augmented_trial.shape[0], 3))
                         get_subtarget(subtarget, metadata.sub_target[-1], *target_centre)
-                        target_dfs.append(pd.DataFrame(subtarget, index = augmented_trial.index.copy(), columns = [f"ACTIVE_LED_{a}" for a in ["X", "Y", "Z"]]))
+                        target_dfs.append(pd.DataFrame(subtarget, index = augmented_trial.index.copy(), columns = [f"ACTIVE_LED {a}" for a in ["X", "Y", "Z"]]))
+                        if f"ACTIVE_LED X" in augmented_trial:
+                            augmented_trial.drop([f"ACTIVE_LED {a}" for a in ["X", "Y", "Z"]], axis=1, inplace=True)
         # print(target_df)
         return (pd.concat(target_dfs, axis=1), [])
 
@@ -1006,13 +1286,14 @@ while not meta_valid:
         metadata_path = args.meta
 
 # TODO:
-# - Finish writing augmentations
 # - Verify labels with metadata json files (should be the same regions...)
 
-## Test solo
+## Run augmentation
 meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadata.METADATA_COLS)
-augmenter = TrialAugmenter(data_dir)
-augmenter.augment(TrialMetadata(meta_df.loc[0,:]))
+
+## Test solo
+# augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
+# augmenter.augment(TrialMetadata(meta_df.loc[0,:]))
 
 ## Copilot code to parallelise processing the data
 # Function to process a single row
@@ -1024,26 +1305,26 @@ def process_row(row, augmenter, queue):
         queue.put(f"Error processing trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}: {e}")
 
 # Initialize the queue
-# completion_queue = Queue()
+completion_queue = Queue()
 
-# # Create the augmenter
-# augmenter = TrialAugmenter(data_dir)
+# Create the augmenter
+augmenter = TrialAugmenter(data_dir)
 
-# # Process the DataFrame in parallel using 16 threads
-# with ThreadPoolExecutor(max_workers=16) as executor:
-#     futures = [
-#         executor.submit(process_row, row, augmenter, completion_queue)
-#         for _, row in meta_df.iterrows()
-#     ]
+# Process the DataFrame in parallel using 16 threads
+with ThreadPoolExecutor(max_workers=16) as executor:
+    futures = [
+        executor.submit(process_row, row, augmenter, completion_queue)
+        for _, row in meta_df.iterrows()
+    ]
 
-#     # Monitor completion
-#     with Progress() as p_bar:
-#         c_task = p_bar.add_task(f"Augmenting dataset: ", total=meta_df.shape[0])
-#         for future in as_completed(futures):
-#             while not completion_queue.empty():
-#                 message = completion_queue.get()
-#                 if "Error" in message:
-#                     console.print(f"[red]{message}[/red]")
-#                 # else:
-#                 #     console.print(f"[green]{message}[/green]")
-#                 p_bar.update(c_task, advance=1)
+    # Monitor completion
+    with Progress() as p_bar:
+        c_task = p_bar.add_task(f"Augmenting dataset: ", total=meta_df.shape[0])
+        for future in as_completed(futures):
+            while not completion_queue.empty():
+                message = completion_queue.get()
+                if "Error" in message:
+                    console.print(f"[red]{message}[/red]")
+                # else:
+                #     console.print(f"[green]{message}[/green]")
+                p_bar.update(c_task, advance=1)
