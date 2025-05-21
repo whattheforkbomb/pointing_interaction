@@ -224,6 +224,11 @@ def get_cosine_in_plane(vectors_a, vectors_b, plane="XY"):
     # Clip the dot product to avoid numerical issues and return the cosine
     return np.rad2deg(np.arccos(np.clip(dot_product, -1.0, 1.0)))
 
+def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
+    return np.stack(
+        [x_axis[:,0:3], y_axis[:,0:3], z_axis[:,0:3]], axis=-1
+    )
+
 class TrialMetadata():
     TRIAL_COLS = [
         "PARTICIPANT",
@@ -439,7 +444,7 @@ class TrialAugmenter():
                     del self.augmentations[augmentation]
 
     def joint_features(augmented_trial, recording, metadata, force_augmentation):
-        def get_joint_distance(out, joint_frame, joint_0, joint_1, normalised_to = None):
+        def get_joint_joint_distance(out, joint_frame, joint_0, joint_1, normalised_to = None):
             p0_labels = [f"{joint_0} {axis}" for axis in ["X", "Y", "Z"]]
             p1_labels = [f"{joint_1} {axis}" for axis in ["X", "Y", "Z"]]
             # duration = joint_frames.shape[0]
@@ -452,8 +457,21 @@ class TrialAugmenter():
             p0 = joint_frame[p0_labels].values
             p1 = joint_frame[p1_labels].values
             delta = p0 - p1
+            if normalised_to is not None and np.any(normalised_to[:] == 0):
+                console.log(f"[red]Distance to normalise by is 0! {joint_0}, {joint_1}[/red]")
             delta = (np.linalg.norm(delta, axis=1) / normalised_to) if normalised_to is not None else np.linalg.norm(delta, axis=1)
             out[:] = np.abs(delta)
+
+            return True
+        
+        def get_joint_plane_distance(out, joint_frame, joint_0, joint_1, transpose, axis=0, normalised_to = None):
+            dist_vec = np.zeros((joint_frame.shape[0], 3))
+            could_compute = get_vector(dist_vec, joint_frame, joint_0, joint_1, transpose)
+            if not could_compute:
+                return False
+            if normalised_to is not None and np.any(normalised_to[:] == 0):
+                console.log(f"[red]Distance to normalise by is 0! {joint_0}, {joint_1}[/red]")
+            out[:] = dist_vec[:,axis] / normalised_to if normalised_to is not None else dist_vec[:,axis]
 
             return True
 
@@ -535,26 +553,17 @@ class TrialAugmenter():
             z_axis[:, 3] = z_axis_yaw
             z_axis[:, 4] = z_axis_pitch
 
-            print(points_on_plane)
-            print(x_axis[0,3], y_axis[0,3], z_axis[0,3])
-            print(x_axis[0,4], y_axis[0,4], z_axis[0,4])
-            print(np.linalg.norm(x_axis[0,0:3]), np.linalg.norm(y_axis[0,0:3]), np.linalg.norm(z_axis[0,0:3]))
-            print(f"XY | Should be 0: {np.dot(x_axis[0,0:3], y_axis[0,0:3])}")
-            print(f"XZ | Should be 0: {np.dot(x_axis[0,0:3], z_axis[0,0:3])}")
-            print(f"YZ | Should be 0: {np.dot(y_axis[0,0:3], z_axis[0,0:3])}")
+            # print(np.linalg.norm(x_axis[0,0:3]), np.linalg.norm(y_axis[0,0:3]), np.linalg.norm(z_axis[0,0:3]))
             return x_axis, y_axis, z_axis
-
-        def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
-            return np.stack(
-                [x_axis[:,0:3], y_axis[:,0:3], z_axis[:,0:3]], axis=-1
-            )
         
         features = [augmented_trial]
         left_forearm = np.zeros(augmented_trial.shape[0])
-        left_found = get_joint_distance(left_forearm, augmented_trial, "l_larm", "l_hand")
+        left_found = get_joint_joint_distance(left_forearm, augmented_trial, "l_larm", "l_hand")
         right_forearm = np.zeros(augmented_trial.shape[0])
-        right_found = get_joint_distance(left_forearm, augmented_trial, "r_larm", "r_hand")
+        right_found = get_joint_joint_distance(right_forearm, augmented_trial, "r_larm", "r_hand")
+        axis_labels = ["X", "Y", "Z"]
 
+        # print(f"Forearms: L-{left_found}\n{left_forearm},\nR-{right_found}\n{right_forearm}")
         median_forearm = np.nanmedian(np.column_stack((left_forearm, right_forearm)), axis=1)
         features.append(pd.DataFrame(median_forearm, index=augmented_trial.index.copy(), columns=["MEDIAN_FOREARM_LENGTH"]))
         median_forearm_over_trial = np.nanmedian(median_forearm)
@@ -592,7 +601,7 @@ class TrialAugmenter():
 
         body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
 
-        # TODO: load if already generated and not overwriting
+        # TODO: load if already generated and not overwriting? Do we need to save these for later use?
         left_forearm_axis = get_body_derived_axis_vectors(augmented_trial, ("l_larm", "LH_LWristIn", "LH_LWristOut"), ("LH_LWristIn", "LH_LWristOut"))
         left_forearm_rotation_matrix = get_axis_rotation_matrix(left_forearm_axis[1], left_forearm_axis[2], left_forearm_axis[0])
 
@@ -606,6 +615,7 @@ class TrialAugmenter():
         right_hand_rotation_matrix = get_axis_rotation_matrix(right_hand_axis[1], right_hand_axis[2], right_hand_axis[0])
 
         joint_angle_labels = ["YAW", "PITCH", "VECTOR_COSINE"]
+        # joint angles
         for label, origin_0, origin_1, joint_0, joint_1, axis, inverse_yaw, abs_yaw in [
             # Yaw and pitch for elbow are useless
             ("LEFT_ELBOW_FLEXION", "l_larm", "l_larm", "l_uarm", "l_hand", body_plane_rotation_matrix, True, False),
@@ -645,25 +655,59 @@ class TrialAugmenter():
                     if f"{label}_{joint_angle_labels[0]}" in augmented_trial:
                         augmented_trial.drop([f"{label}_{a}" for a in joint_angle_labels])
 
-
-        # TODO: Joint Distances
         joint_distance_labels = ["DISTANCE"]
+        # joint-joint distances
         for label, joint_0, joint_1, unit_length in [
-            # Yaw and pitch for elbow are useless
             ("LEFT_SHOULDER_LEFT_HAND", "l_uarm", "l_hand", left_forearm),
             ("RIGHT_SHOULDER_RIGHT_HAND", "r_uarm", "r_hand", right_forearm),
+            ("LEFT_SHOULDER_RIGHT_HAND", "l_uarm", "r_hand", right_forearm),
+            ("RIGHT_SHOULDER_LEFT_HAND", "r_uarm", "l_hand", left_forearm),
+            ("TORSO_RIGHT_HAND", "torso", "r_hand", right_forearm),
+            ("TORSO_LEFT_HAND", "torso", "l_hand", left_forearm),
+            ("HEAD_RIGHT_HAND", "head", "r_hand", right_forearm),
+            ("HEAD_LEFT_HAND", "head", "l_hand", left_forearm),
         ]:
                 distance = np.zeros(augmented_trial.shape[0])
                 if f"{label}_{joint_distance_labels[0]}" not in augmented_trial or force_augmentation:
-                    get_joint_distance(distance, augmented_trial, joint_0, joint_1, unit_length)
+                    get_joint_joint_distance(distance, augmented_trial, joint_0, joint_1, unit_length)
                     features.append(pd.DataFrame(distance, index=augmented_trial.index.copy(), columns=[f"{label}_{a}" for a in joint_distance_labels]))
                     if f"{label}_{joint_distance_labels[0]}" in augmented_trial:
                         augmented_trial.drop([f"{label}_{a}" for a in joint_distance_labels])
-        # TODO: 
-        #   - Get Cyclops eye
-        #   - Distances (normalised by average forearm length) between pairwise joints
-        #   - Angles between pairwise (about a third), e.g. elbow flexion
-        #   - Angles between vectors (relative to Sagittal axis <=> torso normal), e.g. angle of forearm to spine, finger and head
+
+        # joint-plane distances
+        for label, joint_0, joint_1, axis_rotation_matrix, axis, unit_length in [
+            ("RIGHT_HAND_TORSO_TRANSVERSE", "torso", "r_hand", body_plane_rotation_matrix, 2, right_forearm),
+            ("LEFT_HAND_TORSO_TRANSVERSE", "torso", "l_hand", body_plane_rotation_matrix, 2, left_forearm),
+            ("RIGHT_ELBOW_TORSO_TRANSVERSE", "torso", "r_larm", body_plane_rotation_matrix, 2, right_forearm),
+            ("LEFT_ELBOW_TORSO_TRANSVERSE", "torso", "l_larm", body_plane_rotation_matrix, 2, left_forearm),
+            ("RIGHT_HAND_TORSO_SAGITTAL", "torso", "r_hand", body_plane_rotation_matrix, 0, right_forearm),
+            ("LEFT_HAND_TORSO_SAGITTAL", "torso", "l_hand", body_plane_rotation_matrix, 0, left_forearm),
+            ("RIGHT_HAND_RIGHT_SHOULDER_TRANSVERSE", "r_uarm", "r_hand", body_plane_rotation_matrix, 2, right_forearm),
+            ("LEFT_HAND_LEFT_SHOULDER_TRANSVERSE", "l_uarm", "l_hand", body_plane_rotation_matrix, 2, left_forearm),
+            ("RIGHT_HAND_HEAD_TRANSVERSE", "head", "r_hand", body_plane_rotation_matrix, 2, right_forearm),
+            ("LEFT_HAND_HEAD_TRANSVERSE", "head", "l_hand", body_plane_rotation_matrix, 2, left_forearm),
+        ]:
+                distance = np.zeros(augmented_trial.shape[0])
+                if f"{label}_{joint_distance_labels[0]}" not in augmented_trial or force_augmentation:
+                    get_joint_plane_distance(distance, augmented_trial, joint_0, joint_1, axis_rotation_matrix, axis, unit_length)
+                    features.append(pd.DataFrame(distance, index=augmented_trial.index.copy(), columns=[f"{label}_{a}" for a in joint_distance_labels]))
+                    if f"{label}_{joint_distance_labels[0]}" in augmented_trial:
+                        augmented_trial.drop([f"{label}_{a}" for a in joint_distance_labels])
+        
+        # Get Cyclops eye
+        if f"CYCLOPS_X" not in augmented_trial or force_augmentation:
+            tobii_1_4 = (augmented_trial[[f"Tobii3-Set-L2-R2 - 1 {j}" for j in axis_labels]].values + augmented_trial[[f"Tobii3-Set-L2-R2 - 4 {j}" for j in axis_labels]].values) / 2
+            tobii_3_6 = (augmented_trial[[f"Tobii3-Set-L2-R2 - 3 {j}" for j in axis_labels]].values + augmented_trial[[f"Tobii3-Set-L2-R2 - 6 {j}" for j in axis_labels]].values) / 2
+            # print("Tobii marker arrays", tobii_1_4.shape, tobii_3_6.shape)
+            line_to_eye = tobii_1_4 - tobii_3_6
+            # print(tobii_1_4, tobii_3_6, line_to_eye)
+            line_to_eye = line_to_eye / np.linalg.norm(line_to_eye, axis=1, keepdims=True)
+            line_to_eye = line_to_eye*20
+            cyclops = tobii_3_6 + line_to_eye
+            features.append(pd.DataFrame(cyclops, index=augmented_trial.index.copy(), columns=[f"CYCLOPS_{axis}" for axis in axis_labels]))
+            if f"CYCLOPS_X" not in augmented_trial:
+                        augmented_trial.drop([f"{label}_{a}" for a in axis_labels])
+
         return (pd.concat(features, axis=1), [])
 
     def torso_origin_positions(augmented_trial, recording, metadata, force_augmentation):
@@ -702,7 +746,26 @@ class TrialAugmenter():
         # TODO:
         #   - For each pointing frame:
         #       - calculate HFRC ray relative to the Sagittal axis
-        #       - get the error
+        #       - get the error (cosine, yaw, pitch, linear on target plane?)
+        axis_labels = ["X", "Y", "Z"]
+
+        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
+        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
+        
+        ray_labels = ["COSINE", "YAW", "PITCH", "LINEAR"]
+        ray_key = "hfrc"
+        ray_df = pd.DataFrame(index=augmented_trial.index.copy())
+        
+        
+        if f"{ray_key}_{ray_labels[0]}" not in augmented_trial or force_augmentation:
+            ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
+            ray_accuracy[((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))] = behaviour
+            behaviour_df[behaviour_key] = behaviour_series
+        
+        return (pd.concat([augmented_trial, behaviour_df], axis=1), [])
+        
         return (augmented_trial, [])
 
     def efrc(augmented_trial, recording, metadata, force_augmentation):
@@ -710,6 +773,13 @@ class TrialAugmenter():
         #   - For each pointing frame:
         #       - calculate EFRC-C ray relative to the Sagittal axis
         #       - get the error
+        # CYCLOPS_
+        axis_labels = ["X", "Y", "Z"]
+
+        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
+        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
         return (augmented_trial, [])
 
     def ifrc(augmented_trial, recording, metadata, force_augmentation):
@@ -717,6 +787,12 @@ class TrialAugmenter():
         #   - For each pointing frame:
         #       - calculate IFRC ray relative to the Sagittal axis
         #       - get the error
+        axis_labels = ["X", "Y", "Z"]
+
+        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
+        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
         return (augmented_trial, [])
 
     def frc(augmented_trial, recording, metadata, force_augmentation):
@@ -724,18 +800,36 @@ class TrialAugmenter():
         #   - For each pointing frame:
         #       - calculate FRC ray relative to the Sagittal axis
         #       - get the error
+        axis_labels = ["X", "Y", "Z"]
+
+        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
+        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
         return (augmented_trial, [])
 
     def optimal_torso_ray(augmented_trial, recording, metadata, force_augmentation):
         # TODO:
         #   - For each pointing frame:
         #       - calculate the ray from the torso that goes to the target
+        axis_labels = ["X", "Y", "Z"]
+
+        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
+        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
         return (augmented_trial, [])
     
     def optimal_head_ray(augmented_trial, recording, metadata, force_augmentation):
         # TODO:
         #   - For each pointing frame:
         #       - calculate the ray from the head that goes to the target
+        axis_labels = ["X", "Y", "Z"]
+
+        sagittal_axis = augmented_trial[[f"SAGITTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS_{a}" for a in axis_labels]].to_numpy()
+        frontal_axis = augmented_trial[[f"FRONTAL_AXIS_{a}" for a in axis_labels]].to_numpy()
+        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
 
         return (augmented_trial, [])
 
