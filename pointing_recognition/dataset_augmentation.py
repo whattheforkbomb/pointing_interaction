@@ -1209,7 +1209,11 @@ class TrialAugmenter():
                 for i, field in enumerate(fields):
                     augmented_field_name = f"{field_prefix}_CENTRE {field}"
                     if augmented_field_name not in augmented_trial or force_augmentation:
-                        vals[:, i] = overrides[field][0] if field in overrides else target[field]
+                        val = overrides[field][0] if field in overrides else target[field]
+                        # Correct error in how target Yaw was stored. Technically fine, but rather convert to proper world axis. Was using negative for targets left of the centre...
+                        if field == "YAW" and val < 0: 
+                            val = 360+val
+                        vals[:, i] = val
                         skip = False
                         if augmented_field_name in augmented_trial:
                             augmented_trial.drop(augmented_field_name, axis=1, inplace=True)
@@ -1278,12 +1282,19 @@ while not meta_valid:
         args.meta = console.input(f"Please provide the path to the metadata file, either a root path, or relative to this location ({getcwd()}).\n > ")
         meta_provided = True
 
-    if not isfile(args.meta):
+    if isfile(args.meta):
+        metadata_path = args.meta
+    else:
+        rel_meta = join(data_dir, args.meta)
+        if isfile(rel_meta):
+            metadata_path = rel_meta
+
+    if metadata_path is None:
         print(f"Provided metadata file '{args.meta}' is not a valid file")
         meta_provided = False
     else:
         meta_valid = True
-        metadata_path = args.meta
+
 
 # TODO:
 # - Verify labels with metadata json files (should be the same regions...)

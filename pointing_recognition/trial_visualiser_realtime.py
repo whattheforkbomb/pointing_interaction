@@ -14,13 +14,60 @@
 # Have previously used pyplot for such a tool, but this is ultimately very slow to update each frame. plotly was also investigated, but doesn't truly support real-time processing.
 # Please develop such a tool, utilising whichever package would be best suited to facilitating a real-time render of the data, providing justifications in the chat.
 
+# Imports
+## Files
+from argparse import ArgumentParser
+from pathlib import Path
 import sys
-import os
+from os import listdir
+from os.path import isfile, isdir, join
+
+## Data
 import numpy as np
 import pandas as pd
+
+### Validation
+from typing import Final
+import re
+
+## Render
 from PyQt5 import QtWidgets, QtCore
 import pyqtgraph as pg
 import pyqtgraph.opengl as gl
+
+## Logging
+from rich.table import Table
+from rich.console import Console
+from rich.progress import Progress
+
+# Static
+## Real-Time Sources
+KINECT: Final = "KINECT"
+WEBCAM: Final = "WEBCAM"
+HEADSET: Final = "HEADSET"
+REAL_TIME_SOURCES = [
+    KINECT,
+    WEBCAM,
+    HEADSET,
+]
+PARTICIPANT_REGEX: Final = re.compile(r'^.*[A-Za-z0-9]+[-][A-Za-z0-9]+[-][A-Za-z0-9]+[-][A-Za-z0-9]+[-][A-Za-z0-9]+')
+CONDITIONS = [
+    ("ACCURATE", "FOCUSED"),
+    ("ACCURATE", "DISTRACTED"),
+    ("CASUAL", "FOCUSED"),
+    ("CASUAL", "DISTRACTED")
+]
+
+
+## Logging
+console = Console()
+
+## Arguments
+parser = ArgumentParser(description="Visualise Body Tracking and Pointing Detection/Prediction data")
+parser.add_argument("-p", "--participants_dir", type=Path, nargs="?", help="Path to directory containing all participant recordings.")
+parser.add_argument("-r", "--recording_dir", type=Path, nargs="?", help="Path relative to a participants_dir which contains the recording CSVs, if not present directly within participants_dir.")
+parser.add_argument("-l", "--live", type=str, nargs="?", const=KINECT, help=f"Data source to use for real-time data. Options are: {REAL_TIME_SOURCES}")
+parser.add_argument("--fps", type=int, nargs="?", default=15, help=f"FPS with which to run the visualiser. Must be >= 1")
 
 # --- Utility functions ---
 def load_csv_data(csv_path):
@@ -51,13 +98,20 @@ def get_target_plane(row, target_name):
             (row[f'{target_name}_BOTTOM_LEFT X'], row[f'{target_name}_BOTTOM_LEFT Y'], row[f'{target_name}_BOTTOM_LEFT Z'])
         ]
         centre = (row[f'{target_name}_CENTRE X'], row[f'{target_name}_CENTRE Y'], row[f'{target_name}_CENTRE Z'])
-        return corners, centre
+        yaw_rad = np.deg2rad(row[f'{target_name}_CENTRE YAW'])
+        pitch_rad = np.deg2rad(row[f'{target_name}_CENTRE PITCH'])
+        x = np.cos(yaw_rad) * np.cos(pitch_rad)
+        y = np.sin(yaw_rad) * np.cos(pitch_rad)
+        z = -np.sin(pitch_rad)
+        vector = np.array([x, y, z])
+        unit_vector = vector / np.linalg.norm(vector)
+        return corners, centre, unit_vector
     except KeyError:
-        return None, None
+        return None, None, None
 
 def get_active_led(row):
     try:
-        return (row['ACTIVE_LED_X'], row['ACTIVE_LED_Y'], row['ACTIVE_LED_Z'])
+        return (row['ACTIVE_LED X'], row['ACTIVE_LED Y'], row['ACTIVE_LED Z'])
     except KeyError:
         return None
 
@@ -65,10 +119,10 @@ def get_rays(row, landmark_positions):
     # Find all columns ending with _RC_X, _RC_Y, _RC_Z
     rays = []
     for col in row.index:
-        if col.endswith('_RC_X'):
+        if col.endswith('RC X'):
             base = col[:-4]
             try:
-                x, y, z = row[f'{base}_RC_X'], row[f'{base}_RC_Y'], row[f'{base}_RC_Z']
+                x, y, z = row[f'{base}RC X'], row[f'{base}RC Y'], row[f'{base}RC Z']
                 if not (np.isnan(x) or np.isnan(y) or np.isnan(z)):
                     rays.append((base, (x, y, z)))
             except KeyError:
@@ -78,7 +132,7 @@ def get_rays(row, landmark_positions):
 def get_axes(row, torso_pos):
     # Returns dict: {axis: vector}
     axes = {}
-    for axis, color in zip(['SAGITTAL', 'TRANSVERSE', 'FRONTAL'], ['r', 'g', 'b']):
+    for axis, color in zip(['SAGITTAL_AXIS', 'TRANSVERSE_AXIS', 'FRONTAL_AXIS'], ['r', 'g', 'b']):
         try:
             x, y, z = row[f'{axis} X'], row[f'{axis} Y'], row[f'{axis} Z']
             if not (np.isnan(x) or np.isnan(y) or np.isnan(z)):
@@ -95,18 +149,81 @@ def get_joint_distances(row):
     # Returns dict: {name: value}
     return {k: row[k] for k in row.index if 'DIST' in k}
 
+class RecordingDataProvider():
+
+    def __init__(self, participants_dir, recording_dir = None, trial_override_dir = None):
+        self.participants_dir = participants_dir
+        self.recording_sub_dir = recording_dir
+        self.trial_override_dir = trial_override_dir
+
+    def get_sources(self):
+        if not isdir(self.participants_dir):
+            console.log("[red]Unable to locate directory[/red]")
+            return None
+        
+        trial_data = { 
+            d: [] for d in listdir(self.participants_dir) if isdir(join(self.participants_dir, d)) and PARTICIPANT_REGEX.search(d)
+        }
+        
+        data_loaded = False
+        for p in trial_data.keys():
+            trial_dir = join(self.participants_dir, p)
+            if self.recording_sub_dir is not None:
+                sub_dir = join(trial_dir, self.recording_sub_dir)
+                if not isdir(sub_dir):
+                    console.log(f"[red]Unable to locate trial data at {sub_dir} (Directory does not exist)[/red]")
+                else: 
+                    trial_dir = sub_dir
+
+            trial_data[p] = [f for f in listdir(trial_dir) if f.endswith(".csv")]
+            if len(trial_data[p]) < 1:
+                console.log(f"[red]Unable to locate trial data at {trial_dir} (No csv files within directory)[/red]")
+            else:
+                data_loaded = True
+        if not data_loaded:
+            console.log(f"[red]Unable to load any trial data: {self.participants_dir} {self.recording_sub_dir}[/red]")
+            return {}
+
+        return trial_data
+
+    def get_source_generator(self, source: tuple[str, str], repeat = True):
+        data_path = join(self.participants_dir, source[0])
+        if self.recording_sub_dir:
+            data_path = join(data_path, self.recording_sub_dir)
+        data_path = join(data_path, source[1])
+        if not isfile(data_path):
+            return None
+        
+        source = pd.read_csv(data_path, index_col=0, low_memory=True)
+
+        idx = 0
+        lastIdx = source.shape[0]
+        while idx < lastIdx:
+            yield source.loc[idx, :]
+            idx += 1
+
+            if (idx == lastIdx):
+                if repeat:
+                    idx = 0
+                else:
+                    print("huh?")
+                    yield None # want to yield None before end such that we can check for this and avoid needing try-except
+
+            
+
 # --- Main Visualiser Class ---
 class MocapVisualiser(QtWidgets.QWidget):
-    def __init__(self, csv_path):
+    def __init__(self):
         super().__init__()
         self.setWindowTitle('3D Pointing Trial Visualiser')
-        self.df = load_csv_data(csv_path)
+        # self.df = load_csv_data(csv_path)
         self.frame_idx = 0
         self.timer = QtCore.QTimer()
         self.timer.timeout.connect(self.next_frame)
         self.playing = False
+        self.source_key = None
         self.init_ui()
-        self.update_frame()
+        # self.update_frame()
 
     def init_ui(self):
         layout = QtWidgets.QHBoxLayout(self)
@@ -118,7 +235,7 @@ class MocapVisualiser(QtWidgets.QWidget):
         vbox = QtWidgets.QVBoxLayout()
         # Info labels
         self.info_labels = {}
-        for key in ['POINTING_PHASE', 'IS_POINTING', 'ARM_POSE', 'HAND', 'FINGER_INCORPORATION', 'GESTURE_ORIENTATION']:
+        for key in ['POINTING_PHASE', 'IS_POINTING', 'ARM_POSE', 'HAND', 'FINGER_INCORPORATION', 'GESTURE_ORIENTATION', 'SOURCE']:
             lbl = QtWidgets.QLabel()
             vbox.addWidget(lbl)
             self.info_labels[key] = lbl
@@ -130,18 +247,15 @@ class MocapVisualiser(QtWidgets.QWidget):
         vbox.addWidget(self.bar_plot, 1)
         # Controls
         hbox = QtWidgets.QHBoxLayout()
-        self.btn_prev = QtWidgets.QPushButton('Prev')
         self.btn_next = QtWidgets.QPushButton('Next')
         self.btn_play = QtWidgets.QPushButton('Play')
         self.btn_pause = QtWidgets.QPushButton('Pause')
-        hbox.addWidget(self.btn_prev)
         hbox.addWidget(self.btn_next)
         hbox.addWidget(self.btn_play)
         hbox.addWidget(self.btn_pause)
         vbox.addLayout(hbox)
         layout.addLayout(vbox, 2)
         # Connect
-        self.btn_prev.clicked.connect(self.prev_frame)
         self.btn_next.clicked.connect(self.next_frame)
         self.btn_play.clicked.connect(self.start_play)
         self.btn_pause.clicked.connect(self.stop_play)
@@ -151,8 +265,13 @@ class MocapVisualiser(QtWidgets.QWidget):
             self.gl_widget.removeItem(item)
 
     def update_frame(self):
-        row = self.df.iloc[self.frame_idx]
         self.clear_3d()
+        if self.source is None:
+            if self.playing:
+                self.stop_play()
+            console.log("[red]Unable to get next frame as source is not set, or failed to be instantiated.[/red]")
+            return
+        row = next(self.source)
         # Landmarks
         landmark_names = [
             "RH_RIndexTip",
@@ -186,23 +305,23 @@ class MocapVisualiser(QtWidgets.QWidget):
         # Optionally connect landmarks (user can define pairs)
         # Target
         for target in [
-            "TARGET_00_TOP_LEFTMOST",
-            "TARGET_10_MIDDLE_LEFTMOST",
-            "TARGET_20_BOTTOM_LEFTMOST",
-            "TARGET_01_TOP_LEFT",
-            "TARGET_11_MIDDLE_LEFT",
-            "TARGET_21_BOTTOM_LEFT",
-            "TARGET_02_TOP_CENTRE",
-            "TARGET_12_MIDDLE_CENTRE",
-            "TARGET_22_BOTTOM_CENTRE",
-            "TARGET_03_TOP_RIGHT",
-            "TARGET_13_MIDDLE_RIGHT",
-            "TARGET_23_BOTTOM_RIGHT",
-            "TARGET_04_TOP_RIGHTMOST",
-            "TARGET_14_MIDDLE_RIGHTMOST",
-            "TARGET_24_BOTTOM_RIGHTMOST",
+            "TARGET_00",
+            "TARGET_10",
+            "TARGET_20",
+            "TARGET_01",
+            "TARGET_11",
+            "TARGET_21",
+            "TARGET_02",
+            "TARGET_12",
+            "TARGET_22",
+            "TARGET_03",
+            "TARGET_13",
+            "TARGET_23",
+            "TARGET_04",
+            "TARGET_14",
+            "TARGET_24",
         ]:
-            corners, centre = get_target_plane(row, target)
+            corners, centre, unit_vector = get_target_plane(row, target)
             if corners:
                 pts = np.array(corners + [corners[0]])
                 plt = gl.GLLinePlotItem(pos=pts, color=(1,1,0,1), width=2, antialias=True)
@@ -210,6 +329,9 @@ class MocapVisualiser(QtWidgets.QWidget):
             if centre:
                 sp = gl.GLScatterPlotItem(pos=np.array([centre]), color=(1,1,0,1), size=15)
                 self.gl_widget.addItem(sp)
+                if unit_vector is not None:
+                    target_v = gl.GLLinePlotItem(pos=np.array([centre, (centre[0]+unit_vector[0]*250, centre[1]+unit_vector[1]*250, centre[2]+unit_vector[2]*250)]), color=(1,1,0,1), width=3, antialias=True)
+                    self.gl_widget.addItem(target_v)
         # ACTIVE_LED
         led = get_active_led(row)
         if led:
@@ -225,15 +347,18 @@ class MocapVisualiser(QtWidgets.QWidget):
         #         self.gl_widget.addItem(plt)
         # Axes
         axes = get_axes(row, torso)
-        if torso:
+        if torso and axes:
             for axis, (x, y, z, color) in axes.items():
-                axis_vec = np.array([torso, (torso[0]+x*1000, torso[1]+y*1000, torso[2]+z*1000)])
+                axis_vec = np.array([torso, (torso[0]+x*500, torso[1]+y*500, torso[2]+z*500)])
                 col = {'r':(1,0,0,1), 'g':(0,1,0,1), 'b':(0,0,1,1)}[color]
                 plt = gl.GLLinePlotItem(pos=axis_vec, color=col, width=3, antialias=True)
                 self.gl_widget.addItem(plt)
         # Info labels
         for key, lbl in self.info_labels.items():
-            val = row.get(key, '')
+            if key == "SOURCE":
+                val = "PENDING..." if self.source_key is None else f"{self.source_key[0]} - {self.source_key[1]}"
+            else:
+                val = row.get(key, '')
             lbl.setText(f"{key}: {val}")
         # Polar plot
         self.polar_plot.clear()
@@ -253,26 +378,66 @@ class MocapVisualiser(QtWidgets.QWidget):
             self.bar_plot.getAxis('bottom').setTicks([list(zip(x, dists.keys()))])
 
     def next_frame(self):
-        self.frame_idx = (self.frame_idx + 1) % len(self.df)
-        self.update_frame()
-
-    def prev_frame(self):
-        self.frame_idx = (self.frame_idx - 1) % len(self.df)
         self.update_frame()
 
     def start_play(self):
         self.playing = True
-        self.timer.start(30)  # ~33 FPS
+        self.timer.start(int(1000/self.fps))
 
     def stop_play(self):
         self.playing = False
         self.timer.stop()
 
+    def set_data_generator(self, generator, fps):
+        if self.playing:
+            self.stop_play()
+        self.fps = fps
+        self.data_generator = generator
+        sources = self.data_generator.get_sources()
+        if sources:
+            default_source = list(sources.keys())[0]
+            self.source_key = (default_source, sources[default_source][0])
+            self.source = self.data_generator.get_source_generator(self.source_key)
+            self.update_frame()
+        else:
+            console.print("[red]Unable to create generator for the data source[/red]")
+
 if __name__ == '__main__':
+    args = parser.parse_args()
+
+    print("LAUNCHING")
     if len(sys.argv) < 2:
         print('Usage: python trial_visualiser_realtime.py <csv_file>')
         sys.exit(1)
     app = QtWidgets.QApplication([])
-    w = MocapVisualiser(sys.argv[1])
+
+    generator = None
+    if args.participants_dir is not None:
+        if args.recording_dir is not None:
+            generator = RecordingDataProvider(args.participants_dir, args.recording_dir)
+        else:
+            console.log("[red]Participant directory is provided, but directory to recordings is missing.[/red]")
+            parser.print_help()
+            exit()
+
+    if args.live is not None:
+        if generator is not None:
+            console.log("[red]Both pre-recorded and live data sources have been provided, please only provide one.[/red]")
+            parser.print_help()
+            exit()
+        
+        # TODO
+        if args.live in REAL_TIME_SOURCES:
+            # generator = RealTimeDataProvider(args.live)
+            pass
+
+    if generator is None:
+        console.log("[red]No data source is provided.[/red]")
+        parser.print_help()
+        exit()
+
+    w = MocapVisualiser()
+    w.set_data_generator(generator, args.fps)
+
     w.show()
     sys.exit(app.exec_())
