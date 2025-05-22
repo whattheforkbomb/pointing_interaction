@@ -90,16 +90,45 @@ def get_landmark_positions(row, landmark_names):
 
 def get_target_plane(row, target_name):
     # Returns plane corners and centre
-    try:
-        corners = [
-            (row[f'{target_name}_TOP_LEFT X'], row[f'{target_name}_TOP_LEFT Y'], row[f'{target_name}_TOP_LEFT Z']),
-            (row[f'{target_name}_TOP_RIGHT X'], row[f'{target_name}_TOP_RIGHT Y'], row[f'{target_name}_TOP_RIGHT Z']),
-            (row[f'{target_name}_BOTTOM_RIGHT X'], row[f'{target_name}_BOTTOM_RIGHT Y'], row[f'{target_name}_BOTTOM_RIGHT Z']),
-            (row[f'{target_name}_BOTTOM_LEFT X'], row[f'{target_name}_BOTTOM_LEFT Y'], row[f'{target_name}_BOTTOM_LEFT Z'])
+    length = 190
+    led_separation = 85
+    def rotate_about_point(c_x, c_y, c_z, origin, yaw_rad, pitch_rad, roll_rad):
+        rot_arr = np.array([
+            [ (np.cos(yaw_rad) * np.cos(pitch_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) - (np.sin(yaw_rad) * np.cos(roll_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) + (np.sin(yaw_rad) * np.sin(roll_rad)) ],
+            [ (np.sin(yaw_rad) * np.cos(pitch_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) + (np.cos(yaw_rad) * np.cos(roll_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) - (np.cos(yaw_rad) * np.sin(roll_rad)) ],
+            [ -np.sin(pitch_rad), np.cos(pitch_rad) * np.sin(roll_rad), np.cos(pitch_rad) * np.cos(roll_rad) ]
+        ])
+        rotated = np.dot(rot_arr, np.array([c_x, c_y, c_z]))
+        corner = origin + rotated
+        return np.copy(corner)
+    
+    def get_corners(x, y, z, yaw, pitch, roll):
+        origin = np.array([x, y, z])
+        
+        top_left = rotate_about_point(0, length/2, length/2, origin, yaw, pitch, roll)
+        top_right = rotate_about_point(0, -length/2, length/2, origin, yaw, pitch, roll)
+        bottom_left = rotate_about_point(0, length/2, -length/2, origin, yaw, pitch, roll)
+        bottom_right = rotate_about_point(0, -length/2, -length/2, origin, yaw, pitch, roll)
+        return [
+            (top_left[0], top_left[1], top_left[2]),
+            (top_right[0], top_right[1], top_right[2]),
+            (bottom_right[0], bottom_right[1], bottom_right[2]),
+            (bottom_left[0], bottom_left[1], bottom_left[2])
         ]
+
+    try:
+        # corners = [
+        #     (row[f'{target_name}_TOP_LEFT X'], row[f'{target_name}_TOP_LEFT Y'], row[f'{target_name}_TOP_LEFT Z']),
+        #     (row[f'{target_name}_TOP_RIGHT X'], row[f'{target_name}_TOP_RIGHT Y'], row[f'{target_name}_TOP_RIGHT Z']),
+        #     (row[f'{target_name}_BOTTOM_RIGHT X'], row[f'{target_name}_BOTTOM_RIGHT Y'], row[f'{target_name}_BOTTOM_RIGHT Z']),
+        #     (row[f'{target_name}_BOTTOM_LEFT X'], row[f'{target_name}_BOTTOM_LEFT Y'], row[f'{target_name}_BOTTOM_LEFT Z'])
+        # ]
         centre = (row[f'{target_name}_CENTRE X'], row[f'{target_name}_CENTRE Y'], row[f'{target_name}_CENTRE Z'])
         yaw_rad = np.deg2rad(row[f'{target_name}_CENTRE YAW'])
         pitch_rad = np.deg2rad(row[f'{target_name}_CENTRE PITCH'])
+        roll_rad = np.deg2rad(row[f'{target_name}_CENTRE ROLL'])
+        print(target_name, row[f'{target_name}_CENTRE YAW'], row[f'{target_name}_CENTRE PITCH'])
+        corners = get_corners(*centre, yaw_rad, pitch_rad, roll_rad)
         x = np.cos(yaw_rad) * np.cos(pitch_rad)
         y = np.sin(yaw_rad) * np.cos(pitch_rad)
         z = -np.sin(pitch_rad)
@@ -397,7 +426,7 @@ class MocapVisualiser(QtWidgets.QWidget):
         if sources:
             default_source = list(sources.keys())[0]
             self.source_key = (default_source, sources[default_source][0])
-            self.source = self.data_generator.get_source_generator(self.source_key)
+            self.source = self.data_generator.get_source_generator(("2024-03-29_5148eabf-9910-415a-8d7b-d74965bb6bd9", "ACCURATE_FOCUSED_0_Target-01202.csv"))
             self.update_frame()
         else:
             console.print("[red]Unable to create generator for the data source[/red]")
@@ -406,9 +435,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
 
     print("LAUNCHING")
-    if len(sys.argv) < 2:
-        print('Usage: python trial_visualiser_realtime.py <csv_file>')
-        sys.exit(1)
     app = QtWidgets.QApplication([])
 
     generator = None
@@ -418,13 +444,13 @@ if __name__ == '__main__':
         else:
             console.log("[red]Participant directory is provided, but directory to recordings is missing.[/red]")
             parser.print_help()
-            exit()
+            exit(1)
 
     if args.live is not None:
         if generator is not None:
             console.log("[red]Both pre-recorded and live data sources have been provided, please only provide one.[/red]")
             parser.print_help()
-            exit()
+            exit(1)
         
         # TODO
         if args.live in REAL_TIME_SOURCES:
@@ -434,7 +460,7 @@ if __name__ == '__main__':
     if generator is None:
         console.log("[red]No data source is provided.[/red]")
         parser.print_help()
-        exit()
+        exit(1)
 
     w = MocapVisualiser()
     w.set_data_generator(generator, args.fps)

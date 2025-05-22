@@ -434,6 +434,7 @@ class TrialAugmenter():
     def augment(self, trial_metadata):
         trial = self.get_recording(trial_metadata)
         augmented_trial = self.get_augmented_trial(trial_metadata)
+        print(trial_metadata.participant, trial_metadata.condition, trial_metadata.idx)
 
         # skip if no need to reprocess
         if augmented_trial is not None and (self.force_augmentation == False or (type(self.force_augmentation) is list and len(self.force_augmentation) < 1)):
@@ -1059,12 +1060,6 @@ class TrialAugmenter():
         return (augmented_trial, [])
 
     def remove_unused(augmented_trial, recording, metadata, force_augmentation):
-        # TODO:
-        #   - Identify any columns that we should drop
-        #       - Old Target markers
-        #       - Tobii markers
-        #       - velocity?
-        #       - ...
         axis_labels = ["X", "Y", "Z"]
         cols_to_drop = []
 
@@ -1129,17 +1124,17 @@ class TrialAugmenter():
         length = 190
         led_separation = 85
         def rotate_about_point(c_x, c_y, c_z, origin, yaw, pitch, roll):
-                yaw_rad = np.deg2rad(yaw)
-                pitch_rad = np.deg2rad(pitch)
-                roll_rad = np.deg2rad(roll)
-                rot_arr = np.array([
-                    [ (np.cos(yaw_rad) * np.cos(pitch_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) - (np.sin(yaw_rad) * np.cos(roll_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) + (np.sin(yaw_rad) * np.sin(roll_rad)) ],
-                    [ (np.sin(yaw_rad) * np.cos(pitch_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) + (np.cos(yaw_rad) * np.cos(roll_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) - (np.cos(yaw_rad) * np.sin(roll_rad)) ],
-                    [ -np.sin(pitch_rad), np.cos(pitch_rad) * np.sin(roll_rad), np.cos(pitch_rad) * np.cos(roll_rad) ]
-                ])
-                rotated = np.dot(rot_arr, np.array([c_x, c_y, c_z]))
-                corner = origin + rotated
-                return np.copy(corner)
+            yaw_rad = np.deg2rad(yaw)
+            pitch_rad = np.deg2rad(pitch)
+            roll_rad = np.deg2rad(roll)
+            rot_arr = np.array([
+                [ (np.cos(yaw_rad) * np.cos(pitch_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) - (np.sin(yaw_rad) * np.cos(roll_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) + (np.sin(yaw_rad) * np.sin(roll_rad)) ],
+                [ (np.sin(yaw_rad) * np.cos(pitch_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) + (np.cos(yaw_rad) * np.cos(roll_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) - (np.cos(yaw_rad) * np.sin(roll_rad)) ],
+                [ -np.sin(pitch_rad), np.cos(pitch_rad) * np.sin(roll_rad), np.cos(pitch_rad) * np.cos(roll_rad) ]
+            ])
+            rotated = np.dot(rot_arr, np.array([c_x, c_y, c_z]))
+            corner = origin + rotated
+            return np.copy(corner)
         
         def get_corners(corners, x, y, z, yaw, pitch, roll):
             origin = np.array([x, y, z])
@@ -1211,8 +1206,10 @@ class TrialAugmenter():
                     if augmented_field_name not in augmented_trial or force_augmentation:
                         val = overrides[field][0] if field in overrides else target[field]
                         # Correct error in how target Yaw was stored. Technically fine, but rather convert to proper world axis. Was using negative for targets left of the centre...
+                        print(field, val)
                         if field == "YAW" and val < 0: 
                             val = 360+val
+                            print("Update YAW", val)
                         vals[:, i] = val
                         skip = False
                         if augmented_field_name in augmented_trial:
@@ -1303,9 +1300,9 @@ while not meta_valid:
 meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadata.METADATA_COLS)
 
 ## Test solo
-# augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
-# augmenter.augment(TrialMetadata(meta_df.loc[0,:]))
-
+augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
+augmenter.augment(TrialMetadata(meta_df.loc[0,:]))
+exit()
 ## Copilot code to parallelise processing the data
 # Function to process a single row
 def process_row(row, augmenter, queue):
