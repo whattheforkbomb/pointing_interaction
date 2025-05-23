@@ -57,6 +57,62 @@ CONDITIONS = [
     ("CASUAL", "FOCUSED"),
     ("CASUAL", "DISTRACTED")
 ]
+LANDMARK_NAMES = [
+    "RH_RIndexTip",
+    "RH_RHandIn",
+    "r_hand",
+    "r_larm",
+    "r_uarm",
+    "LH_LIndexTip",
+    "LH_LHandIn",
+    "l_hand",
+    "l_larm",
+    "l_uarm",
+    "torso",
+    "head",
+    "CYCLOPS",
+    "r_toes",
+    "r_foot",
+    "r_shank",
+    "r_thigh",
+    "l_toes",
+    "l_foot",
+    "l_shank",
+    "l_thigh",
+    "pelvis"
+]
+TARGET_NAMES = [
+    "TARGET_00",
+    "TARGET_10",
+    "TARGET_20",
+    "TARGET_01",
+    "TARGET_11",
+    "TARGET_21",
+    "TARGET_02",
+    "TARGET_12",
+    "TARGET_22",
+    "TARGET_03",
+    "TARGET_13",
+    "TARGET_23",
+    "TARGET_04",
+    "TARGET_14",
+    "TARGET_24",
+]
+RAY_CONFIG = {              
+#       Name                  Origin        Direction  Colour
+    "RIGHT_HFRC":           ("head",        "RH_RIndexTip", (0, 0, 1, 1)),
+    "LEFT_HFRC":            ("head",        "LH_LIndexTip", (0, 0, 1, 1)),
+    "RIGHT_CYCLOPS":        ("CYCLOPS",     "RH_RIndexTip", (1, 0, 1, 1)),
+    "LEFT_CYCLOPS":         ("CYCLOPS",     "LH_LIndexTip", (1, 0, 1, 1)),
+    "RIGHT_IFRC":           ("RH_RHandIn",  "RH_RIndexTip", (1, 0, 0, 1)),
+    "LEFT_IFRC":            ("LH_LHandIn",  "LH_LIndexTip", (1, 0, 0, 1)),
+    "RIGHT_FRC":            ("r_larm",      "r_hand", (1, 1, 0, 1)),
+    "LEFT_FRC":             ("l_larm",      "l_hand", (1, 1, 0, 1)),
+    "OPTIMAL_TORSO":        ("torso",       "ACTIVE_LED", (0, 1, 0, 1)),
+    "OPTIMAL_HEAD":         ("head",        "ACTIVE_LED", (0.5, 1, 0, 1)),
+    "RIGHT_OPTIMAL_HAND":   ("r_hand",      "ACTIVE_LED", (0, 1, 0.5, 1)),
+    "LEFT_OPTIMAL_HAND":    ("l_hand",      "ACTIVE_LED", (0, 1, 0.5, 1)),
+}
 
 
 ## Logging
@@ -66,7 +122,7 @@ console = Console()
 parser = ArgumentParser(description="Visualise Body Tracking and Pointing Detection/Prediction data")
 parser.add_argument("-p", "--participants_dir", type=Path, nargs="?", help="Path to directory containing all participant recordings.")
 parser.add_argument("-r", "--recording_dir", type=Path, nargs="?", help="Path relative to a participants_dir which contains the recording CSVs, if not present directly within participants_dir.")
-parser.add_argument("-l", "--live", type=str, nargs="?", const=KINECT, help=f"Data source to use for real-time data. Options are: {REAL_TIME_SOURCES}")
+parser.add_argument("-l", "--live", type=str, nargs="?", const=KINECT, choices=REAL_TIME_SOURCES, help=f"Data source to use for real-time data.")
 parser.add_argument("--fps", type=int, nargs="?", default=15, help=f"FPS with which to run the visualiser. Must be >= 1")
 
 # --- Utility functions ---
@@ -90,6 +146,30 @@ def get_landmark_positions(row, landmark_names):
 
 def get_target_plane(row, target_name):
     # Returns plane corners and centre
+    # def rotate_about_point(c_x, c_y, c_z, origin, yaw_rad, pitch_rad, roll_rad):
+    #     rot_arr = np.array([
+    #         [ (np.cos(yaw_rad) * np.cos(pitch_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) - (np.sin(yaw_rad) * np.cos(roll_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) + (np.sin(yaw_rad) * np.sin(roll_rad)) ],
+    #         [ (np.sin(yaw_rad) * np.cos(pitch_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) + (np.cos(yaw_rad) * np.cos(roll_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) - (np.cos(yaw_rad) * np.sin(roll_rad)) ],
+    #         [ -np.sin(pitch_rad), np.cos(pitch_rad) * np.sin(roll_rad), np.cos(pitch_rad) * np.cos(roll_rad) ]
+    #     ])
+    #     rotated = np.dot(rot_arr, np.array([c_x, c_y, c_z]))
+    #     corner = origin + rotated
+    #     return np.copy(corner)
+    
+    # def get_corners(x, y, z, roll, pitch, yaw):
+    #     length = 190
+    #     origin = np.array([x, y, z])
+        
+    #     top_left = rotate_about_point(0, length/2, length/2, origin, yaw, pitch, roll)
+    #     top_right = rotate_about_point(0, -length/2, length/2, origin, yaw, pitch, roll)
+    #     bottom_left = rotate_about_point(0, length/2, -length/2, origin, yaw, pitch, roll)
+    #     bottom_right = rotate_about_point(0, -length/2, -length/2, origin, yaw, pitch, roll)
+    #     return [
+    #         (top_left[0], top_left[1], top_left[2]),
+    #         (top_right[0], top_right[1], top_right[2]),
+    #         (bottom_right[0], bottom_right[1], bottom_right[2]),
+    #         (bottom_left[0], bottom_left[1], bottom_left[2])
+    #     ]
     try:
         corners = [
             (row[f'{target_name}_TOP_LEFT X'], row[f'{target_name}_TOP_LEFT Y'], row[f'{target_name}_TOP_LEFT Z']),
@@ -100,14 +180,16 @@ def get_target_plane(row, target_name):
         centre = (row[f'{target_name}_CENTRE X'], row[f'{target_name}_CENTRE Y'], row[f'{target_name}_CENTRE Z'])
         yaw_rad = np.deg2rad(row[f'{target_name}_CENTRE YAW'])
         pitch_rad = np.deg2rad(row[f'{target_name}_CENTRE PITCH'])
+        # roll_rad = np.deg2rad(row[f'{target_name}_CENTRE ROLL'])
+        # manual_corners = get_corners(*centre, roll_rad, pitch_rad, yaw_rad)
         x = np.cos(yaw_rad) * np.cos(pitch_rad)
         y = np.sin(yaw_rad) * np.cos(pitch_rad)
         z = -np.sin(pitch_rad)
         vector = np.array([x, y, z])
         unit_vector = vector / np.linalg.norm(vector)
-        return corners, centre, unit_vector
+        return corners, centre, unit_vector#, manual_corners
     except KeyError:
-        return None, None, None
+        return None, None, None#, None
 
 def get_active_led(row):
     try:
@@ -115,21 +197,25 @@ def get_active_led(row):
     except KeyError:
         return None
 
-def get_rays(row, landmark_positions):
+def get_rays(row, landmark_positions, axes_rot_mat):
     # Find all columns ending with _RC_X, _RC_Y, _RC_Z
     rays = []
-    for col in row.index:
-        if col.endswith('RC X'):
-            base = col[:-4]
+    for ray, (ray_origin, ray_direction, colour) in RAY_CONFIG.items():
+        if f"{ray} X" in row:
+            # print("ray exists")
             try:
-                x, y, z = row[f'{base}RC X'], row[f'{base}RC Y'], row[f'{base}RC Z']
+                x, y, z = row[f'{ray} X'], row[f'{ray} Y'], row[f'{ray} Z']
                 if not (np.isnan(x) or np.isnan(y) or np.isnan(z)):
-                    rays.append((base, (x, y, z)))
+                    unrotated_vec = np.dot(axes_rot_mat, np.array([x, y, z]))
+                    # print("ray has value")
+                    if ray_origin in landmark_positions:
+                        # print("ray origin known, returning ray data")
+                        rays.append((ray, landmark_positions[ray_origin],  unrotated_vec, colour))
             except KeyError:
                 continue
     return rays
 
-def get_axes(row, torso_pos):
+def get_axes(row):
     # Returns dict: {axis: vector}
     axes = {}
     for axis, color in zip(['SAGITTAL_AXIS', 'TRANSVERSE_AXIS', 'FRONTAL_AXIS'], ['r', 'g', 'b']):
@@ -139,7 +225,16 @@ def get_axes(row, torso_pos):
                 axes[axis] = (x, y, z, color)
         except KeyError:
             continue
-    return axes
+
+    axes_rot = None
+    if "SAGITTAL_AXIS" in axes and "TRANSVERSE_AXIS" in axes and "FRONTAL_AXIS" in axes:
+        axes_rot = np.stack([
+            np.array([axes["SAGITTAL_AXIS"][0], axes["SAGITTAL_AXIS"][1], axes["SAGITTAL_AXIS"][2]]), 
+            np.array([axes["TRANSVERSE_AXIS"][0], axes["TRANSVERSE_AXIS"][1], axes["TRANSVERSE_AXIS"][2]]), 
+            np.array([axes["FRONTAL_AXIS"][0], axes["FRONTAL_AXIS"][1], axes["TRANSVERSE_AXIS"][2]])
+        ], axis=-1)
+    
+    return axes, axes_rot
 
 def get_body_angles(row):
     # Returns dict: {name: value}
@@ -206,10 +301,8 @@ class RecordingDataProvider():
                 if repeat:
                     idx = 0
                 else:
-                    print("huh?")
                     yield None # want to yield None before end such that we can check for this and avoid needing try-except
 
-            
 
 # --- Main Visualiser Class ---
 class MocapVisualiser(QtWidgets.QWidget):
@@ -247,18 +340,17 @@ class MocapVisualiser(QtWidgets.QWidget):
         vbox.addWidget(self.bar_plot, 1)
         # Controls
         hbox = QtWidgets.QHBoxLayout()
-        self.btn_next = QtWidgets.QPushButton('Next')
-        self.btn_play = QtWidgets.QPushButton('Play')
-        self.btn_pause = QtWidgets.QPushButton('Pause')
+        self.btn_next = QtWidgets.QPushButton('Next', self)
+        self.btn_toggle_play = QtWidgets.QPushButton('Play', self)
+        self.btn_toggle_play.setCheckable(True)
+        # self.btn_pause = QtWidgets.QPushButton('Pause')
         hbox.addWidget(self.btn_next)
-        hbox.addWidget(self.btn_play)
-        hbox.addWidget(self.btn_pause)
+        hbox.addWidget(self.btn_toggle_play)
         vbox.addLayout(hbox)
         layout.addLayout(vbox, 2)
         # Connect
         self.btn_next.clicked.connect(self.next_frame)
-        self.btn_play.clicked.connect(self.start_play)
-        self.btn_pause.clicked.connect(self.stop_play)
+        self.btn_toggle_play.clicked.connect(self.stop_start)
 
     def clear_3d(self):
         for item in self.gl_widget.items[:]:
@@ -273,30 +365,8 @@ class MocapVisualiser(QtWidgets.QWidget):
             return
         row = next(self.source)
         # Landmarks
-        landmark_names = [
-            "RH_RIndexTip",
-            "RH_RHandIn",
-            "r_hand",
-            "r_larm",
-            "r_uarm",
-            "LH_LIndexTip",
-            "LH_LHandIn",
-            "l_hand",
-            "l_larm",
-            "l_uarm",
-            "torso",
-            "head",
-            "r_toes",
-            "r_foot",
-            "r_shank",
-            "r_thigh",
-            "l_toes",
-            "l_foot",
-            "l_shank",
-            "l_thigh",
-            "pelvis"
-        ]
-        positions = get_landmark_positions(row, landmark_names)
+        
+        positions = get_landmark_positions(row, LANDMARK_NAMES)
         # Draw skeleton
         for name, pos in positions.items():
             if pos is not None:
@@ -304,54 +374,48 @@ class MocapVisualiser(QtWidgets.QWidget):
                 self.gl_widget.addItem(sp)
         # Optionally connect landmarks (user can define pairs)
         # Target
-        for target in [
-            "TARGET_00",
-            "TARGET_10",
-            "TARGET_20",
-            "TARGET_01",
-            "TARGET_11",
-            "TARGET_21",
-            "TARGET_02",
-            "TARGET_12",
-            "TARGET_22",
-            "TARGET_03",
-            "TARGET_13",
-            "TARGET_23",
-            "TARGET_04",
-            "TARGET_14",
-            "TARGET_24",
-        ]:
+        for target in TARGET_NAMES:
+            # corners, centre, unit_vector, manual_corners = get_target_plane(row, target)
             corners, centre, unit_vector = get_target_plane(row, target)
             if corners:
                 pts = np.array(corners + [corners[0]])
                 plt = gl.GLLinePlotItem(pos=pts, color=(1,1,0,1), width=2, antialias=True)
                 self.gl_widget.addItem(plt)
+            # if manual_corners:
+            #     m_pts = np.array(manual_corners + [manual_corners[0]])
+            #     m_plt = gl.GLLinePlotItem(pos=m_pts, color=(1,1,1,1), width=2, antialias=True)
+            #     self.gl_widget.addItem(m_plt)
             if centre:
                 sp = gl.GLScatterPlotItem(pos=np.array([centre]), color=(1,1,0,1), size=15)
                 self.gl_widget.addItem(sp)
+                # Validate the computed orientation of the target
                 if unit_vector is not None:
-                    target_v = gl.GLLinePlotItem(pos=np.array([centre, (centre[0]+unit_vector[0]*250, centre[1]+unit_vector[1]*250, centre[2]+unit_vector[2]*250)]), color=(1,1,0,1), width=3, antialias=True)
+                    target_v = gl.GLLinePlotItem(pos=np.array([centre, (centre[0]+unit_vector[0]*100, centre[1]+unit_vector[1]*100, centre[2]+unit_vector[2]*100)]), color=(1,1,0,1), width=3, antialias=True)
                     self.gl_widget.addItem(target_v)
+
         # ACTIVE_LED
         led = get_active_led(row)
         if led:
             sp = gl.GLScatterPlotItem(pos=np.array([led]), color=(0,1,0,1), size=15)
             self.gl_widget.addItem(sp)
-        # Rays
-        # rays = get_rays(row, positions)
+
         torso = positions.get('torso')
-        # if torso:
-        #     for name, vec in rays:
-        #         pts = np.array([torso, vec])
-        #         plt = gl.GLLinePlotItem(pos=pts, color=(1,0,1,1), width=2, antialias=True)
-        #         self.gl_widget.addItem(plt)
+
         # Axes
-        axes = get_axes(row, torso)
+        axes, axes_rot_mat = get_axes(row)
         if torso and axes:
             for axis, (x, y, z, color) in axes.items():
                 axis_vec = np.array([torso, (torso[0]+x*500, torso[1]+y*500, torso[2]+z*500)])
                 col = {'r':(1,0,0,1), 'g':(0,1,0,1), 'b':(0,0,1,1)}[color]
                 plt = gl.GLLinePlotItem(pos=axis_vec, color=col, width=3, antialias=True)
+                self.gl_widget.addItem(plt)
+
+        # Rays
+        rays = get_rays(row, positions | {"ACTIVE_LED": led}, axes_rot_mat.T)
+        if rays:
+            for name, source, vec, colour in rays:
+                pts = np.array([source, (source[0]+vec[0]*2000, source[1]+vec[1]*2000, source[2]+vec[2]*2000)])
+                plt = gl.GLLinePlotItem(pos=pts, color=colour, width=2, antialias=True)
                 self.gl_widget.addItem(plt)
         # Info labels
         for key, lbl in self.info_labels.items():
@@ -382,11 +446,21 @@ class MocapVisualiser(QtWidgets.QWidget):
 
     def start_play(self):
         self.playing = True
-        self.timer.start(int(1000/self.fps))
+        self.btn_toggle_play.setText("Pause")
+        if not self.timer.isActive():
+            self.timer.start(int(1000/self.fps))
 
     def stop_play(self):
         self.playing = False
-        self.timer.stop()
+        self.btn_toggle_play.setText("Play")
+        if self.timer.isActive():
+            self.timer.stop()
+
+    def stop_start(self):
+        if self.playing:
+            self.stop_play()
+        else:
+            self.start_play()
 
     def set_data_generator(self, generator, fps):
         if self.playing:
@@ -398,6 +472,7 @@ class MocapVisualiser(QtWidgets.QWidget):
             default_source = list(sources.keys())[0]
             self.source_key = (default_source, sources[default_source][0])
             self.source = self.data_generator.get_source_generator(("2024-03-29_5148eabf-9910-415a-8d7b-d74965bb6bd9", "ACCURATE_FOCUSED_0_Target-01202.csv"))
+            # self.source = self.data_generator.get_source_generator(self.source_key)
             self.update_frame()
         else:
             console.print("[red]Unable to create generator for the data source[/red]")

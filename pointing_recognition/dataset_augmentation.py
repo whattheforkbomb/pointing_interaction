@@ -109,7 +109,7 @@ console = Console()
 parser = ArgumentParser(description="Aggregate Data From QTM, Theia, and Target Controller")
 parser.add_argument("-d", "--dir", type=Path, nargs="?", default=None)
 parser.add_argument("-m", "--meta", type=Path, nargs="?", default=None)
-parser.add_argument("-f", "--force", action='store_const', const=True, default=False)
+parser.add_argument("-f", "--force", type=str, nargs="*", default=None)
 
 
 ## Logic
@@ -168,10 +168,12 @@ def get_vector(out, data_frame, point_0, point_1, transpose = None):
             return False
     p0 = data_frame[[f"{point_0} {axis}" for axis in ["X", "Y", "Z"]]].values
     p1 = data_frame[[f"{point_1} {axis}" for axis in ["X", "Y", "Z"]]].values
+    
+    if transpose is not None:
+        p0 = np.einsum('nij,nj->ni', transpose, p0)
+        p1 = np.einsum('nij,nj->ni', transpose, p1)
 
     out[:, 0:3] = p1 - p0
-    if transpose is not None:
-        out[:, 0:3] = np.einsum('nij,nj->ni', transpose, out[:, 0:3])
     return True
 
 def get_midpoint(out, data_frame, point_0, point_1):
@@ -226,6 +228,8 @@ def get_cosine_in_plane(vectors_a, vectors_b, plane="XY"):
     return np.rad2deg(np.arccos(np.clip(dot_product, -1.0, 1.0)))
 
 def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
+    if x_axis is None or y_axis is None or z_axis is None:
+        return None
     return np.stack(
         [x_axis[:,0:3], y_axis[:,0:3], z_axis[:,0:3]], axis=-1
     )
@@ -437,7 +441,7 @@ class TrialAugmenter():
         # print(trial_metadata.participant, trial_metadata.condition, trial_metadata.idx)
 
         # skip if no need to reprocess
-        if augmented_trial is not None and (self.force_augmentation == False or (type(self.force_augmentation) is list and len(self.force_augmentation) < 1)):
+        if augmented_trial is not None and self.force_augmentation is None:
             return augmented_trial
         
         # skip if cannot find trial
@@ -454,7 +458,7 @@ class TrialAugmenter():
         
         # Process augmentations
         for k, augmentation in self.augmentations:
-            augmented_trial, err = augmentation(augmented_trial, trial, trial_metadata, self.force_augmentation == True or k in self.force_augmentation)
+            augmented_trial, err = augmentation(augmented_trial, trial, trial_metadata, self.force_augmentation is not None and (len(self.force_augmentation) < 1 or k in self.force_augmentation))
             errors += err
         augmented_trial, err = TrialAugmenter.remove_unused(augmented_trial, trial, trial_metadata, True)
         errors += err
@@ -516,9 +520,13 @@ class TrialAugmenter():
             return True
         
         def get_joint_plane_distance(out, joint_frame, joint_0, joint_1, transpose, axis=0, normalised_to = None):
+            if transpose is None:
+                 out[:] = np.nan
+                 return False
             dist_vec = np.zeros((joint_frame.shape[0], 3))
             could_compute = get_vector(dist_vec, joint_frame, joint_0, joint_1, transpose)
             if not could_compute:
+                out[:] = np.nan
                 return False
             if normalised_to is not None and np.any(normalised_to[:] == 0):
                 console.log(f"[red]Distance to normalise by is 0! {joint_0}, {joint_1}[/red]")
@@ -531,8 +539,11 @@ class TrialAugmenter():
         def get_joint_angles(out, joint_frame, origin_0, origin_1, joint_0, joint_1, transposed, inverse_yaw, abs_yaw):
             for joint_label in set([j for j in [origin_0, origin_1, joint_0, joint_1] if j is not None and type(j) is str]):
                 if f"{joint_label} X" not in joint_frame:
-                    out[:, 0:2] = np.array([np.nan, np.nan])
+                    out[:, 0:3] = np.array([np.nan, np.nan, np.nan])
                     return False
+            if transposed is None:
+                out[:, 0:3] = np.array([np.nan, np.nan, np.nan])
+                return False
             
             normalise_0 = True
             v_0 = np.zeros((joint_frame.shape[0], 5))
@@ -598,7 +609,7 @@ class TrialAugmenter():
                 return (None, None, None)
             
             z_axis = np.zeros((joint_frame.shape[0], 5))
-            z_axis[:,0:3] = np.cross(x_axis[:,0:3], y_axis[:,0:3])
+            z_axis[:,0:3] = np.cross(y_axis[:,0:3], x_axis[:,0:3])
             z_axis[:,0:3] = z_axis[:,0:3] / np.linalg.norm(z_axis[:,0:3], axis=1, keepdims=True)
             z_axis_yaw, z_axis_pitch = get_vector_orientation(z_axis[:,0:3])
             z_axis[:, 3] = z_axis_yaw
@@ -657,7 +668,7 @@ class TrialAugmenter():
 
         body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
 
-        # TODO: load if already generated and not overwriting? Do we need to save these for later use?
+        # TODO: load if already generated and not overwriting? Do we need to save these for later use, not currently stored?
         left_forearm_axis = get_body_derived_axis_vectors(augmented_trial, ("l_larm", "LH_LWristIn", "LH_LWristOut"), ("LH_LWristIn", "LH_LWristOut"))
         left_forearm_rotation_matrix = get_axis_rotation_matrix(left_forearm_axis[1], left_forearm_axis[2], left_forearm_axis[0])
 
@@ -837,7 +848,7 @@ class TrialAugmenter():
         #       - get the error
         # CYCLOPS_
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
-        ray_key = "CYCLOPS"
+        ray_key = "EFRC"
         ray_origin = "CYCLOPS"
         ray_direction = f"{metadata.side_key[1]}IndexTip"
         features = [augmented_trial]
@@ -1066,6 +1077,8 @@ class TrialAugmenter():
         # Old Cyclops (unused in actual gesture analysis...)
         cols_to_drop.extend([f"CYCLOPS_{axis}" for axis in axis_labels])
         cols_to_drop.extend([f"CYCLOPS_{axis}_VEC" for axis in axis_labels])
+        cols_to_drop.extend([c for c in augmented_trial.columns if c.startswith("LEFT_CYCLOPS")])
+        cols_to_drop.extend([c for c in augmented_trial.columns if c.startswith("RIGHT_CYCLOPS")])
 
         # Tobii Markers
         cols_to_drop.extend([c for c in augmented_trial.columns if c.startswith("Tobii3-Set")])
@@ -1243,6 +1256,8 @@ class TrialAugmenter():
 ## Program Start
 args = parser.parse_args()
 force_augmentation = args.force
+# if force_augmentation is not None and len(force_augmentation) < 1:
+#     force_augmentation = True
 dir_provided = args.dir is not None
 meta_provided = args.meta is not None
 
@@ -1319,7 +1334,7 @@ def process_row(row, augmenter, queue):
 completion_queue = Queue()
 
 # Create the augmenter
-augmenter = TrialAugmenter(data_dir)
+augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
 
 # Process the DataFrame in parallel using 16 threads
 with ThreadPoolExecutor(max_workers=16) as executor:
