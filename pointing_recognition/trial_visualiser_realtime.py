@@ -90,45 +90,47 @@ def get_landmark_positions(row, landmark_names):
 
 def get_target_plane(row, target_name):
     # Returns plane corners and centre
-    length = 190
-    led_separation = 85
-    def rotate_about_point(c_x, c_y, c_z, origin, yaw_rad, pitch_rad, roll_rad):
-        rot_arr = np.array([
-            [ (np.cos(yaw_rad) * np.cos(pitch_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) - (np.sin(yaw_rad) * np.cos(roll_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) + (np.sin(yaw_rad) * np.sin(roll_rad)) ],
-            [ (np.sin(yaw_rad) * np.cos(pitch_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) + (np.cos(yaw_rad) * np.cos(roll_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) - (np.cos(yaw_rad) * np.sin(roll_rad)) ],
-            [ -np.sin(pitch_rad), np.cos(pitch_rad) * np.sin(roll_rad), np.cos(pitch_rad) * np.cos(roll_rad) ]
-        ])
-        rotated = np.dot(rot_arr, np.array([c_x, c_y, c_z]))
-        corner = origin + rotated
-        return np.copy(corner)
+    # length = 190
+    # led_separation = 85
+    # def rotate_about_point(c_x, c_y, c_z, origin, yaw_rad, pitch_rad, roll_rad):
+    #     rot_arr = np.array([
+    #         [ (np.cos(yaw_rad) * np.cos(pitch_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) - (np.sin(yaw_rad) * np.cos(roll_rad)), (np.cos(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) + (np.sin(yaw_rad) * np.sin(roll_rad)) ],
+    #         [ (np.sin(yaw_rad) * np.cos(pitch_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.sin(roll_rad)) + (np.cos(yaw_rad) * np.cos(roll_rad)), (np.sin(yaw_rad) * np.sin(pitch_rad) * np.cos(roll_rad)) - (np.cos(yaw_rad) * np.sin(roll_rad)) ],
+    #         [ -np.sin(pitch_rad), np.cos(pitch_rad) * np.sin(roll_rad), np.cos(pitch_rad) * np.cos(roll_rad) ]
+    #     ])
+    #     rotated = np.dot(rot_arr, np.array([c_x, c_y, c_z]))
+    #     corner = origin + rotated
+    #     return np.copy(corner)
     
-    def get_corners(x, y, z, yaw, pitch, roll):
-        origin = np.array([x, y, z])
+    # def get_corners(x, y, z, yaw, pitch, roll):
+    #     origin = np.array([x, y, z])
         
-        top_left = rotate_about_point(0, length/2, length/2, origin, yaw, pitch, roll)
-        top_right = rotate_about_point(0, -length/2, length/2, origin, yaw, pitch, roll)
-        bottom_left = rotate_about_point(0, length/2, -length/2, origin, yaw, pitch, roll)
-        bottom_right = rotate_about_point(0, -length/2, -length/2, origin, yaw, pitch, roll)
-        return [
-            (top_left[0], top_left[1], top_left[2]),
-            (top_right[0], top_right[1], top_right[2]),
-            (bottom_right[0], bottom_right[1], bottom_right[2]),
-            (bottom_left[0], bottom_left[1], bottom_left[2])
-        ]
+    #     top_left = rotate_about_point(0, length/2, length/2, origin, yaw, pitch, roll)
+    #     top_right = rotate_about_point(0, -length/2, length/2, origin, yaw, pitch, roll)
+    #     bottom_left = rotate_about_point(0, length/2, -length/2, origin, yaw, pitch, roll)
+    #     bottom_right = rotate_about_point(0, -length/2, -length/2, origin, yaw, pitch, roll)
+    #     return [
+    #         (top_left[0], top_left[1], top_left[2]),
+    #         (top_right[0], top_right[1], top_right[2]),
+    #         (bottom_right[0], bottom_right[1], bottom_right[2]),
+    #         (bottom_left[0], bottom_left[1], bottom_left[2])
+    #     ]
 
     try:
-        # corners = [
-        #     (row[f'{target_name}_TOP_LEFT X'], row[f'{target_name}_TOP_LEFT Y'], row[f'{target_name}_TOP_LEFT Z']),
-        #     (row[f'{target_name}_TOP_RIGHT X'], row[f'{target_name}_TOP_RIGHT Y'], row[f'{target_name}_TOP_RIGHT Z']),
-        #     (row[f'{target_name}_BOTTOM_RIGHT X'], row[f'{target_name}_BOTTOM_RIGHT Y'], row[f'{target_name}_BOTTOM_RIGHT Z']),
-        #     (row[f'{target_name}_BOTTOM_LEFT X'], row[f'{target_name}_BOTTOM_LEFT Y'], row[f'{target_name}_BOTTOM_LEFT Z'])
-        # ]
+        corners = [
+            (row[f'{target_name}_TOP_LEFT X'], row[f'{target_name}_TOP_LEFT Y'], row[f'{target_name}_TOP_LEFT Z']),
+            (row[f'{target_name}_TOP_RIGHT X'], row[f'{target_name}_TOP_RIGHT Y'], row[f'{target_name}_TOP_RIGHT Z']),
+            (row[f'{target_name}_BOTTOM_RIGHT X'], row[f'{target_name}_BOTTOM_RIGHT Y'], row[f'{target_name}_BOTTOM_RIGHT Z']),
+            (row[f'{target_name}_BOTTOM_LEFT X'], row[f'{target_name}_BOTTOM_LEFT Y'], row[f'{target_name}_BOTTOM_LEFT Z'])
+        ]
+        # print(list(zip(["TOP_LEFT", "TOP_RIGHT", "BOTTOM_RIGHT", "BOTTOM_LEFT"], corners)))
         centre = (row[f'{target_name}_CENTRE X'], row[f'{target_name}_CENTRE Y'], row[f'{target_name}_CENTRE Z'])
         yaw_rad = np.deg2rad(row[f'{target_name}_CENTRE YAW'])
         pitch_rad = np.deg2rad(row[f'{target_name}_CENTRE PITCH'])
         roll_rad = np.deg2rad(row[f'{target_name}_CENTRE ROLL'])
         print(target_name, row[f'{target_name}_CENTRE YAW'], row[f'{target_name}_CENTRE PITCH'])
-        corners = get_corners(*centre, yaw_rad, pitch_rad, roll_rad)
+        # corners = get_corners(*centre, yaw_rad, pitch_rad, roll_rad)
+        # print(list(zip(["TOP_LEFT", "TOP_RIGHT", "BOTTOM_RIGHT", "BOTTOM_LEFT"], corners)))
         x = np.cos(yaw_rad) * np.cos(pitch_rad)
         y = np.sin(yaw_rad) * np.cos(pitch_rad)
         z = -np.sin(pitch_rad)

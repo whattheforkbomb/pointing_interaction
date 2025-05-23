@@ -434,7 +434,7 @@ class TrialAugmenter():
     def augment(self, trial_metadata):
         trial = self.get_recording(trial_metadata)
         augmented_trial = self.get_augmented_trial(trial_metadata)
-        print(trial_metadata.participant, trial_metadata.condition, trial_metadata.idx)
+        # print(trial_metadata.participant, trial_metadata.condition, trial_metadata.idx)
 
         # skip if no need to reprocess
         if augmented_trial is not None and (self.force_augmentation == False or (type(self.force_augmentation) is list and len(self.force_augmentation) < 1)):
@@ -1136,7 +1136,7 @@ class TrialAugmenter():
             corner = origin + rotated
             return np.copy(corner)
         
-        def get_corners(corners, x, y, z, yaw, pitch, roll):
+        def get_corners(corners, x, y, z, roll, pitch, yaw):
             origin = np.array([x, y, z])
             
             top_left = rotate_about_point(0, length/2, length/2, origin, yaw, pitch, roll)
@@ -1149,7 +1149,7 @@ class TrialAugmenter():
             corners[:, 9:12] = bottom_right
             # return (top_left, top_right, bottom_left, bottom_right)
 
-        def get_subtarget(subtarget, id, x, y, z, yaw, pitch, roll):
+        def get_subtarget(subtarget, id, x, y, z, roll, pitch, yaw):
             origin = np.array([x, y, z])
             sub_col = (id % 3)
             sub_row = (id // 3)
@@ -1205,11 +1205,13 @@ class TrialAugmenter():
                     augmented_field_name = f"{field_prefix}_CENTRE {field}"
                     if augmented_field_name not in augmented_trial or force_augmentation:
                         val = overrides[field][0] if field in overrides else target[field]
-                        # Correct error in how target Yaw was stored. Technically fine, but rather convert to proper world axis. Was using negative for targets left of the centre...
-                        print(field, val)
+
+                        # Not strictly necessary, but would rather have yaw be continuous regarding the angle about the user.
+                        #   In the old version yaw was negative (-180 -> -90) to the left, and positive (180 -> 90) on the right.
+                        #   This change will keep the positive values, and 180 as ahead of the user, but change the left hand side to continue ascending (180 -> 270)
                         if field == "YAW" and val < 0: 
                             val = 360+val
-                            print("Update YAW", val)
+                            # print("Update YAW", val)
                         vals[:, i] = val
                         skip = False
                         if augmented_field_name in augmented_trial:
@@ -1300,9 +1302,10 @@ while not meta_valid:
 meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadata.METADATA_COLS)
 
 ## Test solo
-augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
-augmenter.augment(TrialMetadata(meta_df.loc[0,:]))
-exit()
+# augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
+# augmenter.augment(TrialMetadata(meta_df.loc[0,:]))
+# exit()
+
 ## Copilot code to parallelise processing the data
 # Function to process a single row
 def process_row(row, augmenter, queue):
