@@ -230,13 +230,21 @@ def get_cosine_in_plane(vectors_a, vectors_b, plane="XY"):
 def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
     if x_axis is None or y_axis is None or z_axis is None:
         return None
-    return np.stack(
-        [x_axis[:,0:3], y_axis[:,0:3], z_axis[:,0:3]], axis=-1
+    
+    stacked_rot_mats = np.stack(
+        (x_axis[:,0:3], y_axis[:,0:3], z_axis[:,0:3]), axis=-1
     )
+
+    is_orthogonal = np.allclose(np.matmul(stacked_rot_mats, np.transpose(stacked_rot_mats, (0, 2, 1))), np.eye(3))
+    determinants_near_one = np.allclose(np.linalg.det(stacked_rot_mats), -1)
+    if not is_orthogonal or not determinants_near_one:
+        print(f"Some rotation matrices invalid. Is Orthogonal: {is_orthogonal}, Determinants near 1: {determinants_near_one}")
+
+    return stacked_rot_mats
 
 def get_ray_accuracy(out, err, data, metadata, ray_origin, ray_direction, ray_key):
     # get pointing region
-    pointing_region = ((data.index >= metadata.pointing_hold[0]) & (data.index < metadata.pointing_hold[1]))
+    pointing_region = ((data.index >= metadata.pointing_start[0]) & (data.index < metadata.pointing_hold[1]))
     pointing_frame = data.loc[pointing_region]
 
     # get body_plane_axis
@@ -1315,9 +1323,9 @@ while not meta_valid:
 
 ## Run augmentation
 meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadata.METADATA_COLS)
+augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
 
 ## Test solo
-# augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
 # augmenter.augment(TrialMetadata(meta_df.loc[0,:]))
 # exit()
 
@@ -1332,9 +1340,6 @@ def process_row(row, augmenter, queue):
 
 # Initialize the queue
 completion_queue = Queue()
-
-# Create the augmenter
-augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
 
 # Process the DataFrame in parallel using 16 threads
 with ThreadPoolExecutor(max_workers=16) as executor:

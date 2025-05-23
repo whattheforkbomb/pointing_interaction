@@ -99,19 +99,21 @@ TARGET_NAMES = [
     "TARGET_24",
 ]
 RAY_CONFIG = {              
-#       Name                  Origin        Direction  Colour
-    "RIGHT_HFRC":           ("head",        "RH_RIndexTip", (0, 0, 1, 1)),
-    "LEFT_HFRC":            ("head",        "LH_LIndexTip", (0, 0, 1, 1)),
-    "RIGHT_CYCLOPS":        ("CYCLOPS",     "RH_RIndexTip", (1, 0, 1, 1)),
-    "LEFT_CYCLOPS":         ("CYCLOPS",     "LH_LIndexTip", (1, 0, 1, 1)),
-    "RIGHT_IFRC":           ("RH_RHandIn",  "RH_RIndexTip", (1, 0, 0, 1)),
-    "LEFT_IFRC":            ("LH_LHandIn",  "LH_LIndexTip", (1, 0, 0, 1)),
-    "RIGHT_FRC":            ("r_larm",      "r_hand", (1, 1, 0, 1)),
-    "LEFT_FRC":             ("l_larm",      "l_hand", (1, 1, 0, 1)),
-    "OPTIMAL_TORSO":        ("torso",       "ACTIVE_LED", (0, 1, 0, 1)),
-    "OPTIMAL_HEAD":         ("head",        "ACTIVE_LED", (0.5, 1, 0, 1)),
-    "RIGHT_OPTIMAL_HAND":   ("r_hand",      "ACTIVE_LED", (0, 1, 0.5, 1)),
-    "LEFT_OPTIMAL_HAND":    ("l_hand",      "ACTIVE_LED", (0, 1, 0.5, 1)),
+#       Name                  Origin            Direction  Colour
+    "RIGHT_HFRC":           ("head",            "RH_RIndexTip", (0, 0, 1, 1)),
+    "LEFT_HFRC":            ("head",            "LH_LIndexTip", (0, 0, 1, 1)),
+    "RIGHT_EFRC":           ("CYCLOPS",         "RH_RIndexTip", (1, 0, 1, 1)),
+    "LEFT_EFRC":            ("CYCLOPS",         "LH_LIndexTip", (1, 0, 1, 1)),
+    "RIGHT_IFRC":           ("RH_RHandIn",      "RH_RIndexTip", (1, 0, 0, 1)),
+    "LEFT_IFRC":            ("LH_LHandIn",      "LH_LIndexTip", (1, 0, 0, 1)),
+    "RIGHT_FRC":            ("r_larm",          "r_hand",       (1, 1, 0, 1)),
+    "LEFT_FRC":             ("l_larm",          "l_hand",       (1, 1, 0, 1)),
+    "OPTIMAL_TORSO":        ("torso",           "ACTIVE_LED",   (0, 1, 0, 1)),
+    "OPTIMAL_HEAD":         ("head",            "ACTIVE_LED",   (0.5, 1, 0, 1)),
+    "RIGHT_OPTIMAL_HAND":   ("r_hand",          "ACTIVE_LED",   (0, 1, 0.5, 1)),
+    "LEFT_OPTIMAL_HAND":    ("l_hand",          "ACTIVE_LED",   (0, 1, 0.5, 1)),
+    "RIGHT_OPTIMAL_FINGER": ("RH_RIndexTip",    "ACTIVE_LED",   (1, 0.5, 0, 1)),
+    "LEFT_OPTIMAL_FINGER":  ("LH_LIndexTip",    "ACTIVE_LED",   (1, 0.5, 0, 1)),
 }
 
 
@@ -198,7 +200,13 @@ def get_active_led(row):
         return None
 
 def get_rays(row, landmark_positions, axes_rot_mat):
-    # Find all columns ending with _RC_X, _RC_Y, _RC_Z
+    # Find all columns ending with _RC_X, _RC_Y, _RC_Z    
+    def get_unit_vector(point_0, point_1):
+        # vec = np.dot(axes_rot_mat, np.array(point_1)) - np.dot(axes_rot_mat, np.array(point_0))
+        vec = np.array(point_1) - np.array(point_0)
+        vec = vec / np.linalg.norm(vec)
+        return np.dot(axes_rot_mat, vec)
+    
     rays = []
     for ray, (ray_origin, ray_direction, colour) in RAY_CONFIG.items():
         if f"{ray} X" in row:
@@ -206,11 +214,16 @@ def get_rays(row, landmark_positions, axes_rot_mat):
             try:
                 x, y, z = row[f'{ray} X'], row[f'{ray} Y'], row[f'{ray} Z']
                 if not (np.isnan(x) or np.isnan(y) or np.isnan(z)):
-                    unrotated_vec = np.dot(axes_rot_mat, np.array([x, y, z]))
+                    unrotated_vec = np.dot(axes_rot_mat.T, np.array([x, y, z]))
                     # print("ray has value")
-                    if ray_origin in landmark_positions:
+                    if ray_origin in landmark_positions and ray_direction in landmark_positions:
                         # print("ray origin known, returning ray data")
-                        rays.append((ray, landmark_positions[ray_origin],  unrotated_vec, colour))
+                        origin = landmark_positions[ray_origin]
+
+                        dest = np.dot(axes_rot_mat.T, get_unit_vector(origin, landmark_positions[ray_direction]))
+                        # print("Orthogonality check:", np.allclose(np.dot(axes_rot_mat, axes_rot_mat.T), np.eye(3)), np.dot(axes_rot_mat, axes_rot_mat.T), np.eye(3))
+                        # print("Determinant:", np.linalg.det(axes_rot_mat), "Should be 1")
+                        rays.append((ray, origin, dest, unrotated_vec, colour))
             except KeyError:
                 continue
     return rays
@@ -228,12 +241,18 @@ def get_axes(row):
 
     axes_rot = None
     if "SAGITTAL_AXIS" in axes and "TRANSVERSE_AXIS" in axes and "FRONTAL_AXIS" in axes:
-        axes_rot = np.stack([
-            np.array([axes["SAGITTAL_AXIS"][0], axes["SAGITTAL_AXIS"][1], axes["SAGITTAL_AXIS"][2]]), 
-            np.array([axes["TRANSVERSE_AXIS"][0], axes["TRANSVERSE_AXIS"][1], axes["TRANSVERSE_AXIS"][2]]), 
-            np.array([axes["FRONTAL_AXIS"][0], axes["FRONTAL_AXIS"][1], axes["TRANSVERSE_AXIS"][2]])
-        ], axis=-1)
-    
+        # Normalize the axes
+        sagittal = np.array([axes["SAGITTAL_AXIS"][0], axes["SAGITTAL_AXIS"][1], axes["SAGITTAL_AXIS"][2]])
+        transverse = np.array([axes["TRANSVERSE_AXIS"][0], axes["TRANSVERSE_AXIS"][1], axes["TRANSVERSE_AXIS"][2]])
+        frontal = np.array([axes["FRONTAL_AXIS"][0], axes["FRONTAL_AXIS"][1], axes["FRONTAL_AXIS"][2]])
+
+        sagittal /= np.linalg.norm(sagittal)
+        transverse /= np.linalg.norm(transverse)
+        frontal /= np.linalg.norm(frontal)
+
+        # Construct the rotation matrix
+        axes_rot = np.column_stack([sagittal, transverse, frontal])
+
     return axes, axes_rot
 
 def get_body_angles(row):
@@ -411,12 +430,16 @@ class MocapVisualiser(QtWidgets.QWidget):
                 self.gl_widget.addItem(plt)
 
         # Rays
-        rays = get_rays(row, positions | {"ACTIVE_LED": led}, axes_rot_mat.T)
+        rays = get_rays(row, positions | {"ACTIVE_LED": led}, axes_rot_mat)
         if rays:
-            for name, source, vec, colour in rays:
+            for name, source, dest, vec, colour in rays:
                 pts = np.array([source, (source[0]+vec[0]*2000, source[1]+vec[1]*2000, source[2]+vec[2]*2000)])
                 plt = gl.GLLinePlotItem(pos=pts, color=colour, width=2, antialias=True)
+                # plt = gl.GLLinePlotItem(pos=pts, color=(colour[0], colour[1], colour[2], 0.3), width=2, antialias=True)
                 self.gl_widget.addItem(plt)
+                # m_pts = np.array([source, (source[0]+dest[0]*2000, source[1]+dest[1]*2000, source[2]+dest[2]*2000)])
+                # m_plt = gl.GLLinePlotItem(pos=m_pts, color=colour, width=2, antialias=True)
+                # self.gl_widget.addItem(m_plt)
         # Info labels
         for key, lbl in self.info_labels.items():
             if key == "SOURCE":
