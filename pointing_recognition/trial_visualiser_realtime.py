@@ -21,6 +21,7 @@ from pathlib import Path
 import sys
 from os import listdir
 from os.path import isfile, isdir, join
+import collections
 
 ## Data
 import numpy as np
@@ -126,6 +127,7 @@ parser.add_argument("-p", "--participants_dir", type=Path, nargs="?", help="Path
 parser.add_argument("-r", "--recording_dir", type=Path, nargs="?", help="Path relative to a participants_dir which contains the recording CSVs, if not present directly within participants_dir.")
 parser.add_argument("-l", "--live", type=str, nargs="?", const=KINECT, choices=REAL_TIME_SOURCES, help=f"Data source to use for real-time data.")
 parser.add_argument("--fps", type=int, nargs="?", default=15, help=f"FPS with which to run the visualiser. Must be >= 1")
+parser.add_argument("-b", "--buffer_size", type=int, nargs="?", default=50, help=f"FPS with which to run the visualiser. Must be >= 1")
 
 # --- Utility functions ---
 def load_csv_data(csv_path):
@@ -333,7 +335,10 @@ class MocapVisualiser(QtWidgets.QWidget):
         self.timer = QtCore.QTimer()
         self.timer.timeout.connect(self.next_frame)
         self.playing = False
-        self.source_key = None
+        self.source_id = None
+        self.buffer = None
+        self.buffer_idx = 0
+        self.buffer_size = 50
         self.init_ui()
         # self.update_frame()
 
@@ -347,7 +352,17 @@ class MocapVisualiser(QtWidgets.QWidget):
         vbox = QtWidgets.QVBoxLayout()
         # Info labels
         self.info_labels = {}
-        for key in ['POINTING_PHASE', 'IS_POINTING', 'ARM_POSE', 'HAND', 'FINGER_INCORPORATION', 'GESTURE_ORIENTATION', 'SOURCE']:
+        self.sources = {}
+        self.source_widget = QtWidgets.QVBoxLayout()
+        self.source_key = QtWidgets.QComboBox()
+        self.source_widget.addWidget(self.source_key)
+        self.source_key.currentTextChanged.connect(self.select_source_key)
+        self.source_val = QtWidgets.QComboBox()
+        self.source_val.currentTextChanged.connect(self.select_source_val)
+        self.source_widget.addWidget(self.source_val)
+        vbox.addLayout(self.source_widget)
+
+        for key in ['POINTING_PHASE', 'IS_POINTING', 'ARM_POSE', 'HAND', 'FINGER_INCORPORATION', 'GESTURE_ORIENTATION']:
             lbl = QtWidgets.QLabel()
             vbox.addWidget(lbl)
             self.info_labels[key] = lbl
@@ -359,21 +374,65 @@ class MocapVisualiser(QtWidgets.QWidget):
         vbox.addWidget(self.bar_plot, 1)
         # Controls
         hbox = QtWidgets.QHBoxLayout()
-        self.btn_next = QtWidgets.QPushButton('Next', self)
+        self.btn_prev = QtWidgets.QPushButton('Prev', self)
         self.btn_toggle_play = QtWidgets.QPushButton('Play', self)
         self.btn_toggle_play.setCheckable(True)
+        self.btn_next = QtWidgets.QPushButton('Next', self)
         # self.btn_pause = QtWidgets.QPushButton('Pause')
-        hbox.addWidget(self.btn_next)
+        hbox.addWidget(self.btn_prev)
         hbox.addWidget(self.btn_toggle_play)
+        hbox.addWidget(self.btn_next)
         vbox.addLayout(hbox)
+        self.frame_slider = QtWidgets.QSlider(orientation=QtCore.Qt.Orientation.Horizontal)
+        self.frame_slider.setMinimum(0)
+        self.frame_slider.setMaximum(0)
+        self.frame_slider.setEnabled(False)
+        self.frame_slider.setTickPosition(QtWidgets.QSlider.TicksBelow)
+        self.frame_slider.setTickInterval(5)
+        self.frame_slider.sliderReleased.connect(self.set_frame)
+        vbox.addWidget(self.frame_slider)
         layout.addLayout(vbox, 2)
         # Connect
-        self.btn_next.clicked.connect(self.next_frame)
+        self.btn_prev.clicked.connect(self.prev_frame)
         self.btn_toggle_play.clicked.connect(self.stop_start)
+        self.btn_next.clicked.connect(self.next_frame)
 
     def clear_3d(self):
         for item in self.gl_widget.items[:]:
             self.gl_widget.removeItem(item)
+
+    def set_buffer_idx(self, idx = None):
+        if self.buffer is None or len(self.buffer) < 1:
+            console.log("[red]Buffer is empty[/red]")
+            return
+        
+        if idx is None:
+            self.buffer_idx = self.buffer_idx + 1
+        elif idx >= len(self.buffer) and idx < 0:
+            console.log(f"[red]Requested idx ({idx}) not within buffer size ({len(self.buffer)})[/red]")
+            return
+        else:
+            self.buffer_idx = idx
+
+    def get_frame(self):
+        if self.buffer is None:
+            console.log("[red]Buffer does not exist[/red]")
+            return None
+        
+        if self.buffer_idx >= self.buffer.maxlen or self.buffer_idx >= len(self.buffer) or len(self.buffer) < 1:
+            if self.source is None:
+                console.log("[red]Source is not selected[/red]")
+                return None
+            next_frame = next(self.source)
+            if next_frame is None:
+                console.log("[red]No data from current source[/red]")
+                return None
+            self.buffer.append(next_frame)
+            self.buffer_idx = len(self.buffer)-1
+        if self.frame_slider.maximum() < len(self.buffer)-1:
+            self.frame_slider.setMaximum(len(self.buffer)-1)
+
+        return self.buffer[self.buffer_idx]
 
     def update_frame(self):
         self.clear_3d()
@@ -382,9 +441,14 @@ class MocapVisualiser(QtWidgets.QWidget):
                 self.stop_play()
             console.log("[red]Unable to get next frame as source is not set, or failed to be instantiated.[/red]")
             return
-        row = next(self.source)
+        row = self.get_frame()
+        if row is None:
+            console.log(f"[red]No data for current frame in buffer ({self.buffer_idx}), from datasource: {self.source_id}.[/red]")
+            return
+        if self.frame_slider.value() != self.buffer_idx:
+            self.frame_slider.setValue(self.buffer_idx)
+
         # Landmarks
-        
         positions = get_landmark_positions(row, LANDMARK_NAMES)
         # Draw skeleton
         for name, pos in positions.items():
@@ -443,7 +507,7 @@ class MocapVisualiser(QtWidgets.QWidget):
         # Info labels
         for key, lbl in self.info_labels.items():
             if key == "SOURCE":
-                val = "PENDING..." if self.source_key is None else f"{self.source_key[0]} - {self.source_key[1]}"
+                val = "PENDING..." if self.source_id is None else f"{self.source_id[0]} - {self.source_id[1]}"
             else:
                 val = row.get(key, '')
             lbl.setText(f"{key}: {val}")
@@ -465,6 +529,15 @@ class MocapVisualiser(QtWidgets.QWidget):
             self.bar_plot.getAxis('bottom').setTicks([list(zip(x, dists.keys()))])
 
     def next_frame(self):
+        self.set_buffer_idx()
+        self.update_frame()
+
+    def prev_frame(self):
+        self.set_buffer_idx(self.buffer_idx-1)
+        self.update_frame()
+
+    def set_frame(self):
+        self.set_buffer_idx(self.frame_slider.value())
         self.update_frame()
 
     def start_play(self):
@@ -485,18 +558,55 @@ class MocapVisualiser(QtWidgets.QWidget):
         else:
             self.start_play()
 
-    def set_data_generator(self, generator, fps):
+    def select_source_key(self, key):
+        self.source_val.clear()
+        if key in self.sources:
+            self.source_id = (key, None)
+            self.source_val.addItems([""] + self.sources[key])
+        else:
+            console.log(f"[red]Unable to load sources for given key: {key}[/red]")
+
+    def select_source_val(self, val):
+        if len(val) < 1: # ignore when new key is selected.
+            return
+        self.set_generator((self.source_id[0], val))
+
+    def set_generator(self, source):
+        if self.data_generator is None:
+            console.log(f"[red]Data source has not been provided.[/red]")
+            return
+        
+        try:
+            self.buffer = collections.deque(maxlen=self.buffer_size)
+            self.buffer_idx = 0
+            self.source_id = source
+            self.frame_slider.setValue(0)
+            self.frame_slider.setMaximum(0)
+            self.source = self.data_generator.get_source_generator(self.source_id)
+            self.update_frame()
+        except Exception as e:
+            console.log(f"[red]Unable to create generator from selected source: {source}[/red]")
+
+    def set_source(self, source, fps, buffer_size):
         if self.playing:
             self.stop_play()
         self.fps = fps
-        self.data_generator = generator
+        self.data_generator = source
         sources = self.data_generator.get_sources()
         if sources:
-            default_source = list(sources.keys())[0]
-            self.source_key = (default_source, sources[default_source][0])
-            self.source = self.data_generator.get_source_generator(("2024-03-29_5148eabf-9910-415a-8d7b-d74965bb6bd9", "ACCURATE_FOCUSED_0_Target-01202.csv"))
+            self.sources = sources
+            self.buffer_size = buffer_size
+            # default_source = list(self.sources.keys())[0]
+            # self.source_key = (default_source, self.sources[default_source][0])
+            self.source_key.clear()
+            self.source_key.addItems(self.sources.keys())
+            self.source_key.setCurrentIndex(0)
+            self.source_val.setCurrentIndex(0)
+            self.frame_slider.setEnabled(True)
+            # self.select_source_key(default_source)
+            # # self.source = self.data_generator.get_source_generator(("2024-03-29_5148eabf-9910-415a-8d7b-d74965bb6bd9", "ACCURATE_FOCUSED_0_Target-01202.csv"))
             # self.source = self.data_generator.get_source_generator(self.source_key)
-            self.update_frame()
+            # self.update_frame()
         else:
             console.print("[red]Unable to create generator for the data source[/red]")
 
@@ -532,7 +642,7 @@ if __name__ == '__main__':
         exit(1)
 
     w = MocapVisualiser()
-    w.set_data_generator(generator, args.fps)
+    w.set_source(generator, args.fps, args.buffer_size)
 
     w.show()
     sys.exit(app.exec_())
