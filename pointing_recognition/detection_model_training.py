@@ -18,8 +18,12 @@ from itertools import product
 #   - Training should explore k-fold cross validation, as
 
 
+class PointingDataset(Dataset):
+    
+
 
 def main():
+
     pass
 
 if __name__ == '__main__':

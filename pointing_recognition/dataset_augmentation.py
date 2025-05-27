@@ -117,6 +117,7 @@ def get_vector_orientation(v0, inverse = False, normalise=False):
     v0_norm = v0 / np.linalg.norm(v0, axis=1, keepdims=True) if normalise else v0
     # print(v0_norm[:, 1])
     yaw = np.rad2deg(np.arctan2(v0_norm[:,1], v0_norm[:,0]))
+    # yaw = np.rad2deg(np.arcsin(v0_norm[1]))
     if inverse:
         yaw = 0 - yaw
     pitch = np.rad2deg(np.arcsin(v0_norm[:,2]))
@@ -1326,8 +1327,8 @@ meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadat
 augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
 
 ## Test solo
-# augmenter.augment(TrialMetadata(meta_df.loc[0,:]))
-# exit()
+augmenter.augment(TrialMetadata(meta_df.loc[0,:]))
+exit()
 
 ## Copilot code to parallelise processing the data
 # Function to process a single row

@@ -352,6 +352,7 @@ class MocapVisualiser(QtWidgets.QWidget):
         vbox = QtWidgets.QVBoxLayout()
         # Info labels
         self.info_labels = {}
+        self.ray_info = {}
         self.sources = {}
         self.source_widget = QtWidgets.QVBoxLayout()
         self.source_key = QtWidgets.QComboBox()
@@ -361,11 +362,31 @@ class MocapVisualiser(QtWidgets.QWidget):
         self.source_val.currentTextChanged.connect(self.select_source_val)
         self.source_widget.addWidget(self.source_val)
         vbox.addLayout(self.source_widget)
-
         for key in ['POINTING_PHASE', 'IS_POINTING', 'ARM_POSE', 'HAND', 'FINGER_INCORPORATION', 'GESTURE_ORIENTATION']:
             lbl = QtWidgets.QLabel()
             vbox.addWidget(lbl)
             self.info_labels[key] = lbl
+        
+        ray_layout = QtWidgets.QHBoxLayout()
+        left_ray_layout = QtWidgets.QVBoxLayout()
+        other_ray_layout = QtWidgets.QVBoxLayout()
+        right_ray_layout = QtWidgets.QVBoxLayout()
+        for ray in RAY_CONFIG.keys():
+            lbl = QtWidgets.QLabel()
+            if "LEFT" in ray:
+                left_ray_layout.addWidget(lbl)
+            elif "RIGHT" in ray:
+                right_ray_layout.addWidget(lbl)
+            else:
+                other_ray_layout.addWidget(lbl)
+            self.ray_info[ray] = lbl
+        left_ray_layout.addWidget(QtWidgets.QLabel("Left Hand Side"))
+        other_ray_layout.addWidget(QtWidgets.QLabel("Other"))
+        other_ray_layout.addWidget(QtWidgets.QLabel("Right Hand Side:"))
+        ray_layout.addLayout(left_ray_layout)
+        ray_layout.addLayout(other_ray_layout)
+        ray_layout.addLayout(right_ray_layout)
+        vbox.addLayout(ray_layout)
         # Polar plot
         self.polar_plot = pg.PlotWidget(polar=True)
         vbox.addWidget(self.polar_plot, 1)
@@ -504,12 +525,15 @@ class MocapVisualiser(QtWidgets.QWidget):
                 # m_pts = np.array([source, (source[0]+dest[0]*2000, source[1]+dest[1]*2000, source[2]+dest[2]*2000)])
                 # m_plt = gl.GLLinePlotItem(pos=m_pts, color=colour, width=2, antialias=True)
                 # self.gl_widget.addItem(m_plt)
+                val = row.get(f"{name} ERROR_COSINE", '')
+                ray_label = self.ray_info[name]
+                if "LEFT" in name or "RIGHT" in name:
+                    ray_label.setText(f"{name[name.index('_')+1:]}: {val}")
+                else:
+                    ray_label.setText(f"{name}: {val}")
         # Info labels
         for key, lbl in self.info_labels.items():
-            if key == "SOURCE":
-                val = "PENDING..." if self.source_id is None else f"{self.source_id[0]} - {self.source_id[1]}"
-            else:
-                val = row.get(key, '')
+            val = row.get(key, '')
             lbl.setText(f"{key}: {val}")
         # Polar plot
         self.polar_plot.clear()
