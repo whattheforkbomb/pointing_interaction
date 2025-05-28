@@ -26,6 +26,7 @@ import collections
 ## Data
 import numpy as np
 import pandas as pd
+from itertools import groupby
 
 ### Validation
 from typing import Final
@@ -123,8 +124,8 @@ console = Console()
 
 ## Arguments
 parser = ArgumentParser(description="Visualise Body Tracking and Pointing Detection/Prediction data")
-parser.add_argument("-p", "--participants_dir", type=Path, nargs="?", help="Path to directory containing all participant recordings.")
-parser.add_argument("-r", "--recording_dir", type=Path, nargs="?", help="Path relative to a participants_dir which contains the recording CSVs, if not present directly within participants_dir.")
+parser.add_argument("-s", "--source_dir", type=Path, nargs="?", help="Path to directory containing recordings.")
+parser.add_argument("-g", "--grouping", type=Path, nargs="?", const='.', help="If data is grouped into dirs, rather than just files being present. Can provide relative path to nested subdirectories if required. Examples: If you have data structured as '$data/$participant/$aggregated_data', then provide '-g aggregated'). If you have data aggregated into directories for participant or condition, just provide '-g'")
 parser.add_argument("-l", "--live", type=str, nargs="?", const=KINECT, choices=REAL_TIME_SOURCES, help=f"Data source to use for real-time data.")
 parser.add_argument("--fps", type=int, nargs="?", default=15, help=f"FPS with which to run the visualiser. Must be >= 1")
 parser.add_argument("-b", "--buffer_size", type=int, nargs="?", default=50, help=f"FPS with which to run the visualiser. Must be >= 1")
@@ -203,11 +204,11 @@ def get_active_led(row):
 
 def get_rays(row, landmark_positions, axes_rot_mat):
     # Find all columns ending with _RC_X, _RC_Y, _RC_Z    
-    def get_unit_vector(point_0, point_1):
-        # vec = np.dot(axes_rot_mat, np.array(point_1)) - np.dot(axes_rot_mat, np.array(point_0))
-        vec = np.array(point_1) - np.array(point_0)
-        vec = vec / np.linalg.norm(vec)
-        return np.dot(axes_rot_mat, vec)
+    # def get_unit_vector(point_0, point_1):
+    #     # vec = np.dot(axes_rot_mat, np.array(point_1)) - np.dot(axes_rot_mat, np.array(point_0))
+    #     vec = np.array(point_1) - np.array(point_0)
+    #     vec = vec / np.linalg.norm(vec)
+    #     return np.dot(axes_rot_mat, vec)
     
     rays = []
     for ray, (ray_origin, ray_direction, colour) in RAY_CONFIG.items():
@@ -222,7 +223,7 @@ def get_rays(row, landmark_positions, axes_rot_mat):
                         # print("ray origin known, returning ray data")
                         origin = landmark_positions[ray_origin]
 
-                        dest = np.dot(axes_rot_mat.T, get_unit_vector(origin, landmark_positions[ray_direction]))
+                        dest = None#np.dot(axes_rot_mat.T, get_unit_vector(origin, landmark_positions[ray_direction]))
                         # print("Orthogonality check:", np.allclose(np.dot(axes_rot_mat, axes_rot_mat.T), np.eye(3)), np.dot(axes_rot_mat, axes_rot_mat.T), np.eye(3))
                         # print("Determinant:", np.linalg.det(axes_rot_mat), "Should be 1")
                         rays.append((ray, origin, dest, unrotated_vec, colour))
@@ -267,46 +268,56 @@ def get_joint_distances(row):
 
 class RecordingDataProvider():
 
-    def __init__(self, participants_dir, recording_dir = None, trial_override_dir = None):
-        self.participants_dir = participants_dir
+    def __init__(self, source_dir, recording_dir = None, trial_override_dir = None, group_by_pattern=None):
+        self.source_dir = source_dir
         self.recording_sub_dir = recording_dir
         self.trial_override_dir = trial_override_dir
+        self.group_by_pattern = group_by_pattern
 
     def get_sources(self):
-        if not isdir(self.participants_dir):
+        if not isdir(self.source_dir):
             console.log("[red]Unable to locate directory[/red]")
             return None
         
-        trial_data = { 
-            d: [] for d in listdir(self.participants_dir) if isdir(join(self.participants_dir, d)) and PARTICIPANT_REGEX.search(d)
-        }
-        
         data_loaded = False
-        for p in trial_data.keys():
-            trial_dir = join(self.participants_dir, p)
-            if self.recording_sub_dir is not None:
-                sub_dir = join(trial_dir, self.recording_sub_dir)
-                if not isdir(sub_dir):
-                    console.log(f"[red]Unable to locate trial data at {sub_dir} (Directory does not exist)[/red]")
-                else: 
-                    trial_dir = sub_dir
+        if self.group_by_pattern is None:
+            trial_data = { 
+                d: [] for d in listdir(self.source_dir) if isdir(join(self.source_dir, d)) and PARTICIPANT_REGEX.search(d)
+            }
+            for p in trial_data.keys():
+                trial_dir = join(self.source_dir, p)
+                if self.recording_sub_dir is not None:
+                    sub_dir = join(trial_dir, self.recording_sub_dir)
+                    if not isdir(sub_dir):
+                        console.log(f"[red]Unable to locate trial data at {sub_dir} (Directory does not exist)[/red]")
+                    else: 
+                        trial_dir = sub_dir
 
-            trial_data[p] = [f for f in listdir(trial_dir) if f.endswith(".csv")]
-            if len(trial_data[p]) < 1:
-                console.log(f"[red]Unable to locate trial data at {trial_dir} (No csv files within directory)[/red]")
-            else:
-                data_loaded = True
+                trial_data[p] = [f for f in listdir(trial_dir) if f.endswith(".csv")]
+                if len(trial_data[p]) < 1:
+                    console.log(f"[red]Unable to locate trial data at {trial_dir} (No csv files within directory)[/red]")
+                else:
+                    data_loaded = True
+        else:
+            trial_data = {
+                k: v for k, v in groupby(listdir(self.source_dir), lambda fname: fname.split(self.group_by_pattern)[0])
+            }
+            data_loaded = len(trial_data)
+        
         if not data_loaded:
-            console.log(f"[red]Unable to load any trial data: {self.participants_dir} {self.recording_sub_dir}[/red]")
+            console.log(f"[red]Unable to load any trial data: {self.source_dir} {self.recording_sub_dir} {self.group_by_pattern}[/red]")
             return {}
 
         return trial_data
 
     def get_source_generator(self, source: tuple[str, str], repeat = True):
-        data_path = join(self.participants_dir, source[0])
-        if self.recording_sub_dir:
-            data_path = join(data_path, self.recording_sub_dir)
-        data_path = join(data_path, source[1])
+        data_path = self.source_dir
+        if self.recording_sub_dir is not None:
+            if self.recording_sub_dir != '.':
+                data_path = join(data_path, self.recording_sub_dir)
+            data_path = join(data_path, source[0], source[1])
+        else: 
+            data_path = join(data_path, f"{source[0]}{self.group_by_pattern}{source[1]}")
         if not isfile(data_path):
             return None
         
@@ -371,6 +382,9 @@ class MocapVisualiser(QtWidgets.QWidget):
         left_ray_layout = QtWidgets.QVBoxLayout()
         other_ray_layout = QtWidgets.QVBoxLayout()
         right_ray_layout = QtWidgets.QVBoxLayout()
+        left_ray_layout.addWidget(QtWidgets.QLabel("Left Hand Side:"))
+        other_ray_layout.addWidget(QtWidgets.QLabel("Other:"))
+        right_ray_layout.addWidget(QtWidgets.QLabel("Right Hand Side:"))
         for ray in RAY_CONFIG.keys():
             lbl = QtWidgets.QLabel()
             if "LEFT" in ray:
@@ -380,9 +394,6 @@ class MocapVisualiser(QtWidgets.QWidget):
             else:
                 other_ray_layout.addWidget(lbl)
             self.ray_info[ray] = lbl
-        left_ray_layout.addWidget(QtWidgets.QLabel("Left Hand Side"))
-        other_ray_layout.addWidget(QtWidgets.QLabel("Other"))
-        other_ray_layout.addWidget(QtWidgets.QLabel("Right Hand Side:"))
         ray_layout.addLayout(left_ray_layout)
         ray_layout.addLayout(other_ray_layout)
         ray_layout.addLayout(right_ray_layout)
@@ -525,12 +536,14 @@ class MocapVisualiser(QtWidgets.QWidget):
                 # m_pts = np.array([source, (source[0]+dest[0]*2000, source[1]+dest[1]*2000, source[2]+dest[2]*2000)])
                 # m_plt = gl.GLLinePlotItem(pos=m_pts, color=colour, width=2, antialias=True)
                 # self.gl_widget.addItem(m_plt)
-                val = row.get(f"{name} ERROR_COSINE", '')
+                err = row.get(f"{name} ERROR_COSINE", np.nan)
+                yaw = row.get(f"{name} ERROR_YAW", np.nan)
+                pitch = row.get(f"{name} ERROR_PITCH", np.nan)
                 ray_label = self.ray_info[name]
                 if "LEFT" in name or "RIGHT" in name:
-                    ray_label.setText(f"{name[name.index('_')+1:]}: {val}")
+                    ray_label.setText(f"{name[name.index('_')+1:]}: {err:.3f} ({yaw:.3f}, {pitch:.3f})")
                 else:
-                    ray_label.setText(f"{name}: {val}")
+                    ray_label.setText(f"{name}: {err:.3f} ({yaw:.3f}, {pitch:.3f})")
         # Info labels
         for key, lbl in self.info_labels.items():
             val = row.get(key, '')
@@ -641,13 +654,11 @@ if __name__ == '__main__':
     app = QtWidgets.QApplication([])
 
     generator = None
-    if args.participants_dir is not None:
-        if args.recording_dir is not None:
-            generator = RecordingDataProvider(args.participants_dir, args.recording_dir)
+    if args.source_dir is not None:
+        if args.grouping is not None:
+            generator = RecordingDataProvider(args.source_dir, recording_dir=args.grouping)
         else:
-            console.log("[red]Participant directory is provided, but directory to recordings is missing.[/red]")
-            parser.print_help()
-            exit(1)
+            generator = RecordingDataProvider(args.source_dir, group_by_pattern="_")
 
     if args.live is not None:
         if generator is not None:

@@ -19,7 +19,29 @@ from itertools import product
 
 
 class PointingDataset(Dataset):
+    def __init__(self, _dir:str, input_features:list, output_features:list, output_last_frame_only:bool=False):
+        super().__init__()
+        self.input_features = input_features
+        self.output_features = output_features
+        self.output_last_frame_only = output_last_frame_only
+
+    def resample(self, sample_rate:list=[None]):
+        self.sample_rates = sample_rate
     
+    def __len__(self):
+        # need to return the length of the dataset
+        # This needs to be based on:
+        #   Number of trials
+        #   Number of windows per trial
+        #   Windows can be sliding (e.g. overlap of windows)
+        #   Do we want to do resampling as well?
+        return 0
+    
+    def __getitem__(self, idx):
+        # Return data (columns containing input) and label/s (for last frame or full batch?)
+
+        return 
+
 
 
 def main():

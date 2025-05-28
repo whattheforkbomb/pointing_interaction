@@ -113,11 +113,13 @@ parser.add_argument("-f", "--force", type=str, nargs="*", default=None)
 
 
 ## Logic
-def get_vector_orientation(v0, inverse = False, normalise=False):
+def get_vector_orientation(v0, inverse = False, normalise=False, account_for_roll=True):
     v0_norm = v0 / np.linalg.norm(v0, axis=1, keepdims=True) if normalise else v0
     # print(v0_norm[:, 1])
-    yaw = np.rad2deg(np.arctan2(v0_norm[:,1], v0_norm[:,0]))
-    # yaw = np.rad2deg(np.arcsin(v0_norm[1]))
+    if account_for_roll:
+        yaw = np.rad2deg(np.arctan2(v0_norm[:,1], v0_norm[:,0]))
+    else:
+        yaw = np.rad2deg(np.arcsin(v0_norm[:, 1]))
     if inverse:
         yaw = 0 - yaw
     pitch = np.rad2deg(np.arcsin(v0_norm[:,2]))
@@ -130,23 +132,20 @@ def vectorised_dot(x, y):
     unit_x = x / norm_x
     unit_y = y / norm_y
     d = np.clip(np.sum(unit_x * unit_y, axis=1), -1.0, 1.0)
+    # size = x.shape[0]
+    # if size != y.shape[0]:
+    #     return None
+    # d = np.zeros(size)
+    # d[:] = np.nan
+    # for i in range(size):
+    #     x_norm = x[i] / np.linalg.norm(x[i])
+    #     y_norm = y[i] / np.linalg.norm(y[i])
+    #     d[i] = np.clip(np.dot(x_norm, y_norm))
     return d
 
 def get_vector_cosine(x, y):
-    # d = np.dot(x, y)
     d = vectorised_dot(x, y)
     return np.rad2deg(np.arccos(d))
-
-def get_vector_cosine_from_angles(a, b):
-    a_yaw = np.deg2rad(a[1])
-    a_pitch = np.deg2rad(a[0])
-    b_yaw = np.deg2rad(b[1])
-    b_pitch = np.deg2rad(b[0])
-    
-    # Reconstruct unit vectors from yaw and pitch
-    x = np.array([np.cos(a_pitch) * np.cos(a_yaw), np.cos(a_pitch) * np.sin(a_yaw), np.sin(a_pitch)])
-    y = np.array([np.cos(b_pitch) * np.cos(b_yaw), np.cos(b_pitch) * np.sin(b_yaw), np.sin(b_pitch)])
-    return get_vector_cosine(x, y)
 
 # This is also the ray logic...
 def get_unit_vector(out, data_frame, point_0, point_1, transpose = None):
@@ -156,7 +155,7 @@ def get_unit_vector(out, data_frame, point_0, point_1, transpose = None):
         return False
     
     vec = vec / np.linalg.norm(vec, axis=1, keepdims=True)
-    yaw, pitch = get_vector_orientation(vec)
+    yaw, pitch = get_vector_orientation(vec, account_for_roll=transpose is not None) # if performing in transposed coords, then can just take x or y to get yaw.
     out[:,0:3] = vec
     out[:,3] = yaw
     out[:,4] = pitch
@@ -243,13 +242,22 @@ def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
 
     return stacked_rot_mats
 
+def get_vector_cosine_from_angles(a, b):
+    a_yaw = np.deg2rad(a[0])
+    a_pitch = np.deg2rad(a[1])
+    b_yaw = np.deg2rad(b[0])
+    b_pitch = np.deg2rad(b[1])
+    x = np.column_stack([np.cos(a_pitch) * np.cos(a_yaw), np.cos(a_pitch) * np.sin(a_yaw), np.sin(a_pitch)])
+    y = np.column_stack([np.cos(b_pitch) * np.cos(b_yaw), np.cos(b_pitch) * np.sin(b_yaw), np.sin(b_pitch)])
+    return get_vector_cosine(x, y)
+
 def get_ray_accuracy(out, err, data, metadata, ray_origin, ray_direction, ray_key):
     # get pointing region
     pointing_region = ((data.index >= metadata.pointing_start[0]) & (data.index < metadata.pointing_hold[1]))
     pointing_frame = data.loc[pointing_region]
 
     # get body_plane_axis
-    axis_labels = ["X", "Y", "Z"]
+    axis_labels = ["X", "Y", "Z", "YAW", "PITCH"]
     sagittal_axis = pointing_frame[[f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
     transverse_axis = pointing_frame[[f"TRANSVERSE_AXIS {a}" for a in axis_labels]].to_numpy()
     frontal_axis = pointing_frame[[f"FRONTAL_AXIS {a}" for a in axis_labels]].to_numpy()
@@ -263,12 +271,11 @@ def get_ray_accuracy(out, err, data, metadata, ray_origin, ray_direction, ray_ke
     if not target_ray_computed or not cast_ray_computed:
         err.append(f"Unable to compute rays to get accuracy for {ray_key} (target: {target_ray_computed}, cast: {cast_ray_computed})")
         return False
-    
     # calc accuracy
     out[pointing_region, 0:5] = cast_ray
-    out[pointing_region, 5] = get_vector_cosine(ray_to_target, cast_ray)
-    out[pointing_region, 6] = ray_to_target[:, 3] - cast_ray[:, 3] if metadata.hand == "RIGHT" else cast_ray[:, 3] - ray_to_target[:, 3]
-    out[pointing_region, 7] = ray_to_target[:, 4] - cast_ray[:, 4]
+    out[pointing_region, 5] = get_vector_cosine(ray_to_target[:,0:3], cast_ray[:,0:3])
+    out[pointing_region, 6] = ray_to_target[:, 3] - cast_ray[:, 3] if metadata.hand == "LEFT" else cast_ray[:, 3] - ray_to_target[:, 3]
+    out[pointing_region, 7] = cast_ray[:, 4] - ray_to_target[:, 4]
 
     return True
 
@@ -337,7 +344,7 @@ class TrialMetadata():
         ]
         self.active_target_str = f"({self.target[0]}{self.target[1]})[{self.sub_target[-1]}]"
 
-        self.augmented_fname = f"{self.condition[-1]}_{self.idx}_Target-{self.target[0]}{self.target[1]}{self.sub_target[0]}{self.sub_target[1]}{self.sub_target[2]}.csv"
+        self.augmented_fname = f"{self.participant}_{self.condition[-1]}_{self.idx}_Target-{self.target[0]}{self.target[1]}{self.sub_target[0]}{self.sub_target[1]}{self.sub_target[2]}.csv"
 
         # Pointing Phases
 #           - Start[beginning]: GESTURE_START_DELAY_MS / 10
@@ -404,11 +411,11 @@ class TrialAugmenter():
         return trial_recording
     
     def get_augmented_trial(self, trial_metadata):
-        participant_path = self.get_participant_dir(trial_metadata)
-        if participant_path is None:
-            return None
+        # participant_path = self.get_participant_dir(trial_metadata)
+        # if participant_path is None:
+        #     return None
         augmented_trial_path = join(
-            participant_path, 
+            self.data_dir, # participant_path, 
             AUGMENTED_TRIAL_DIR, 
             f"{trial_metadata.augmented_fname}"
         )
@@ -422,11 +429,11 @@ class TrialAugmenter():
         return augmented_trial
     
     def save_augmented_trial(self, augmented_trial, trial_metadata):
-        participant_path = self.get_participant_dir(trial_metadata)
-        if participant_path is None:
-            return False
+        # participant_path = self.get_participant_dir(trial_metadata)
+        # if participant_path is None:
+        #     return False
         augmented_trial_path = join(
-            participant_path, 
+            self.data_dir, # participant_path, 
             AUGMENTED_TRIAL_DIR
         )
         
@@ -1327,8 +1334,10 @@ meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadat
 augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
 
 ## Test solo
-augmenter.augment(TrialMetadata(meta_df.loc[0,:]))
-exit()
+# test_row = TrialMetadata(meta_df.loc[0,:])
+# augmenter.augment(test_row)
+# print(test_row.participant, test_row.augmented_fname)
+# exit()
 
 ## Copilot code to parallelise processing the data
 # Function to process a single row
