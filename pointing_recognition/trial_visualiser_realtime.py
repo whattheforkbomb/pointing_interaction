@@ -300,7 +300,7 @@ class RecordingDataProvider():
                     data_loaded = True
         else:
             trial_data = {
-                k: v for k, v in groupby(listdir(self.source_dir), lambda fname: fname.split(self.group_by_pattern)[0])
+                k: [t[t.index(self.group_by_pattern)+1:] for t in v] for k, v in groupby(listdir(self.source_dir), lambda fname: fname.split(self.group_by_pattern)[0])
             }
             data_loaded = len(trial_data)
         
