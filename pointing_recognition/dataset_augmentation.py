@@ -344,8 +344,6 @@ class TrialMetadata():
         ]
         self.active_target_str = f"({self.target[0]}{self.target[1]})[{self.sub_target[-1]}]"
 
-        self.augmented_fname = f"{self.participant}_{self.condition[-1]}_{self.idx}_Target-{self.target[0]}{self.target[1]}{self.sub_target[0]}{self.sub_target[1]}{self.sub_target[2]}.csv"
-
         # Pointing Phases
 #           - Start[beginning]: GESTURE_START_DELAY_MS / 10
 #           - Start[end]: Start[beginning] + (INITIAL_BALLISTIC_MS / 10)
@@ -360,6 +358,19 @@ class TrialMetadata():
         self.pointing_start = [gesture_delay, gesture_delay + gesture_start]
         self.pointing_end = [gesture_delay + gesture_duration - gesture_end, gesture_delay + gesture_duration]
         self.pointing_hold = [self.pointing_start[1], self.pointing_end[0]]
+        if self.pointing_hold[0] == self.pointing_hold[1]:
+            self.pointing_hold[1] = self.pointing_hold[1]+1
+            self.pointing_end[0] = self.pointing_end[0]+1
+        
+        self.augmented_fname = f"{self.participant}_{self.condition[-1]}_{self.idx}.csv"
+        self.trial_annotations = {
+            "Target": f"{self.target[0]}{self.target[1]}{self.sub_target[0]}{self.sub_target[1]}{self.sub_target[2]}",
+            "Behaviour": [self.orientation, self.pose, self.finger],
+            "Pointing Hand": self.hand,
+            "Dominant Hand": self.hand if self.is_dominant_hand else self.non_pointing_hand,
+            "Pointing Frames": self.pointing_hold[1]-self.pointing_hold[0],
+            "First Pointing Frame": self.pointing_hold[0]
+        }
         
     def metadata_table(self):
         md_table = Table()
@@ -420,7 +431,7 @@ class TrialAugmenter():
             f"{trial_metadata.augmented_fname}"
         )
         if not isfile(augmented_trial_path):
-            console.print(f"[orange]Augmented trial not found: {trial_metadata.participant} - {trial_metadata.augmented_fname}[/orange]")
+            # console.print(f"[orange]Augmented trial not found: {trial_metadata.participant} - {trial_metadata.augmented_fname}[/orange]")
             return None
         
         augmented_trial = pd.read_csv(augmented_trial_path, index_col=0)
@@ -458,11 +469,11 @@ class TrialAugmenter():
 
         # skip if no need to reprocess
         if augmented_trial is not None and self.force_augmentation is None:
-            return augmented_trial
+            return (trial_metadata.augmented_fname, trial_metadata.trial_annotations | {"Total Frames": augmented_trial.shape[0]})
         
         # skip if cannot find trial
         if trial is None:
-            return None
+            return None, None, None
         
         if augmented_trial is None:
             augmented_trial = trial.copy(deep=True)
@@ -485,7 +496,7 @@ class TrialAugmenter():
             saved = self.save_augmented_trial(augmented_trial, trial_metadata)
             if not saved:
                 console.print(f"[red]Unable to successfully save augmented trial data: {trial_metadata.participant} - {trial_metadata.augmented_fname}")
-        return augmented_trial # ?
+        return (trial_metadata.augmented_fname, trial_metadata.trial_annotations | {"Total Frames": augmented_trial.shape[0]}) # ?
     
     def __init__(self, data_dir, augmentation_keys = [], force_augmentation = []):
         self.data_dir = data_dir
@@ -1343,10 +1354,10 @@ augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
 # Function to process a single row
 def process_row(row, augmenter, queue):
     try:
-        augmenter.augment(TrialMetadata(row))
-        queue.put(f"Completed trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}")
+        trial_key, trial_annotations = augmenter.augment(TrialMetadata(row))
+        queue.put((trial_key, trial_annotations, f"Completed trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}"))
     except Exception as e:
-        queue.put(f"Error processing trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}: {e}")
+        queue.put((None, None, f"Error processing trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}: {e}"))
 
 # Initialize the queue
 completion_queue = Queue()
@@ -1358,14 +1369,25 @@ with ThreadPoolExecutor(max_workers=16) as executor:
         for _, row in meta_df.iterrows()
     ]
 
+    dataset_annotations = {}
+
     # Monitor completion
+    idx = 0
     with Progress() as p_bar:
         c_task = p_bar.add_task(f"Augmenting dataset: ", total=meta_df.shape[0])
         for future in as_completed(futures):
             while not completion_queue.empty():
-                message = completion_queue.get()
-                if "Error" in message:
+                trial_key, trial_annotations, message = completion_queue.get()
+                if trial_annotations is None:
                     console.print(f"[red]{message}[/red]")
+                else:
+                    dataset_annotations[trial_key] = trial_annotations
                 # else:
                 #     console.print(f"[green]{message}[/green]")
+                idx += 1
+                if idx % 135 == 0:
+                    with open(join(data_dir, "Annotations.json"), 'w') as dataset_annotations_file:
+                        json.dump(dataset_annotations, dataset_annotations_file)
                 p_bar.update(c_task, advance=1)
+    with open(join(data_dir, "Annotations.json"), 'w') as dataset_annotations_file:
+        json.dump(dataset_annotations, dataset_annotations_file)

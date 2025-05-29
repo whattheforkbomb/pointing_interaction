@@ -15,11 +15,14 @@
 # Please develop such a tool, utilising whichever package would be best suited to facilitating a real-time render of the data, providing justifications in the chat.
 
 # Imports
+## Profiling
+import psutil
+
 ## Files
 from argparse import ArgumentParser
 from pathlib import Path
 import sys
-from os import listdir
+from os import listdir, getpid
 from os.path import isfile, isdir, join
 import collections
 
@@ -118,6 +121,22 @@ RAY_CONFIG = {
     "LEFT_OPTIMAL_FINGER":  ("LH_LIndexTip",    "ACTIVE_LED",   (1, 0.5, 0, 1)),
 }
 
+## Profiling
+def process_memory():
+    process = psutil.Process(getpid())
+    mem_info = process.memory_info()
+    return mem_info.rss
+
+def profile(func):
+    def wrapper(*args, **kwargs):
+
+        mem_before = (process_memory()/1024)/1024
+        result = func(*args, **kwargs)
+        mem_after = (process_memory()/1024)/1024
+        print(f"{func.__name__} | consumed memory: {mem_after - mem_before:.3f}MB (before: {mem_before:.3f}MB, after: {mem_after:.3f}MB)")
+
+        return result
+    return wrapper
 
 ## Logging
 console = Console()
@@ -322,18 +341,17 @@ class RecordingDataProvider():
             return None
         
         source = pd.read_csv(data_path, index_col=0, low_memory=True)
-
+        print("Data Loaded")
         idx = 0
         lastIdx = source.shape[0]
         while idx < lastIdx:
             yield source.loc[idx, :]
             idx += 1
 
-            if (idx == lastIdx):
-                if repeat:
-                    idx = 0
-                else:
-                    yield None # want to yield None before end such that we can check for this and avoid needing try-except
+            if (idx == lastIdx) and repeat:
+                idx = 0
+                print("Looping")
+        print("End of Trial")
 
 
 # --- Main Visualiser Class ---
@@ -432,6 +450,10 @@ class MocapVisualiser(QtWidgets.QWidget):
     def clear_3d(self):
         for item in self.gl_widget.items[:]:
             self.gl_widget.removeItem(item)
+        for item in self.polar_plot.items()[:]:
+            self.polar_plot.removeItem(item)
+        for item in self.bar_plot.items()[:]:
+            self.bar_plot.removeItem(item)
 
     def set_buffer_idx(self, idx = None):
         if self.buffer is None or len(self.buffer) < 1:
@@ -446,6 +468,7 @@ class MocapVisualiser(QtWidgets.QWidget):
         else:
             self.buffer_idx = idx
 
+    @profile
     def get_frame(self):
         if self.buffer is None:
             console.log("[red]Buffer does not exist[/red]")
@@ -455,17 +478,22 @@ class MocapVisualiser(QtWidgets.QWidget):
             if self.source is None:
                 console.log("[red]Source is not selected[/red]")
                 return None
+            
             next_frame = next(self.source)
             if next_frame is None:
                 console.log("[red]No data from current source[/red]")
                 return None
+            
             self.buffer.append(next_frame)
             self.buffer_idx = len(self.buffer)-1
+
         if self.frame_slider.maximum() < len(self.buffer)-1:
             self.frame_slider.setMaximum(len(self.buffer)-1)
 
         return self.buffer[self.buffer_idx]
 
+    # TODO: There is a leak somewhere in here...
+    @profile
     def update_frame(self):
         self.clear_3d()
         if self.source is None:
@@ -622,7 +650,7 @@ class MocapVisualiser(QtWidgets.QWidget):
             self.source = self.data_generator.get_source_generator(self.source_id)
             self.update_frame()
         except Exception as e:
-            console.log(f"[red]Unable to create generator from selected source: {source}[/red]")
+            console.log(f"[red]Unable to create generator from selected source: {source} - {e}[/red]")
 
     def set_source(self, source, fps, buffer_size):
         if self.playing:
