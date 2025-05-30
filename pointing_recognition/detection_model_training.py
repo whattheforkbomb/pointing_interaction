@@ -51,6 +51,29 @@ class LSTMPointingClassifier(nn.Module):
         # x = F.relu(self.fc2(x))
         # x = self.fc3(x)
         return x
+    
+class TCNPointingClassifier(nn.Module):
+    def __init__(self, input_features, window_size, kernel_size = 3):
+        super().__init__()
+        padding = kernel_size-1
+        self.conv1 = nn.Conv1d(input_features, 6, kernel_size=kernel_size, stride=1, padding=)
+        self.pad = torch.nn.ZeroPad2d((padding, 0, 0, 0))
+        self.conv2 = nn.Conv1d(input_features, 6, 3)
+        # self.pool = nn.MaxPool2d(2, 2)
+        # self.conv2 = nn.Conv2d(6, 16, 5)
+        self.fc1 = nn.Linear(20, 1)
+        # self.fc2 = nn.Linear(120, 84)
+        # self.fc3 = nn.Linear(84, 10)
+        self.net = nn.Sequential()
+
+    def forward(self, x):
+        x = self.net(x.unsqueeze(2)).squeeze(2)
+        # x = self.linear(x)
+        # x = x.view(-1, 16 * 4 * 4)
+        x = F.relu(x+x)
+        # x = F.relu(self.fc2(x))
+        # x = self.fc3(x)
+        return x
 
 def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model):
     running_loss = 0.
@@ -174,11 +197,15 @@ def main():
     window_overlap = 4
 
     # dataset construction (lazy loaded into memory)
+    # TODO: Need to create data loader, as dataset is already batching data...
+    #   Or need to change return of __getitem__???
     dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, input_features), lambda df: get_features(df, output_features), args.predict_last_frame_only, window_size, window_overlap)
     if args.resample:
         for r in args.resample:
             dataset_builder.resample(r)
     dataset = dataset_builder.build()
+
+    # TODO: might want to do LOOCV for specific target clusters for validation, to ensure the model isn't learning to interact with specific positions.
 
     train_indices, test_indices = dataset.split_dataset(0.8, [
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
