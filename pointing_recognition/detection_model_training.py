@@ -1,9 +1,11 @@
 ## Util
 import argparse
 import datetime
+from rich.progress import Progress
 
 ## Data
 from os.path import isfile, isdir, join
+from os import getpid
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -13,6 +15,7 @@ from pointing_dataset import PointingDataset, PointingDatasetBuilder
 ## Torch ML
 ### Model
 import torch
+from torch.autograd import Variable
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
@@ -33,30 +36,41 @@ import torch.optim as optim
 #   - Training should explore k-fold cross validation, as
 
 class LSTMPointingClassifier(nn.Module):
-    def __init__(self, input_features, window_size):
+   def __init__(self, input_size, num_classes, hidden_size, num_layers, device):
         super().__init__()
-        self.lstm1 = nn.LSTM(input_features, 20, 2)
-        # self.conv1 = nn.Conv2d(1, 6, 5)
-        # self.pool = nn.MaxPool2d(2, 2)
-        # self.conv2 = nn.Conv2d(6, 16, 5)
-        self.fc1 = nn.Linear(20, 1)
-        # self.fc2 = nn.Linear(120, 84)
-        # self.fc3 = nn.Linear(84, 10)
+        self.input_size = input_size
+        self.num_classes = num_classes
+        self.hidden_size = hidden_size
+        self.num_layers = num_layers
+        
+        self.lstm = nn.LSTM(input_size=input_size, hidden_size=hidden_size,
+                            # num_layers=num_layers).double()
+                            num_layers=num_layers, batch_first=True, device=device).double()
+        
+        self.fc = nn.Linear(hidden_size, num_classes, device=device).double()
 
-    def forward(self, x):
-        x, _ = self.lstm1(x)
-        # x = self.linear(x)
-        # x = x.view(-1, 16 * 4 * 4)
-        x = F.relu(self.fc1(x))
-        # x = F.relu(self.fc2(x))
-        # x = self.fc3(x)
-        return x
+   def forward(self, x):
+        # h_0 = Variable(torch.zeros(
+        #     (self.num_layers, x.size(0), self.hidden_size), dtype=np.float64))
+        
+        # c_0 = Variable(torch.zeros(
+        #     (self.num_layers, x.size(0), self.hidden_size), dtype=np.float64))
+        
+        # Propagate input through LSTM
+        ula, (h_out, _) = self.lstm(x)#, (h_0, c_0))
+        
+        # h_out = h_out.view(-1, self.hidden_size)
+        
+        out = self.fc(ula)
+        # out = self.fc(h_out)
+        
+        return out
     
 class TCNPointingClassifier(nn.Module):
     def __init__(self, input_features, window_size, kernel_size = 3):
         super().__init__()
         padding = kernel_size-1
-        self.conv1 = nn.Conv1d(input_features, 6, kernel_size=kernel_size, stride=1, padding=)
+        self.conv1 = nn.Conv1d(input_features, 6, kernel_size=kernel_size, stride=1, padding=1)
         self.pad = torch.nn.ZeroPad2d((padding, 0, 0, 0))
         self.conv2 = nn.Conv1d(input_features, 6, 3)
         # self.pool = nn.MaxPool2d(2, 2)
@@ -76,38 +90,51 @@ class TCNPointingClassifier(nn.Module):
         return x
 
 def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model):
+    def track_loss(running_loss, frequency):
+        last_loss = running_loss / frequency # average loss per batch
+        print('  batch {} loss: {}'.format(i + 1, last_loss))
+        return last_loss
+
     running_loss = 0.
     last_loss = 0.
 
     # Here, we use enumerate(training_loader) instead of
     # iter(training_loader) so that we can track the batch
     # index and do some intra-epoch reporting
-    for i, data in enumerate(training_loader):
-        # Every data instance is an input + label pair
-        inputs, labels = data
+    length = len(training_loader)
+    print(f"Training with PID: {getpid()}, batches within epoch: {length}")
+    loss_output_frequency = 100
+    with Progress() as p_bar:
+        c_task = p_bar.add_task(f"Training LSTM (Epoch {epoch_index})", total=length)
+        for i, data in enumerate(training_loader):
+            # Every data instance is an input + label pair
+            inputs, labels = data
+            inputs = inputs.to("cuda:0")
+            labels = labels.to("cuda:0")
+            # print(f"inputs nan: {torch.isnan(inputs).any()}, {torch.isnan(labels).any()}")
+            
+            # Zero your gradients for every batch!
+            optimizer.zero_grad()
 
-        # Zero your gradients for every batch!
-        optimizer.zero_grad()
+            # Make predictions for this batch
+            outputs = model(inputs)
 
-        # Make predictions for this batch
-        outputs = model(inputs)
+            # Compute the loss and its gradients
+            loss = loss_fn(outputs, labels)
+            loss.backward()
 
-        # Compute the loss and its gradients
-        loss = loss_fn(outputs, labels)
-        loss.backward()
+            # Adjust learning weights
+            optimizer.step()
 
-        # Adjust learning weights
-        optimizer.step()
-
-        # Gather data and report
-        running_loss += loss.item()
-        if i % 1000 == 999:
-            last_loss = running_loss / 1000 # loss per batch
-            print('  batch {} loss: {}'.format(i + 1, last_loss))
-            tb_x = epoch_index * len(training_loader) + i + 1
-            # tb_writer.add_scalar('Loss/train', last_loss, tb_x)
-            running_loss = 0.
-
+            # Gather data and report
+            running_loss += loss.item()
+            # print(outputs.shape, running_loss)
+            if i % loss_output_frequency == loss_output_frequency-1:
+                last_loss = track_loss(running_loss, loss_output_frequency)
+                running_loss = 0.
+            p_bar.update(c_task, advance=1)
+    if i % loss_output_frequency != loss_output_frequency-1:
+        last_loss = track_loss(running_loss, i % loss_output_frequency)
     return last_loss
 
 def train_model(model, datasets, loss_fn, training_loader, optimizer):
@@ -158,7 +185,30 @@ def train_model(model, datasets, loss_fn, training_loader, optimizer):
         epoch_number += 1
 
 def get_features(dataframe, features):
-    return dataframe[features].values
+    features_in_dataset = [f for f in features if f in dataframe]
+    missing_features = list(set(features) - set(features_in_dataset))
+    
+    extracted_features = dataframe.loc[:, features_in_dataset]
+    if len(missing_features) > 0:
+        extracted_features[missing_features] = np.zeros((dataframe.shape[0], len(missing_features)))
+        # print(len(features_in_dataset), len(missing_features), extracted_features.shape)
+
+    return extracted_features.fillna(1000.).values
+
+def get_output_features(dataframe, features):#
+    extracted_features = dataframe.loc[:, features]
+    
+    if "POINTING_PHASE" in features:
+        phase = extracted_features.loc[:, "POINTING_PHASE"].values
+        extracted_features.drop("POINTING_PHASE", axis=1, inplace=True)
+        encoded_phase = np.zeros((extracted_features.shape[0], 3))
+        encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE"), 0] = True
+        encoded_phase[(phase[:] == "START_PHASE"), 1] = True
+        encoded_phase[(phase[:] == "HOLD_PHASE"), 2] = True
+        extracted_features[["POINTING_PHASE NULL", "POINTING_PHASE START", "POINTING_PHASE HOLD"]] = encoded_phase
+    
+    return extracted_features.values
+
 
 def main():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs")
@@ -166,15 +216,16 @@ def main():
     parser.add_argument("-a", "--annotations_file",         type=Path,              help="Path to file containing trial annotations")
     parser.add_argument("-i", "--input_features",           type=Path, nargs="?",   help="Path to file containing list of input features")
     parser.add_argument("-o", "--output_features",          type=Path,              help="Path to file containing list of output features")
-    parser.add_argument("-s", "--split",                    type=Path, nargs="?",   help="Percentage of trials for training.",              default=80)
-    parser.add_argument("-r", "--resample",                 type=Path, nargs="*",   help="Percentage of trials for training.",              default=None)
+    parser.add_argument("-s", "--split",                    type=int, nargs="?",    help="Percentage of trials for training.",              default=80)
+    parser.add_argument("-c", "--cache_limit",              type=int,               help="Size of cache for trial data.",                   default=1024)
+    parser.add_argument("-b", "--batch_size",               type=int,               help="Size of batches for training",                    default=128)
+    parser.add_argument("-r", "--resample",                 type=int, nargs="*",    help="Factor with which to downsample data.",           default=None)
     parser.add_argument("-1", "--predict_last_frame_only",                          help="Model predict last frame only?",                  default=False, action='store_const', const=True)
     args = parser.parse_args()
 
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    device = torch.cuda.device(0) if torch.cuda.is_available() else torch.cpu.current_device()
     print(f"Using device: {device}")
 
-    # trials = PointingDataset.__fetchtrials__(args.training_data_dir, args.annotations_file)
     # print(list(trials.items())[0])
 
     input_features = []
@@ -182,7 +233,7 @@ def main():
         with open(args.input_features, 'r') as input_features_file:
             for line in input_features_file:
                 input_features.append(line.rstrip("\n"))
-    # print(input_features)
+    print(input_features)
 
     output_features = []
     if args.output_features and isfile(args.output_features):
@@ -192,14 +243,14 @@ def main():
     # print(output_features)
 
     # meta_params
-    batch_size = 32
-    window_size = 32
+    batch_size = args.batch_size # This a meta param?
+    window_size = 64
     window_overlap = 4
 
     # dataset construction (lazy loaded into memory)
     # TODO: Need to create data loader, as dataset is already batching data...
     #   Or need to change return of __getitem__???
-    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, input_features), lambda df: get_features(df, output_features), args.predict_last_frame_only, window_size, window_overlap)
+    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, input_features), lambda df: get_output_features(df, output_features), args.predict_last_frame_only, window_size, window_overlap, args.cache_limit)
     if args.resample:
         for r in args.resample:
             dataset_builder.resample(r)
@@ -213,11 +264,12 @@ def main():
         lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
     ])
 
-    print(train_indices[0])
+    # print(train_indices[0])
     
     train_loader = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
 
-    model = LSTMPointingClassifier(len(input_features), window_size)
+    model = LSTMPointingClassifier(len(input_features), 3, 10, 8, 'cuda')
+    # model.to("cuda:0")
     loss = torch.nn.CrossEntropyLoss()
     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
     train_one_epoch(0, loss, train_loader, optimiser, model)
