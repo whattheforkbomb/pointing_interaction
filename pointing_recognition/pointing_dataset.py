@@ -118,7 +118,7 @@ class PointingDatasetBuilder():
             if hold_phase < resample:
                 pass
 
-            windows = sliding_window_view(np.arange(length), window_size*resample)[::window_overlap, ::resample]
+            windows = sliding_window_view(np.arange(length), window_size*resample)[::window_size-window_overlap, ::resample]
             windows = [(trial_key, trial_file, windows[i, :], trial_annotations) for i in range(windows.shape[0])]
             sliding_windows.extend(windows)
             # break
@@ -174,6 +174,7 @@ class PointingDatasetBuilder():
     
     def build(self):
         if len(self.windows) < 1:
+            print("No resampling given, manually calling")
             self.windows = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap)
         
         return PointingDataset(self.windows, self.input_features, self.output_features, self.output_last_frame_only, self.cache_limit)

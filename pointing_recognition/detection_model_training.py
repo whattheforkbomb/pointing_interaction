@@ -2,6 +2,7 @@
 import argparse
 import datetime
 from rich.progress import Progress
+from datetime import datetime
 
 ## Data
 from os.path import isfile, isdir, join
@@ -134,10 +135,10 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model):
                 running_loss = 0.
             p_bar.update(c_task, advance=1)
     if i % loss_output_frequency != loss_output_frequency-1:
-        last_loss = track_loss(running_loss, i % loss_output_frequency)
+        last_loss = track_loss(running_loss, (i % loss_output_frequency)+1)
     return last_loss
 
-def train_model(model, datasets, loss_fn, training_loader, optimizer):
+def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     # writer = SummaryWriter('runs/fashion_trainer_{}'.format(timestamp))
     epoch_number = 0
@@ -151,7 +152,7 @@ def train_model(model, datasets, loss_fn, training_loader, optimizer):
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
-        avg_loss = train_one_epoch(epoch_number, loss_fn, training_loader, optimizer, model)
+        avg_loss = train_one_epoch(epoch_number, loss_fn, datasets[0], optimizer, model)
 
         running_vloss = 0.0
         # Set the model to evaluation mode, disabling dropout and using population
@@ -162,6 +163,8 @@ def train_model(model, datasets, loss_fn, training_loader, optimizer):
         with torch.no_grad():
             for i, vdata in enumerate(datasets[1]):
                 vinputs, vlabels = vdata
+                vinputs = vinputs.to("cuda:0")
+                vlabels = vlabels.to("cuda:0")
                 voutputs = model(vinputs)
                 vloss = loss_fn(voutputs, vlabels)
                 running_vloss += vloss
@@ -180,7 +183,7 @@ def train_model(model, datasets, loss_fn, training_loader, optimizer):
         if avg_vloss < best_vloss:
             best_vloss = avg_vloss
             model_path = 'model_{}_{}'.format(timestamp, epoch_number)
-            torch.save(model.state_dict(), model_path)
+            torch.save(model.state_dict(), join(checkpoint_dir, model_path))
 
         epoch_number += 1
 
@@ -216,6 +219,7 @@ def main():
     parser.add_argument("-a", "--annotations_file",         type=Path,              help="Path to file containing trial annotations")
     parser.add_argument("-i", "--input_features",           type=Path, nargs="?",   help="Path to file containing list of input features")
     parser.add_argument("-o", "--output_features",          type=Path,              help="Path to file containing list of output features")
+    parser.add_argument("-e", "--export_dir",               type=Path,              help="Path to directory to save checkpoints")
     parser.add_argument("-s", "--split",                    type=int, nargs="?",    help="Percentage of trials for training.",              default=80)
     parser.add_argument("-c", "--cache_limit",              type=int,               help="Size of cache for trial data.",                   default=1024)
     parser.add_argument("-b", "--batch_size",               type=int,               help="Size of batches for training",                    default=128)
@@ -241,19 +245,25 @@ def main():
            for line in output_features_file:
                 output_features.append(line.rstrip("\n"))
     # print(output_features)
+    if args.export_dir is None:
+        print("Export dir not given.")
+        parser.print_help()
+        exit(1)
 
     # meta_params
     batch_size = args.batch_size # This a meta param?
     window_size = 64
-    window_overlap = 4
+    window_overlap = 32
 
     # dataset construction (lazy loaded into memory)
     # TODO: Need to create data loader, as dataset is already batching data...
     #   Or need to change return of __getitem__???
     dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, input_features), lambda df: get_output_features(df, output_features), args.predict_last_frame_only, window_size, window_overlap, args.cache_limit)
     if args.resample:
+        print(args.resample)
         for r in args.resample:
-            dataset_builder.resample(r)
+            dataset_builder = dataset_builder.resample(r)
+            print(f"r: {r}, windows:", len(dataset_builder.windows))
     dataset = dataset_builder.build()
 
     # TODO: might want to do LOOCV for specific target clusters for validation, to ensure the model isn't learning to interact with specific positions.
@@ -267,12 +277,15 @@ def main():
     # print(train_indices[0])
     
     train_loader = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
+    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))
+    print(len(train_loader), len(validation_loader))
 
     model = LSTMPointingClassifier(len(input_features), 3, 10, 8, 'cuda')
     # model.to("cuda:0")
     loss = torch.nn.CrossEntropyLoss()
     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-    train_one_epoch(0, loss, train_loader, optimiser, model)
+    train_model(model, (train_loader, validation_loader), loss, optimiser, args.export_dir)
+    # train_one_epoch(0, loss, train_loader, optimiser, model)
 
 
 if __name__ == '__main__':
