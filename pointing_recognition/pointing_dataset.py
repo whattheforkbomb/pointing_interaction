@@ -59,7 +59,7 @@ class PointingDataset(Dataset):
         else:
             sample_dataframe = pd.read_csv(file_path, index_col=0)
             self.loaded_data_frames[sample_key] = sample_dataframe
-            if len(self.loaded_data_frames) > 4096:
+            if len(self.loaded_data_frames) > self.cache_limit:
                 self.loaded_data_frames.popitem(False)
 
         sample_data = sample_dataframe.loc[window, :]
@@ -113,13 +113,19 @@ class PointingDatasetBuilder():
             # need to check that hold phase is present in resampled windows, so want to adjust based on hold duration and first frame
             first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_POINTING_FRAME]
             hold_phase = trial_annotations[PointingDatasetBuilder.PONTING_FRAME]
+            last_pointing_frame = first_pointing_frame+hold_phase
             
             # make sure that we adjust the start of the sliding windows to ensure that at least one window contains hold_phase frames
             if hold_phase < resample:
                 pass
 
-            windows = sliding_window_view(np.arange(length), window_size*resample)[::window_size-window_overlap, ::resample]
-            windows = [(trial_key, trial_file, windows[i, :], trial_annotations) for i in range(windows.shape[0])]
+            all_possible_sliding_windows = sliding_window_view(np.arange(length), window_size*resample) # [::window_size-window_overlap, ::resample]
+            windows = []
+            for i in range(resample):
+                windows.append(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
+                # print(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
+            windows = np.concatenate(windows, axis=0)
+            windows = [(trial_key, trial_file, windows[i, :], trial_annotations) for i in range(windows.shape[0])] # if (first_pointing_frame-50 < windows[i, -1] and first_pointing_frame > windows[i, 0]) or (last_pointing_frame > windows[i, 0] and last_pointing_frame < windows[i, -1])]
             sliding_windows.extend(windows)
             # break
         # print(sliding_windows[0:4])
@@ -164,7 +170,12 @@ class PointingDatasetBuilder():
         if sample_rate in self.sample_rates:
             return self
         self.sample_rates.add(sample_rate)
-        self.windows.extend(PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, sample_rate))
+        new_windows = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, sample_rate)
+        print(f"Generated {len(new_windows)} sliding windows for resample of {sample_rate}. First window frame count: {new_windows[0][2].shape}, step size = {new_windows[0][2][1]-new_windows[0][2][0]}\nFirst Window: {new_windows[0][2]}")
+        print(f"Second window frame count: {new_windows[1][2].shape}, step size = {new_windows[1][2][1]-new_windows[1][2][0]}\nSecond Window: {new_windows[1][2]}")
+        print(f"Window {sample_rate} frame count: {new_windows[sample_rate-1][2].shape}, step size = {new_windows[sample_rate-1][2][1]-new_windows[sample_rate-1][2][0]}\nWindow {sample_rate}: {new_windows[sample_rate-1][2]}")
+        print(f"Window {sample_rate+1} frame count: {new_windows[sample_rate][2].shape}, step size = {new_windows[sample_rate][2][1]-new_windows[sample_rate][2][0]}\nWindow {sample_rate}: {new_windows[sample_rate][2]}")
+        self.windows.extend(new_windows)
         
         return self
 

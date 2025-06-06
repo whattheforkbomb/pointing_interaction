@@ -37,18 +37,19 @@ import torch.optim as optim
 #   - Training should explore k-fold cross validation, as
 
 class LSTMPointingClassifier(nn.Module):
-   def __init__(self, input_size, num_classes, hidden_size, num_layers, device):
+   def __init__(self, input_size, num_classes, hidden_size, num_layers, device, dropout=0.2):
         super().__init__()
         self.input_size = input_size
         self.num_classes = num_classes
         self.hidden_size = hidden_size
         self.num_layers = num_layers
+        self.name = "LSTM"
         
         self.lstm = nn.LSTM(input_size=input_size, hidden_size=hidden_size,
                             # num_layers=num_layers).double()
-                            num_layers=num_layers, batch_first=True, device=device).double()
+                            num_layers=num_layers, batch_first=True, device=device, bidirectional=False, dropout=dropout)
         
-        self.fc = nn.Linear(hidden_size, num_classes, device=device).double()
+        self.fc = nn.Sequential(nn.Linear(hidden_size, num_classes, device=device), nn.Softmax(1))
 
    def forward(self, x):
         # h_0 = Variable(torch.zeros(
@@ -58,42 +59,55 @@ class LSTMPointingClassifier(nn.Module):
         #     (self.num_layers, x.size(0), self.hidden_size), dtype=np.float64))
         
         # Propagate input through LSTM
-        ula, (h_out, _) = self.lstm(x)#, (h_0, c_0))
+        ula, (h_out, c_out) = self.lstm(x)#, (h_0, c_0))
         
-        # h_out = h_out.view(-1, self.hidden_size)
-        
-        out = self.fc(ula)
-        # out = self.fc(h_out)
-        
+        # h_out = h_out.view(-1, self.hidden_siz
+        out = self.fc(ula)        
         return out
-    
-class TCNPointingClassifier(nn.Module):
-    def __init__(self, input_features, window_size, kernel_size = 3):
+
+# derived from https://www.kaggle.com/code/ceshine/pytorch-temporal-convolutional-networks
+class TCNBlock(nn.Module):
+    def __init__(self, in_channels, out_channels, kernel_size, stride, dilation, padding, dropout = 0.3, device='cpu'):
         super().__init__()
         padding = kernel_size-1
-        self.conv1 = nn.Conv1d(input_features, 6, kernel_size=kernel_size, stride=1, padding=1)
         self.pad = torch.nn.ZeroPad2d((padding, 0, 0, 0))
-        self.conv2 = nn.Conv1d(input_features, 6, 3)
-        # self.pool = nn.MaxPool2d(2, 2)
-        # self.conv2 = nn.Conv2d(6, 16, 5)
-        self.fc1 = nn.Linear(20, 1)
-        # self.fc2 = nn.Linear(120, 84)
-        # self.fc3 = nn.Linear(84, 10)
-        self.net = nn.Sequential()
+        self.conv1 = nn.Conv2d(in_channels, out_channels, (1, kernel_size), stride=stride, padding=0, dilation=dilation, device=device)
+        self.conv2 = nn.Conv2d(out_channels, out_channels, (1, kernel_size), stride=stride, padding=0, dilation=dilation, device=device)
+        self.relu = nn.ReLU()
+        self.dropout = nn.Dropout(dropout)
+        self.net = nn.Sequential(self.pad, self.conv1, self.relu, self.dropout, self.pad, self.conv2, self.relu, self.dropout)
+        self.downsample = nn.Conv1d(
+             in_channels, out_channels, 1, device=device) if in_channels != out_channels else None
 
     def forward(self, x):
-        x = self.net(x.unsqueeze(2)).squeeze(2)
-        # x = self.linear(x)
-        # x = x.view(-1, 16 * 4 * 4)
-        x = F.relu(x+x)
-        # x = F.relu(self.fc2(x))
-        # x = self.fc3(x)
-        return x
+        out = self.net(x.unsqueeze(2)).squeeze(2)
+        res = x if self.downsample is None else self.downsample(x)
+        return self.relu(out + res)
+
+class TCNPointingClassifier(nn.Module):
+    def __init__(self, num_channels, kernel_size, dropout, device):
+        super().__init__()
+        self.name = "TCN"
+        layers = []
+        num_levels = len(num_channels)-1
+        for i in range(num_levels):
+            dilation_size = 2 ** i
+            in_channels = num_channels[i]
+            out_channels = num_channels[i+1]
+            layers += [TCNBlock(in_channels, out_channels, kernel_size, stride=1, dilation=dilation_size,
+                                     padding=(kernel_size-1) * dilation_size, dropout=dropout)]
+        
+        self.dropout = nn.Dropout(dropout)
+        self.decoder = nn.Linear(num_channels[-1], 1, device=device)
+        self.network = nn.Sequential(*layers)
+
+    def forward(self, x):
+        return self.decoder(self.dropout(self.network(x)[:, :, -1]))
 
 def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
-        print('  batch {} loss: {}'.format(i + 1, last_loss))
+        print('  batch {} loss: {}'.format(i, last_loss))
         return last_loss
 
     running_loss = 0.
@@ -141,14 +155,12 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model):
 def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     # writer = SummaryWriter('runs/fashion_trainer_{}'.format(timestamp))
-    epoch_number = 0
-
-    EPOCHS = 5
+    EPOCHS = 10
 
     best_vloss = 1_000_000.
 
-    for epoch in range(EPOCHS):
-        print('EPOCH {}:'.format(epoch_number + 1))
+    for epoch_number in range(EPOCHS):
+        print(f'{model.name} | EPOCH {epoch_number}')
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
@@ -170,7 +182,7 @@ def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
                 running_vloss += vloss
 
         avg_vloss = running_vloss / (i + 1)
-        print('LOSS train {} valid {}'.format(avg_loss, avg_vloss))
+        print(f'{model.name} | LOSS train {avg_loss} valid {avg_vloss}')
 
         # Log the running loss averaged per batch
         # for both training and validation
@@ -182,10 +194,8 @@ def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
         # Track best performance, and save the model's state
         if avg_vloss < best_vloss:
             best_vloss = avg_vloss
-            model_path = 'model_{}_{}'.format(timestamp, epoch_number)
+            model_path = f'{model.name}-{timestamp}-{epoch_number}.pt'
             torch.save(model.state_dict(), join(checkpoint_dir, model_path))
-
-        epoch_number += 1
 
 def get_features(dataframe, features):
     features_in_dataset = [f for f in features if f in dataframe]
@@ -194,9 +204,13 @@ def get_features(dataframe, features):
     extracted_features = dataframe.loc[:, features_in_dataset]
     if len(missing_features) > 0:
         extracted_features[missing_features] = np.zeros((dataframe.shape[0], len(missing_features)))
-        # print(len(features_in_dataset), len(missing_features), extracted_features.shape)
 
-    return extracted_features.fillna(1000.).values
+    float64_cols = list(extracted_features.select_dtypes(include='float64'))
+    if len(float64_cols) > 0:
+        extracted_features[float64_cols] = extracted_features.loc[:, float64_cols].astype('float32')
+
+    # 1000 picked as not presently a valid value in our dataset
+    return extracted_features.fillna(-1000.).values
 
 def get_output_features(dataframe, features):#
     extracted_features = dataframe.loc[:, features]
@@ -223,7 +237,7 @@ def main():
     parser.add_argument("-s", "--split",                    type=int, nargs="?",    help="Percentage of trials for training.",              default=80)
     parser.add_argument("-c", "--cache_limit",              type=int,               help="Size of cache for trial data.",                   default=1024)
     parser.add_argument("-b", "--batch_size",               type=int,               help="Size of batches for training",                    default=128)
-    parser.add_argument("-r", "--resample",                 type=int, nargs="*",    help="Factor with which to downsample data.",           default=None)
+    parser.add_argument("-r", "--resample",                 type=int, nargs="?",    help="Factor with which to downsample data.",           default=None)
     parser.add_argument("-1", "--predict_last_frame_only",                          help="Model predict last frame only?",                  default=False, action='store_const', const=True)
     args = parser.parse_args()
 
@@ -238,6 +252,7 @@ def main():
             for line in input_features_file:
                 input_features.append(line.rstrip("\n"))
     print(input_features)
+    print(f"Using {len(input_features)} input features")
 
     output_features = []
     if args.output_features and isfile(args.output_features):
@@ -252,18 +267,24 @@ def main():
 
     # meta_params
     batch_size = args.batch_size # This a meta param?
-    window_size = 64
-    window_overlap = 32
+    window_size = 40
+    window_overlap = 10
+    ## LSTM
+    hidden_state_size = 16
+    lstm_layers = 16
+    ## TCN
+    kernel_size = 3
+
+
+    output_channels = 3
 
     # dataset construction (lazy loaded into memory)
     # TODO: Need to create data loader, as dataset is already batching data...
     #   Or need to change return of __getitem__???
     dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, input_features), lambda df: get_output_features(df, output_features), args.predict_last_frame_only, window_size, window_overlap, args.cache_limit)
     if args.resample:
-        print(args.resample)
-        for r in args.resample:
-            dataset_builder = dataset_builder.resample(r)
-            print(f"r: {r}, windows:", len(dataset_builder.windows))
+        dataset_builder = dataset_builder.resample(args.resample)
+        print(f"r: {args.resample}, windows:", len(dataset_builder.windows))
     dataset = dataset_builder.build()
 
     # TODO: might want to do LOOCV for specific target clusters for validation, to ensure the model isn't learning to interact with specific positions.
@@ -280,13 +301,13 @@ def main():
     validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))
     print(len(train_loader), len(validation_loader))
 
-    model = LSTMPointingClassifier(len(input_features), 3, 10, 8, 'cuda')
+    model = LSTMPointingClassifier(len(input_features), output_channels, hidden_state_size, lstm_layers, 'cuda')
+    # model = TCNPointingClassifier([len(input_features), len(input_features) // 2, len(input_features) // 4, output_channels], kernel_size, 0.2, 'cuda')
     # model.to("cuda:0")
     loss = torch.nn.CrossEntropyLoss()
     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
     train_model(model, (train_loader, validation_loader), loss, optimiser, args.export_dir)
     # train_one_epoch(0, loss, train_loader, optimiser, model)
-
 
 if __name__ == '__main__':
     main()
