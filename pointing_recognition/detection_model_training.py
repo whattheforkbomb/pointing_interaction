@@ -51,7 +51,7 @@ class LSTMPointingClassifier(nn.Module):
                             # num_layers=num_layers).double()
                             num_layers=num_layers, batch_first=True, device=device, bidirectional=False, dropout=dropout)
         
-        self.fc = nn.Sequential(nn.Linear(hidden_size, num_classes, device=device), nn.LogSoftmax(1))
+        self.fc = nn.Sequential(nn.Linear(hidden_size, num_classes, device=device), nn.Softmax(1))
 
    def forward(self, x):
         # h_0 = Variable(torch.zeros(
@@ -119,7 +119,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
     # index and do some intra-epoch reporting
     length = len(training_loader)
     print(f"Training with PID: {getpid()}, batches within epoch: {length}")
-    loss_output_frequency = 500
+    loss_output_frequency = 100
     with Progress() as p_bar:
         c_task = p_bar.add_task(f"Training LSTM (Epoch {epoch_index})", total=length)
         for i, data in enumerate(training_loader):
@@ -148,7 +148,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
             if i % loss_output_frequency == loss_output_frequency-1:
                 last_loss = track_loss(running_loss, loss_output_frequency)
                 with open(join(checkpoint_dir, f'{model.name}-{timestamp}-TLoss'), 'a') as training_logs:
-                    print(f"E{epoch_index},{i+1},{last_loss:.6f}", f=training_logs)
+                    training_logs.write(f"E{epoch_index},{i+1},{last_loss:.6f}\n")
                 running_loss = 0.
             
             p_bar.update(c_task, advance=1)
@@ -156,7 +156,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
     if i % loss_output_frequency != loss_output_frequency-1:
         last_loss = track_loss(running_loss, (i % loss_output_frequency)+1)
         with open(join(checkpoint_dir, f'{model.name}-{timestamp}-TLoss'), 'a') as training_logs:
-            print(f"E{epoch_index},{i+1},{last_loss:.6f}", f=training_logs)
+            training_logs.write(f"E{epoch_index},{i+1},{last_loss:.6f}\n")
 
     return last_loss
 
@@ -199,7 +199,7 @@ def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
         #                 epoch_number + 1)
         # writer.flush()
         with open(join(checkpoint_dir, f'{model.name}-{timestamp}-VLoss'), 'a') as validation_logs:
-            print(f"E{epoch_number},{avg_vloss:.6f}", f=validation_logs)
+            validation_logs.write(f"E{epoch_number},{avg_vloss:.6f}\n")
 
         # Track best performance, and save the model's state
         if avg_vloss < best_vloss:
@@ -305,10 +305,10 @@ def main():
 
     # print(train_indices[0])
     
-    train_loader = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
-    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))
-    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))
-    print(len(train_loader), len(validation_loader), len(test_loader))
+    train_loader = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
+    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
+    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))# [0:50]))
+    # print(len(train_loader), len(validation_loader), len(test_loader))
 
     model = LSTMPointingClassifier(len(input_features), output_channels, hidden_state_size, lstm_layers, 'cuda')
     # model = TCNPointingClassifier([len(input_features), len(input_features) // 2, len(input_features) // 4, output_channels], kernel_size, 0.2, 'cuda')
@@ -335,49 +335,53 @@ def main():
     model.eval()
     average_test_loss = 1_000_000
     with torch.no_grad():
-        for i, tdata in enumerate(validation_loader):
+        running_tloss = 0
+        for i, tdata in enumerate(test_loader):
             tinputs, tlabels, annotations = tdata
+            t_labels_list = tlabels.numpy().tolist()
             tinputs = tinputs.to("cuda:0")
             tlabels = tlabels.to("cuda:0")
             toutputs = model(tinputs)
             tloss = loss(toutputs, tlabels)
+            toutputs_list = toutputs.to("cpu").numpy().tolist()
             
-            match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1]:
+            match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:
                 case "OUTSTRETCHED":
-                    outstretched_eval["ACTUAL"].extend(tlabels.numpy().tolist())
-                    outstretched_eval["PREDICTION"].extend(toutputs.numpy().tolist())
+                    outstretched_eval["ACTUAL"].extend(t_labels_list)
+                    outstretched_eval["PREDICTION"].extend(toutputs_list)
                 case "PROXIMAL":
-                    proximal_eval["ACTUAL"].extend(tlabels.numpy().tolist())
-                    proximal_eval["PREDICTION"].extend(toutputs.numpy().tolist())
-                case "HIPHIP-FIRE":
-                    hipfire_eval["ACTUAL"].extend(tlabels.numpy().tolist())
-                    hipfire_eval["PREDICTION"].extend(toutputs.numpy().tolist())
+                    proximal_eval["ACTUAL"].extend(t_labels_list)
+                    proximal_eval["PREDICTION"].extend(toutputs_list)
+                case "HIP-FIRE":
+                    hipfire_eval["ACTUAL"].extend(t_labels_list)
+                    hipfire_eval["PREDICTION"].extend(toutputs_list)
 
             running_tloss += tloss
 
         average_test_loss = running_tloss / (i+1)
         print(f"Test Loss: {average_test_loss}")
 
-    classes = ["NULL", "START", "HOLD"]
-    fig, axes = plt.subplots(ncols=1)
-    fig.suptitle("Behaviour Confusion Matrices")
+        classes = ["NULL", "START", "HOLD"]
+        fig, axes = plt.subplots(ncols=3)
+        fig.suptitle("Behaviour Confusion Matrices")
+        
+        print(outstretched_eval["ACTUAL"], outstretched_eval["PREDICTION"])
+        outstretched_cm = confusion_matrix(outstretched_eval["ACTUAL"], outstretched_eval["PREDICTION"])
+        outstretched_cm = ConfusionMatrixDisplay(outstretched_cm, display_labels=classes)
+        outstretched_cm.plot(ax=axes[0])
+        axes[0].set_title("Outstretched")
 
-    outstretched_cm = confusion_matrix(outstretched_eval["ACTUAL"], outstretched_eval["PREDICTION"])
-    outstretched_cm = ConfusionMatrixDisplay(outstretched_cm, classes)
-    outstretched_cm.plot(ax=axes[0])
-    axes[0].set_title("Outstretched")
+        proximal_cm = confusion_matrix(proximal_eval["ACTUAL"], proximal_eval["PREDICTION"])
+        proximal_cm = ConfusionMatrixDisplay(proximal_cm, display_labels=classes)
+        proximal_cm.plot(ax=axes[1])
+        axes[0].set_title("Proximal")
 
-    proximal_cm = confusion_matrix(proximal_eval["ACTUAL"], proximal_eval["PREDICTION"])
-    proximal_cm = ConfusionMatrixDisplay(proximal_cm, classes)
-    proximal_cm.plot(ax=axes[1])
-    axes[0].set_title("Proximal")
+        hipfire_cm = confusion_matrix(hipfire_eval["ACTUAL"], hipfire_eval["PREDICTION"])
+        hipfire_cm = ConfusionMatrixDisplay(hipfire_cm, display_labels=classes)
+        hipfire_cm.plot(ax=axes[2])
+        axes[0].set_title("Hip-Fire")
 
-    hipfire_cm = confusion_matrix(hipfire_eval["ACTUAL"], hipfire_eval["PREDICTION"])
-    hipfire_cm = ConfusionMatrixDisplay(hipfire_cm, classes)
-    hipfire_cm.plot(ax=axes[2])
-    axes[0].set_title("Hip-Fire")
-
-    fig.savefig(join(args.export_dir, "ConfusionMatrix.png"))
+        fig.savefig(join(args.export_dir, "ConfusionMatrix.png"))
 
 if __name__ == '__main__':
     main()
