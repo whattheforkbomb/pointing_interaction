@@ -732,7 +732,17 @@ class TrialAugmenter():
             # hand
             ("RIGHT_HAND_ALIGNMENT", "r_uarm", "r_uarm", "l_uarm", "r_hand", body_plane_rotation_matrix, False, False),
             ("LEFT_HAND_ALIGNMENT", "l_uarm", "l_uarm", "r_uarm", "l_hand", body_plane_rotation_matrix, True, False),
-            # rays
+        ]:
+            angles = np.zeros((augmented_trial.shape[0], 3))
+            if f"{label} {joint_angle_labels[0]}" not in augmented_trial or force_augmentation:
+                alignment_computed = get_joint_angles(angles, augmented_trial, origin_0, origin_1, joint_0, joint_1, axis, inverse_yaw, abs_yaw)
+                features.append(pd.DataFrame(angles, index=augmented_trial.index.copy(), columns=[f"{label} {a}" for a in joint_angle_labels]))
+                if f"{label} {joint_angle_labels[0]}" in augmented_trial:
+                    augmented_trial.drop([f"{label} {a}" for a in joint_angle_labels], axis=1, inplace=True)
+        
+        pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_frame = augmented_trial.loc[pointing_region]
+        for label, origin_0, origin_1, joint_0, joint_1, axis, inverse_yaw, abs_yaw in [
             ("LEFT_HFRC_IFRC_ALIGNMENT", "head", "LH_LHandIn", "LH_LIndexTip", "LH_LIndexTip", body_plane_rotation_matrix, True, False),
             ("RIGHT_HFRC_IFRC_ALIGNMENT", "head", "RH_RHandIn", "RH_RIndexTip", "RH_RIndexTip", body_plane_rotation_matrix, False, False),
             ("LEFT_FRC_IFRC_ALIGNMENT", "l_larm", "LH_LHandIn", "l_hand", "LH_LIndexTip", body_plane_rotation_matrix, True, False),
@@ -742,12 +752,14 @@ class TrialAugmenter():
             ("LEFT_HFRC_HEAD_ALIGNMENT", "head", "head", "LH_LIndexTip", "chin", body_plane_rotation_matrix, True, False),
             ("RIGHT_HFRC_HEAD_ALIGNMENT", "head", "head", "RH_RIndexTip", "chin", body_plane_rotation_matrix, False, False),
         ]:
-                angles = np.zeros((augmented_trial.shape[0], 3))
-                if f"{label} {joint_angle_labels[0]}" not in augmented_trial or force_augmentation:
-                    get_joint_angles(angles, augmented_trial, origin_0, origin_1, joint_0, joint_1, axis, inverse_yaw, abs_yaw)
-                    features.append(pd.DataFrame(angles, index=augmented_trial.index.copy(), columns=[f"{label} {a}" for a in joint_angle_labels]))
-                    if f"{label} {joint_angle_labels[0]}" in augmented_trial:
-                        augmented_trial.drop([f"{label} {a}" for a in joint_angle_labels], axis=1, inplace=True)
+            angles = np.zeros((augmented_trial.shape[0], 3))
+            if f"{label} {joint_angle_labels[0]}" not in augmented_trial or force_augmentation:
+                pointing_alignment = np.zeros((pointing_frame.shape[0], 3))
+                alignment_computed = get_joint_angles(pointing_alignment, pointing_frame, origin_0, origin_1, joint_0, joint_1, axis, inverse_yaw, abs_yaw)
+                angles[pointing_region, :] = pointing_alignment
+                features.append(pd.DataFrame(angles, index=augmented_trial.index.copy(), columns=[f"{label} {a}" for a in joint_angle_labels]))
+                if f"{label} {joint_angle_labels[0]}" in augmented_trial:
+                    augmented_trial.drop([f"{label} {a}" for a in joint_angle_labels], axis=1, inplace=True)
 
         joint_distance_labels = ["DISTANCE"]
         # joint-joint distances
@@ -843,11 +855,6 @@ class TrialAugmenter():
         return (pd.concat([augmented_trial, pointing_phase_df], axis=1), [])
 
     def hfrc(augmented_trial, recording, metadata, force_augmentation):
-        # TODO:
-        #   - For each pointing frame:
-        #       - calculate HFRC ray relative to the Sagittal axis
-        #       - get the error (cosine, yaw, pitch, linear on target plane?)
-        
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "HFRC"
         ray_origin = "head"
@@ -856,10 +863,14 @@ class TrialAugmenter():
         errors = []
 
         if f"{metadata.hand}_{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+            pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+            pointing_frame = augmented_trial.loc[pointing_region]
             ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             non_pointing_accuracy = np.copy(ray_accuracy)
-            ray_accuracy_computed = get_ray_accuracy(ray_accuracy, errors, augmented_trial, metadata, ray_origin, ray_direction, ray_key)
+            cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
+            ray_accuracy_computed = get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key)
+            ray_accuracy[pointing_region, :] = cast_ray
             features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.hand}_{ray_key} {a}" for a in ray_labels]))
             features.append(pd.DataFrame(non_pointing_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels]))
             if f"{metadata.hand}_{ray_key} {ray_labels[0]}" in augmented_trial:
@@ -869,11 +880,6 @@ class TrialAugmenter():
         return (pd.concat(features, axis=1), errors)
 
     def efrc(augmented_trial, recording, metadata, force_augmentation):
-        # TODO:
-        #   - For each pointing frame:
-        #       - calculate EFRC-C ray relative to the Sagittal axis
-        #       - get the error
-        # CYCLOPS_
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "EFRC"
         ray_origin = "CYCLOPS"
@@ -882,10 +888,14 @@ class TrialAugmenter():
         errors = []
         
         if f"{metadata.hand}_{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+            pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+            pointing_frame = augmented_trial.loc[pointing_region]
             ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             non_pointing_accuracy = np.copy(ray_accuracy)
-            ray_accuracy_computed = get_ray_accuracy(ray_accuracy, errors, augmented_trial, metadata, ray_origin, ray_direction, ray_key)
+            cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
+            ray_accuracy_computed = get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key)
+            ray_accuracy[pointing_region, :] = cast_ray
             features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.hand}_{ray_key} {a}" for a in ray_labels]))
             features.append(pd.DataFrame(non_pointing_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels]))
             if f"{metadata.hand}_{ray_key} {ray_labels[0]}" in augmented_trial:
@@ -895,10 +905,6 @@ class TrialAugmenter():
         return (pd.concat(features, axis=1), errors)
 
     def ifrc(augmented_trial, recording, metadata, force_augmentation):
-        # TODO:
-        #   - For each pointing frame:
-        #       - calculate IFRC ray relative to the Sagittal axis
-        #       - get the error
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "IFRC"
         ray_origin = f"{metadata.side_key[1]}HandIn"
@@ -907,10 +913,14 @@ class TrialAugmenter():
         errors = []
         
         if f"{metadata.hand}_{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+            pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+            pointing_frame = augmented_trial.loc[pointing_region]
             ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             non_pointing_accuracy = np.copy(ray_accuracy)
-            ray_accuracy_computed = get_ray_accuracy(ray_accuracy, errors, augmented_trial, metadata, ray_origin, ray_direction, ray_key)
+            cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
+            ray_accuracy_computed = get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key)
+            ray_accuracy[pointing_region, :] = cast_ray
             features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.hand}_{ray_key} {a}" for a in ray_labels]))
             features.append(pd.DataFrame(non_pointing_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels]))
             if f"{metadata.hand}_{ray_key} {ray_labels[0]}" in augmented_trial:
@@ -920,10 +930,6 @@ class TrialAugmenter():
         return (pd.concat(features, axis=1), errors)
 
     def frc(augmented_trial, recording, metadata, force_augmentation):
-        # TODO:
-        #   - For each pointing frame:
-        #       - calculate FRC ray relative to the Sagittal axis
-        #       - get the error
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "FRC"
         ray_origin = f"{metadata.side_key[0]}_larm"
@@ -932,10 +938,14 @@ class TrialAugmenter():
         errors = []
         
         if f"{metadata.hand}_{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+            pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+            pointing_frame = augmented_trial.loc[pointing_region]
             ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             non_pointing_accuracy = np.copy(ray_accuracy)
-            ray_accuracy_computed = get_ray_accuracy(ray_accuracy, errors, augmented_trial, metadata, ray_origin, ray_direction, ray_key)
+            cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
+            ray_accuracy_computed = get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key)
+            ray_accuracy[pointing_region, :] = cast_ray
             features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.hand}_{ray_key} {a}" for a in ray_labels]))
             features.append(pd.DataFrame(non_pointing_accuracy, index=augmented_trial.index.copy(), columns=[f"{metadata.non_pointing_hand}_{ray_key} {a}" for a in ray_labels]))
             if f"{metadata.hand}_{ray_key} {ray_labels[0]}" in augmented_trial:
@@ -945,9 +955,6 @@ class TrialAugmenter():
         return (pd.concat(features, axis=1), errors)
 
     def optimal_torso_ray(augmented_trial, recording, metadata, force_augmentation):
-        # TODO:
-        #   - For each pointing frame:
-        #       - calculate the ray from the torso that goes to the target
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_TORSO"
         ray_origin = "torso"
@@ -980,9 +987,6 @@ class TrialAugmenter():
         return (pd.concat(features, axis=1), errors)
     
     def optimal_head_ray(augmented_trial, recording, metadata, force_augmentation):
-        # TODO:
-        #   - For each pointing frame:
-        #       - calculate the ray from the head that goes to the target
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_HEAD"
         ray_origin = "head"
@@ -1015,9 +1019,6 @@ class TrialAugmenter():
         return (pd.concat(features, axis=1), errors)
     
     def optimal_hand_ray(augmented_trial, recording, metadata, force_augmentation):
-        # TODO:
-        #   - For each pointing frame:
-        #       - calculate the ray from the head that goes to the target
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_HAND"
         ray_origin = f"{metadata.side_key[0]}_hand"
@@ -1053,9 +1054,6 @@ class TrialAugmenter():
         return (pd.concat(features, axis=1), errors)
     
     def optimal_finger_ray(augmented_trial, recording, metadata, force_augmentation):
-        # TODO:
-        #   - For each pointing frame:
-        #       - calculate the ray from the head that goes to the target
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_FINGER"
         ray_origin = f"{metadata.side_key[1]}IndexTip"
