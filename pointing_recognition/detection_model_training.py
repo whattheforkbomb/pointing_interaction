@@ -3,6 +3,8 @@ import argparse
 import datetime
 from rich.progress import Progress
 from datetime import datetime
+from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
+import matplotlib.pyplot as plt
 
 ## Data
 from os.path import isfile, isdir, join
@@ -69,18 +71,16 @@ class LSTMPointingClassifier(nn.Module):
 class TCNBlock(nn.Module):
     def __init__(self, in_channels, out_channels, kernel_size, stride, dilation, padding, dropout = 0.3, device='cpu'):
         super().__init__()
-        padding = kernel_size-1
         self.pad = torch.nn.ZeroPad2d((padding, 0, 0, 0))
         self.conv1 = nn.Conv2d(in_channels, out_channels, (1, kernel_size), stride=stride, padding=0, dilation=dilation, device=device)
         self.conv2 = nn.Conv2d(out_channels, out_channels, (1, kernel_size), stride=stride, padding=0, dilation=dilation, device=device)
         self.relu = nn.ReLU()
         self.dropout = nn.Dropout(dropout)
         self.net = nn.Sequential(self.pad, self.conv1, self.relu, self.dropout, self.pad, self.conv2, self.relu, self.dropout)
-        self.downsample = nn.Conv1d(
-             in_channels, out_channels, 1, device=device) if in_channels != out_channels else None
+        self.downsample = nn.Conv1d(in_channels, out_channels, 1, device=device) if in_channels != out_channels else None
 
     def forward(self, x):
-        out = self.net(x.unsqueeze(2)).squeeze(2)
+        out = (self.net(x).unsqueeze(2)).squeeze(2)
         res = x if self.downsample is None else self.downsample(x)
         return self.relu(out + res)
 
@@ -102,9 +102,10 @@ class TCNPointingClassifier(nn.Module):
         self.network = nn.Sequential(*layers)
 
     def forward(self, x):
+        print(f"Data passed into TCN{x.shape}")
         return self.decoder(self.dropout(self.network(x)[:, :, -1]))
 
-def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model):
+def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, timestamp):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
         print('  batch {} loss: {}'.format(i+1, last_loss))
@@ -118,12 +119,12 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model):
     # index and do some intra-epoch reporting
     length = len(training_loader)
     print(f"Training with PID: {getpid()}, batches within epoch: {length}")
-    loss_output_frequency = 100
+    loss_output_frequency = 500
     with Progress() as p_bar:
         c_task = p_bar.add_task(f"Training LSTM (Epoch {epoch_index})", total=length)
         for i, data in enumerate(training_loader):
             # Every data instance is an input + label pair
-            inputs, labels = data
+            inputs, labels, _ = data
             inputs = inputs.to("cuda:0")
             labels = labels.to("cuda:0")
             # print(f"inputs nan: {torch.isnan(inputs).any()}, {torch.isnan(labels).any()}")
@@ -146,16 +147,23 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model):
             # print(outputs.shape, running_loss)
             if i % loss_output_frequency == loss_output_frequency-1:
                 last_loss = track_loss(running_loss, loss_output_frequency)
+                with open(join(checkpoint_dir, f'{model.name}-{timestamp}-TLoss'), 'a') as training_logs:
+                    print(f"E{epoch_index},{i+1},{last_loss:.6f}", f=training_logs)
                 running_loss = 0.
+            
             p_bar.update(c_task, advance=1)
+
     if i % loss_output_frequency != loss_output_frequency-1:
         last_loss = track_loss(running_loss, (i % loss_output_frequency)+1)
+        with open(join(checkpoint_dir, f'{model.name}-{timestamp}-TLoss'), 'a') as training_logs:
+            print(f"E{epoch_index},{i+1},{last_loss:.6f}", f=training_logs)
+
     return last_loss
 
 def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     # writer = SummaryWriter('runs/fashion_trainer_{}'.format(timestamp))
-    EPOCHS = 10
+    EPOCHS = 20
 
     best_vloss = 1_000_000.
 
@@ -164,7 +172,7 @@ def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
-        avg_loss = train_one_epoch(epoch_number, loss_fn, datasets[0], optimizer, model)
+        avg_loss = train_one_epoch(epoch_number, loss_fn, datasets[0], optimizer, model, checkpoint_dir, timestamp)
 
         running_vloss = 0.0
         # Set the model to evaluation mode, disabling dropout and using population
@@ -174,7 +182,7 @@ def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
         # Disable gradient computation and reduce memory consumption.
         with torch.no_grad():
             for i, vdata in enumerate(datasets[1]):
-                vinputs, vlabels = vdata
+                vinputs, vlabels, _ = vdata
                 vinputs = vinputs.to("cuda:0")
                 vlabels = vlabels.to("cuda:0")
                 voutputs = model(vinputs)
@@ -190,6 +198,8 @@ def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
         #                 { 'Training' : avg_loss, 'Validation' : avg_vloss },
         #                 epoch_number + 1)
         # writer.flush()
+        with open(join(checkpoint_dir, f'{model.name}-{timestamp}-VLoss'), 'a') as validation_logs:
+            print(f"E{epoch_number},{avg_vloss:.6f}", f=validation_logs)
 
         # Track best performance, and save the model's state
         if avg_vloss < best_vloss:
@@ -275,7 +285,6 @@ def main():
     ## TCN
     kernel_size = 3
 
-
     output_channels = 3
 
     # dataset construction (lazy loaded into memory)
@@ -287,9 +296,8 @@ def main():
         print(f"r: {args.resample}, windows:", len(dataset_builder.windows))
     dataset = dataset_builder.build()
 
-    # TODO: might want to do LOOCV for specific target clusters for validation, to ensure the model isn't learning to interact with specific positions.
 
-    train_indices, test_indices = dataset.split_dataset(0.8, [
+    train_indices, validation_indices, test_indices = dataset.split_dataset(0.8, 0.8, [
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],
         lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
@@ -298,16 +306,78 @@ def main():
     # print(train_indices[0])
     
     train_loader = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
-    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))
-    print(len(train_loader), len(validation_loader))
+    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))
+    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))
+    print(len(train_loader), len(validation_loader), len(test_loader))
 
     model = LSTMPointingClassifier(len(input_features), output_channels, hidden_state_size, lstm_layers, 'cuda')
     # model = TCNPointingClassifier([len(input_features), len(input_features) // 2, len(input_features) // 4, output_channels], kernel_size, 0.2, 'cuda')
+    # model = TCNPointingClassifier([window_size, window_size // 2, window_size // 4, output_channels], kernel_size, 0.2, 'cuda')
     # model.to("cuda:0")
     loss = torch.nn.CrossEntropyLoss()
     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
     train_model(model, (train_loader, validation_loader), loss, optimiser, args.export_dir)
     # train_one_epoch(0, loss, train_loader, optimiser, model)
+
+    hipfire_eval = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
+    proximal_eval = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
+    outstretched_eval = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
+
+    model.eval()
+    average_test_loss = 1_000_000
+    with torch.no_grad():
+        for i, tdata in enumerate(validation_loader):
+            tinputs, tlabels, annotations = tdata
+            tinputs = tinputs.to("cuda:0")
+            tlabels = tlabels.to("cuda:0")
+            toutputs = model(tinputs)
+            tloss = loss(toutputs, tlabels)
+            
+            match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1]:
+                case "OUTSTRETCHED":
+                    outstretched_eval["ACTUAL"].extend(tlabels.numpy().tolist())
+                    outstretched_eval["PREDICTION"].extend(toutputs.numpy().tolist())
+                case "PROXIMAL":
+                    proximal_eval["ACTUAL"].extend(tlabels.numpy().tolist())
+                    proximal_eval["PREDICTION"].extend(toutputs.numpy().tolist())
+                case "HIPHIP-FIRE":
+                    hipfire_eval["ACTUAL"].extend(tlabels.numpy().tolist())
+                    hipfire_eval["PREDICTION"].extend(toutputs.numpy().tolist())
+
+            running_tloss += tloss
+
+        average_test_loss = running_tloss / (i+1)
+        print(f"Test Loss: {average_test_loss}")
+
+    classes = ["NULL", "START", "HOLD"]
+    fig, axes = plt.subplots(ncols=1)
+    fig.suptitle("Behaviour Confusion Matrices")
+
+    outstretched_cm = confusion_matrix(outstretched_eval["ACTUAL"], outstretched_eval["PREDICTION"])
+    outstretched_cm = ConfusionMatrixDisplay(outstretched_cm, classes)
+    outstretched_cm.plot(ax=axes[0])
+    axes[0].set_title("Outstretched")
+
+    proximal_cm = confusion_matrix(proximal_eval["ACTUAL"], proximal_eval["PREDICTION"])
+    proximal_cm = ConfusionMatrixDisplay(proximal_cm, classes)
+    proximal_cm.plot(ax=axes[1])
+    axes[0].set_title("Proximal")
+
+    hipfire_cm = confusion_matrix(hipfire_eval["ACTUAL"], hipfire_eval["PREDICTION"])
+    hipfire_cm = ConfusionMatrixDisplay(hipfire_cm, classes)
+    hipfire_cm.plot(ax=axes[2])
+    axes[0].set_title("Hip-Fire")
+
+    fig.savefig(join(args.export_dir, "ConfusionMatrix.png"))
 
 if __name__ == '__main__':
     main()

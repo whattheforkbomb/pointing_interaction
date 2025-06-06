@@ -25,23 +25,20 @@ class PointingDataset(Dataset):
         self.cache_limit = cache_limit
 
     # want to split data to ensure equal ratio of given class between train and test sets.
-    def split_dataset(self, train_ratio, stratification_field_extractors):
+    def split_dataset(self, train_ratio, validation_ratio, stratification_field_extractors):
         def get_stratification_fields(sample):
             strat = []
             for sfe in stratification_field_extractors:
                 strat.append(sfe(sample))
             return "_".join(strat)
         
-        stratified_split = StratifiedShuffleSplit(1, train_size=train_ratio, random_state=31415926)
-        train, test = next(stratified_split.split(np.zeros(len(self.data)), np.array([get_stratification_fields(sample[-1]) for sample in self.data])))
+        stratified_train_test_split = StratifiedShuffleSplit(1, train_size=train_ratio, random_state=31415926)
+        train, test = next(stratified_train_test_split.split(np.zeros(len(self.data)), np.array([get_stratification_fields(sample[-1]) for sample in self.data])))
 
-        # train = []
-        # test = []
-        # for train_idx, test_idx in split_iter:
-        #     print()
-        #     train.append(train_idx)
-        #     test.append(test_idx)
-        return (train, test)
+        stratified_train_validation_split = StratifiedShuffleSplit(1, train_size=train_ratio, random_state=31415926)
+        train, validate = next(stratified_train_validation_split.split(np.zeros(len(train)), np.array([get_stratification_fields(self.data[i][-1]) for i in train])))
+
+        return (train, validate, test)
 
     def __len__(self):
         # need to return the length of the dataset
@@ -51,7 +48,7 @@ class PointingDataset(Dataset):
         # Return data (columns containing input) and label/s (for last frame or full batch?)
 
         # print(idx)
-        sample_key, file_path, window, _ = self.data[idx]
+        sample_key, file_path, window, annotations = self.data[idx]
 
         # check if already loaded dataframe:
         if sample_key in self.loaded_data_frames:
@@ -71,7 +68,7 @@ class PointingDataset(Dataset):
         if self.predict_last_frame_only:
             labels = labels[0, :]
 
-        return (features, labels)
+        return (features, labels, annotations)
 
 class PointingDatasetBuilder():
     FRAME_COUNT = "Total Frames"
