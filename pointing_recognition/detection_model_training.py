@@ -49,7 +49,7 @@ class LSTMPointingClassifier(nn.Module):
                             # num_layers=num_layers).double()
                             num_layers=num_layers, batch_first=True, device=device, bidirectional=False, dropout=dropout)
         
-        self.fc = nn.Sequential(nn.Linear(hidden_size, num_classes, device=device), nn.Softmax(1))
+        self.fc = nn.Sequential(nn.Linear(hidden_size, num_classes, device=device), nn.LogSoftmax(1))
 
    def forward(self, x):
         # h_0 = Variable(torch.zeros(
@@ -107,7 +107,7 @@ class TCNPointingClassifier(nn.Module):
 def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
-        print('  batch {} loss: {}'.format(i, last_loss))
+        print('  batch {} loss: {}'.format(i+1, last_loss))
         return last_loss
 
     running_loss = 0.

@@ -125,7 +125,7 @@ class PointingDatasetBuilder():
                 windows.append(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
                 # print(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
             windows = np.concatenate(windows, axis=0)
-            windows = [(trial_key, trial_file, windows[i, :], trial_annotations) for i in range(windows.shape[0])] # if (first_pointing_frame-50 < windows[i, -1] and first_pointing_frame > windows[i, 0]) or (last_pointing_frame > windows[i, 0] and last_pointing_frame < windows[i, -1])]
+            windows = [(trial_key, trial_file, windows[i, :], trial_annotations) for i in range(windows.shape[0]) if first_pointing_frame-50 < windows[i, -1] and last_pointing_frame > windows[i, 0]]
             sliding_windows.extend(windows)
             # break
         # print(sliding_windows[0:4])
