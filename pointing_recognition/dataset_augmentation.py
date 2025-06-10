@@ -1241,9 +1241,12 @@ class TrialAugmenter():
             [f"{landmark} {idx}" for idx in [*axis_labels, *range(16)] for landmark in ["pelvis_shifted", "l_clavicle", "r_clavicle", "worldbody"]]
         )
 
+        # Raw target positions
+        cols_to_drop.extend([c for c in augmented_trial.columns if c.startswith("RAW")])
+
         # Raw Target markers
         cols_to_drop.extend([
-            c for c in augmented_trial.columns if c.startswith(tuple([
+            c for c in augmented_trial.columns if c.startswith((
                 "TLM_",
                 "MLM_",
                 "BLM_",
@@ -1261,7 +1264,7 @@ class TrialAugmenter():
                 "BRM_",
                 "BOTTOM_RIGHTMOST_TARGET_REFINED",
                 "MID_CENTRE_TARGET_REFINED"
-            ])) and c.endswith(tuple([" X", " Y", " Z", "X.1", "Y.1", "Z.1"]))
+            )) and c.endswith((" X", " Y", " Z", "X.1", "Y.1", "Z.1"))
         ])
         cols_to_drop.extend(augmented_trial.columns[augmented_trial.columns.str.match('Unnamed')])
         augmented_trial.drop([c for c in cols_to_drop if c in augmented_trial], axis=1, inplace=True)
