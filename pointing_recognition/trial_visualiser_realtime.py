@@ -63,62 +63,56 @@ CONDITIONS = [
     ("CASUAL", "DISTRACTED")
 ]
 LANDMARK_NAMES = [
-    "RH_RIndexTip",
-    "RH_RHandIn",
-    "r_hand",
-    "r_larm",
-    "r_uarm",
-    "LH_LIndexTip",
-    "LH_LHandIn",
-    "l_hand",
-    "l_larm",
-    "l_uarm",
-    "torso",
-    "head",
+    "ON_HAND_INDEX_TIP",
+    "ON_HAND_RINDEX_BASE",
+    "ON_HAND_HAND",
+    "ON_HAND_ELBOW",
+    "ON_HAND_SHOULDER",
+    "OFF_HAND_IndexTip",
+    "OFF_HAND_INDEX_BASE",
+    "OFF_HAND_HAND",
+    "OFF_HAND_ELBOW",
+    "OFF_HAND_SHOULDER",
+    "HEAD",
     "CYCLOPS",
-    "r_toes",
-    "r_foot",
-    "r_shank",
-    "r_thigh",
-    "l_toes",
-    "l_foot",
-    "l_shank",
-    "l_thigh",
-    "pelvis"
+    None
+    # "ON_HAND_toes",
+    # "ON_HAND_foot",
+    # "ON_HAND_shank",
+    # "ON_HAND_thigh",
+    # "OFF_HAND_toes",
+    # "OFF_HAND_foot",
+    # "OFF_HAND_shank",
+    # "OFF_HAND_thigh",
+    # "pelvis"
 ]
 TARGET_NAMES = [
     "TARGET_00",
-    "TARGET_10",
-    "TARGET_20",
     "TARGET_01",
-    "TARGET_11",
-    "TARGET_21",
     "TARGET_02",
+    "TARGET_10",
+    "TARGET_11",
     "TARGET_12",
+    "TARGET_20",
+    "TARGET_21",
     "TARGET_22",
-    "TARGET_03",
-    "TARGET_13",
-    "TARGET_23",
-    "TARGET_04",
-    "TARGET_14",
-    "TARGET_24",
+    "TARGET_30",
+    "TARGET_31",
+    "TARGET_32",
+    "TARGET_40",
+    "TARGET_41",
+    "TARGET_42",
 ]
 RAY_CONFIG = {              
-#       Name                  Origin            Direction  Colour
-    "RIGHT_HFRC":           ("head",            "RH_RIndexTip", (0, 0, 1, 1)),
-    "LEFT_HFRC":            ("head",            "LH_LIndexTip", (0, 0, 1, 1)),
-    "RIGHT_EFRC":           ("CYCLOPS",         "RH_RIndexTip", (1, 0, 1, 1)),
-    "LEFT_EFRC":            ("CYCLOPS",         "LH_LIndexTip", (1, 0, 1, 1)),
-    "RIGHT_IFRC":           ("RH_RHandIn",      "RH_RIndexTip", (1, 0, 0, 1)),
-    "LEFT_IFRC":            ("LH_LHandIn",      "LH_LIndexTip", (1, 0, 0, 1)),
-    "RIGHT_FRC":            ("r_larm",          "r_hand",       (1, 1, 0, 1)),
-    "LEFT_FRC":             ("l_larm",          "l_hand",       (1, 1, 0, 1)),
-    "OPTIMAL_TORSO":        ("torso",           "ACTIVE_LED",   (0, 1, 0, 1)),
-    "OPTIMAL_HEAD":         ("head",            "ACTIVE_LED",   (0.5, 1, 0, 1)),
-    "RIGHT_OPTIMAL_HAND":   ("r_hand",          "ACTIVE_LED",   (0, 1, 0.5, 1)),
-    "LEFT_OPTIMAL_HAND":    ("l_hand",          "ACTIVE_LED",   (0, 1, 0.5, 1)),
-    "RIGHT_OPTIMAL_FINGER": ("RH_RIndexTip",    "ACTIVE_LED",   (1, 0.5, 0, 1)),
-    "LEFT_OPTIMAL_FINGER":  ("LH_LIndexTip",    "ACTIVE_LED",   (1, 0.5, 0, 1)),
+#    Name              Origin                    Direction               Colour
+    "HFRC":           ("HEAD",                  "ON_HAND_INDEX_TIP",    (0, 0, 1, 1)),
+    "EFRC":           ("CYCLOPS",               "ON_HAND_INDEX_TIP",    (1, 0, 1, 1)),
+    "IFRC":           ("ON_HAND_INDEX_BASE",    "ON_HAND_INDEX_TIP",    (1, 0, 0, 1)),
+    "FRC":            ("ON_HAND_ELBOW",         "ON_HAND_HAND",         (1, 1, 0, 1)),
+    "OPTIMAL_TORSO":  (None,                    "SUBTARGET",            (0, 1, 0, 1)),
+    "OPTIMAL_HEAD":   ("HEAD",                  "SUBTARGET",            (0.5, 1, 0, 1)),
+    "OPTIMAL_HAND":   ("ON_HAND_HAND",          "SUBTARGET",            (0, 1, 0.5, 1)),
+    "OPTIMAL_FINGER": ("ON_HAND_INDEX_TIP",     "SUBTARGET",            (1, 0.5, 0, 1)),
 }
 
 ## Profiling
@@ -158,6 +152,8 @@ def get_landmark_positions(row, landmark_names):
     # Returns dict: {name: (x, y, z) or None if missing}
     positions = {}
     for name in landmark_names:
+        if name is None:
+            positions["TORSO"] = (0,0,0)
         try:
             x, y, z = row[f'{name} X'], row[f'{name} Y'], row[f'{name} Z']
             if np.isnan(x) or np.isnan(y) or np.isnan(z):
@@ -202,26 +198,27 @@ def get_target_plane(row, target_name):
             (row[f'{target_name}_BOTTOM_LEFT X'], row[f'{target_name}_BOTTOM_LEFT Y'], row[f'{target_name}_BOTTOM_LEFT Z'])
         ]
         centre = (row[f'{target_name}_CENTRE X'], row[f'{target_name}_CENTRE Y'], row[f'{target_name}_CENTRE Z'])
-        yaw_rad = np.deg2rad(row[f'{target_name}_CENTRE YAW'])
-        pitch_rad = np.deg2rad(row[f'{target_name}_CENTRE PITCH'])
+        # yaw_rad = np.deg2rad(row[f'{target_name}_CENTRE YAW'])
+        # pitch_rad = np.deg2rad(row[f'{target_name}_CENTRE PITCH'])
         # roll_rad = np.deg2rad(row[f'{target_name}_CENTRE ROLL'])
         # manual_corners = get_corners(*centre, roll_rad, pitch_rad, yaw_rad)
-        x = np.cos(yaw_rad) * np.cos(pitch_rad)
-        y = np.sin(yaw_rad) * np.cos(pitch_rad)
-        z = -np.sin(pitch_rad)
-        vector = np.array([x, y, z])
-        unit_vector = vector / np.linalg.norm(vector)
-        return corners, centre, unit_vector#, manual_corners
+        # x = np.cos(yaw_rad) * np.cos(pitch_rad)
+        # y = np.sin(yaw_rad) * np.cos(pitch_rad)
+        # z = -np.sin(pitch_rad)
+        # vector = np.array([x, y, z])
+        # vector = np.cross(np.array(corners[2])-np.array(corners[3]), np.array(corners[0]-np.array(corners[3])))
+        # unit_vector = vector / np.linalg.norm(vector)
+        return corners, centre #, unit_vector#, manual_corners
     except KeyError:
         return None, None, None#, None
 
 def get_active_led(row):
     try:
-        return (row['ACTIVE_LED X'], row['ACTIVE_LED Y'], row['ACTIVE_LED Z'])
+        return (row['SUBTARGET X'], row['SUBTARGET Y'], row['SUBTARGET Z'])
     except KeyError:
         return None
 
-def get_rays(row, landmark_positions, axes_rot_mat):
+def get_rays(row, landmark_positions):
     # Find all columns ending with _RC_X, _RC_Y, _RC_Z    
     # def get_unit_vector(point_0, point_1):
     #     # vec = np.dot(axes_rot_mat, np.array(point_1)) - np.dot(axes_rot_mat, np.array(point_0))
@@ -236,46 +233,48 @@ def get_rays(row, landmark_positions, axes_rot_mat):
             try:
                 x, y, z = row[f'{ray} X'], row[f'{ray} Y'], row[f'{ray} Z']
                 if not (np.isnan(x) or np.isnan(y) or np.isnan(z)):
-                    unrotated_vec = np.dot(axes_rot_mat.T, np.array([x, y, z]))
+                    # unrotated_vec = np.dot(axes_rot_mat.T, np.array([x, y, z]))
                     # print("ray has value")
                     if ray_origin in landmark_positions and ray_direction in landmark_positions:
                         # print("ray origin known, returning ray data")
                         origin = landmark_positions[ray_origin]
+                        if origin is None:
+                            origin = np.array([0,0,0])
 
                         dest = None#np.dot(axes_rot_mat.T, get_unit_vector(origin, landmark_positions[ray_direction]))
                         # print("Orthogonality check:", np.allclose(np.dot(axes_rot_mat, axes_rot_mat.T), np.eye(3)), np.dot(axes_rot_mat, axes_rot_mat.T), np.eye(3))
                         # print("Determinant:", np.linalg.det(axes_rot_mat), "Should be 1")
-                        rays.append((ray, origin, dest, unrotated_vec, colour))
+                        rays.append((ray, origin, dest, np.array([x,y,z]), colour))
             except KeyError:
                 continue
     return rays
 
-def get_axes(row):
-    # Returns dict: {axis: vector}
-    axes = {}
-    for axis, color in zip(['SAGITTAL_AXIS', 'TRANSVERSE_AXIS', 'FRONTAL_AXIS'], ['r', 'g', 'b']):
-        try:
-            x, y, z = row[f'{axis} X'], row[f'{axis} Y'], row[f'{axis} Z']
-            if not (np.isnan(x) or np.isnan(y) or np.isnan(z)):
-                axes[axis] = (x, y, z, color)
-        except KeyError:
-            continue
+# def get_axes(row):
+#     # Returns dict: {axis: vector}
+#     axes = {}
+#     for axis, color in zip(['SAGITTAL_AXIS', 'TRANSVERSE_AXIS', 'FRONTAL_AXIS'], ['r', 'g', 'b']):
+#         try:
+#             x, y, z = row[f'{axis} X'], row[f'{axis} Y'], row[f'{axis} Z']
+#             if not (np.isnan(x) or np.isnan(y) or np.isnan(z)):
+#                 axes[axis] = (x, y, z, color)
+#         except KeyError:
+#             continue
 
-    axes_rot = None
-    if "SAGITTAL_AXIS" in axes and "TRANSVERSE_AXIS" in axes and "FRONTAL_AXIS" in axes:
-        # Normalize the axes
-        sagittal = np.array([axes["SAGITTAL_AXIS"][0], axes["SAGITTAL_AXIS"][1], axes["SAGITTAL_AXIS"][2]])
-        transverse = np.array([axes["TRANSVERSE_AXIS"][0], axes["TRANSVERSE_AXIS"][1], axes["TRANSVERSE_AXIS"][2]])
-        frontal = np.array([axes["FRONTAL_AXIS"][0], axes["FRONTAL_AXIS"][1], axes["FRONTAL_AXIS"][2]])
+#     axes_rot = None
+#     if "SAGITTAL_AXIS" in axes and "TRANSVERSE_AXIS" in axes and "FRONTAL_AXIS" in axes:
+#         # Normalize the axes
+#         sagittal = np.array([axes["SAGITTAL_AXIS"][0], axes["SAGITTAL_AXIS"][1], axes["SAGITTAL_AXIS"][2]])
+#         transverse = np.array([axes["TRANSVERSE_AXIS"][0], axes["TRANSVERSE_AXIS"][1], axes["TRANSVERSE_AXIS"][2]])
+#         frontal = np.array([axes["FRONTAL_AXIS"][0], axes["FRONTAL_AXIS"][1], axes["FRONTAL_AXIS"][2]])
 
-        sagittal /= np.linalg.norm(sagittal)
-        transverse /= np.linalg.norm(transverse)
-        frontal /= np.linalg.norm(frontal)
+#         sagittal /= np.linalg.norm(sagittal)
+#         transverse /= np.linalg.norm(transverse)
+#         frontal /= np.linalg.norm(frontal)
 
-        # Construct the rotation matrix
-        axes_rot = np.column_stack([sagittal, transverse, frontal])
+#         # Construct the rotation matrix
+#         axes_rot = np.column_stack([sagittal, transverse, frontal])
 
-    return axes, axes_rot
+#     return axes, axes_rot
 
 def get_body_angles(row):
     # Returns dict: {name: value}
@@ -375,7 +374,7 @@ class MocapVisualiser(QtWidgets.QWidget):
         layout = QtWidgets.QHBoxLayout(self)
         # 3D view
         self.gl_widget = gl.GLViewWidget()
-        self.gl_widget.setCameraPosition(distance=3000)
+        self.gl_widget.setCameraPosition(distance=4, elevation=20, azimuth=200)
         layout.addWidget(self.gl_widget, 3)
         # Side panel
         vbox = QtWidgets.QVBoxLayout()
@@ -400,14 +399,14 @@ class MocapVisualiser(QtWidgets.QWidget):
         left_ray_layout = QtWidgets.QVBoxLayout()
         other_ray_layout = QtWidgets.QVBoxLayout()
         right_ray_layout = QtWidgets.QVBoxLayout()
-        left_ray_layout.addWidget(QtWidgets.QLabel("Left Hand Side:"))
+        left_ray_layout.addWidget(QtWidgets.QLabel("OnHand Side:"))
         other_ray_layout.addWidget(QtWidgets.QLabel("Other:"))
-        right_ray_layout.addWidget(QtWidgets.QLabel("Right Hand Side:"))
+        right_ray_layout.addWidget(QtWidgets.QLabel("OffHand Side:"))
         for ray in RAY_CONFIG.keys():
             lbl = QtWidgets.QLabel()
-            if "LEFT" in ray:
+            if "ON_HAND" in ray:
                 left_ray_layout.addWidget(lbl)
-            elif "RIGHT" in ray:
+            elif "OFF_HAND" in ray:
                 right_ray_layout.addWidget(lbl)
             else:
                 other_ray_layout.addWidget(lbl)
@@ -519,7 +518,7 @@ class MocapVisualiser(QtWidgets.QWidget):
         # Target
         for target in TARGET_NAMES:
             # corners, centre, unit_vector, manual_corners = get_target_plane(row, target)
-            corners, centre, unit_vector = get_target_plane(row, target)
+            corners, centre = get_target_plane(row, target)
             if corners:
                 pts = np.array(corners + [corners[0]])
                 plt = gl.GLLinePlotItem(pos=pts, color=(1,1,0,1), width=2, antialias=True)
@@ -532,9 +531,9 @@ class MocapVisualiser(QtWidgets.QWidget):
                 sp = gl.GLScatterPlotItem(pos=np.array([centre]), color=(1,1,0,1), size=15)
                 self.gl_widget.addItem(sp)
                 # Validate the computed orientation of the target
-                if unit_vector is not None:
-                    target_v = gl.GLLinePlotItem(pos=np.array([centre, (centre[0]+unit_vector[0]*100, centre[1]+unit_vector[1]*100, centre[2]+unit_vector[2]*100)]), color=(1,1,0,1), width=3, antialias=True)
-                    self.gl_widget.addItem(target_v)
+                # if unit_vector is not None:
+                #     target_v = gl.GLLinePlotItem(pos=np.array([centre, (centre[0]+unit_vector[0]*2, centre[1]+unit_vector[1]*2, centre[2]+unit_vector[2]*2)]), color=(1,1,0,1), width=3, antialias=True)
+                #     self.gl_widget.addItem(target_v)
 
         # ACTIVE_LED
         led = get_active_led(row)
@@ -542,22 +541,22 @@ class MocapVisualiser(QtWidgets.QWidget):
             sp = gl.GLScatterPlotItem(pos=np.array([led]), color=(0,1,0,1), size=15)
             self.gl_widget.addItem(sp)
 
-        torso = positions.get('torso')
+        torso = np.array([0,0,0])
 
         # Axes
-        axes, axes_rot_mat = get_axes(row)
-        if torso and axes:
-            for axis, (x, y, z, color) in axes.items():
-                axis_vec = np.array([torso, (torso[0]+x*500, torso[1]+y*500, torso[2]+z*500)])
-                col = {'r':(1,0,0,1), 'g':(0,1,0,1), 'b':(0,0,1,1)}[color]
-                plt = gl.GLLinePlotItem(pos=axis_vec, color=col, width=3, antialias=True)
-                self.gl_widget.addItem(plt)
+        for (x, y, z) in [(1,0,0), (0,1,0), (0,0,1)]:
+            axis_vec = np.array([torso, (torso[0]+x*0.2, torso[1]+y*0.2, torso[2]+z*0.2)])
+            col = (x,y,z,1)
+            plt = gl.GLLinePlotItem(pos=axis_vec, color=col, width=3, antialias=True)
+            self.gl_widget.addItem(plt)
 
         # Rays
-        rays = get_rays(row, positions | {"ACTIVE_LED": led}, axes_rot_mat)
+        rays = get_rays(row, positions | {"SUBTARGET": led})
         if rays:
             for name, source, dest, vec, colour in rays:
-                pts = np.array([source, (source[0]+vec[0]*2000, source[1]+vec[1]*2000, source[2]+vec[2]*2000)])
+                if source is None:
+                    source = [0,0,0]
+                pts = np.array([source, (source[0]+vec[0]*2, source[1]+vec[1]*2, source[2]+vec[2]*2)])
                 plt = gl.GLLinePlotItem(pos=pts, color=colour, width=2, antialias=True)
                 # plt = gl.GLLinePlotItem(pos=pts, color=(colour[0], colour[1], colour[2], 0.3), width=2, antialias=True)
                 self.gl_widget.addItem(plt)
@@ -568,7 +567,7 @@ class MocapVisualiser(QtWidgets.QWidget):
                 yaw = row.get(f"{name} ERROR_YAW", np.nan)
                 pitch = row.get(f"{name} ERROR_PITCH", np.nan)
                 ray_label = self.ray_info[name]
-                if "LEFT" in name or "RIGHT" in name:
+                if "ON_HAND" in name or "OFF_HAND" in name:
                     ray_label.setText(f"{name[name.index('_')+1:]}: {err:.3f} ({yaw:.3f}, {pitch:.3f})")
                 else:
                     ray_label.setText(f"{name}: {err:.3f} ({yaw:.3f}, {pitch:.3f})")
