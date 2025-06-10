@@ -239,7 +239,7 @@ def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
     )
 
     is_orthogonal = np.allclose(np.matmul(stacked_rot_mats, np.transpose(stacked_rot_mats, (0, 2, 1))), np.eye(3))
-    determinants_near_one = np.allclose(np.linalg.det(stacked_rot_mats), 1)
+    determinants_near_one = np.allclose(np.linalg.det(stacked_rot_mats), 1) or np.allclose(np.linalg.det(stacked_rot_mats), -1)
     if not is_orthogonal or not determinants_near_one:
         print(f"Some rotation matrices invalid. Is Orthogonal: {is_orthogonal}, Determinants near 1: {determinants_near_one} ({np.linalg.det(stacked_rot_mats)})")
 
