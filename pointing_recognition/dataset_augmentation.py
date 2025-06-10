@@ -556,7 +556,11 @@ class TrialAugmenter():
         for k, augmentation in self.augmentations:
             augmented_trial, err = augmentation(augmented_trial, trial, trial_metadata, self.force_augmentation is not None and (len(self.force_augmentation) < 1 or k in self.force_augmentation))
             errors += err
+        old_cols = set(augmented_trial.columns.tolist())
         augmented_trial, err = TrialAugmenter.remove_unused(augmented_trial, trial, trial_metadata, True)
+        new_cols = set(augmented_trial.columns.tolist())
+        cols_diff = old_cols.difference(new_cols)
+        # print(f"removed: {cols_diff}, {len(old_cols)} vs {len(new_cols)}")
         errors += err
         # print(trial)
 
@@ -587,7 +591,6 @@ class TrialAugmenter():
             ("BEHAVIOURS", TrialAugmenter.behaviour_labelling),
             # ("BEST_RAY", TrialAugmenter.best_ray),
             # ("FIXATIONS", TrialAugmenter.fixations), # label each frame's fixation (if present) and the median position of the fixation with error to target (maybe label saccades?)
-            # ("TIDY", TrialAugmenter.remove_unused), # Always want to run
         ]
         self.force_augmentation = force_augmentation
         
@@ -1217,7 +1220,7 @@ class TrialAugmenter():
 
         # Theia joint matricies
         cols_to_drop.extend([
-            f"{landmark} {idx}" for idx in range(16) for landmark in [
+            f"{landmark} {idx}" for idx in [*axis_labels, *range(16)] for landmark in [
                 "r_hand",
                 "r_larm",
                 "r_uarm",
@@ -1234,11 +1237,19 @@ class TrialAugmenter():
                 "l_foot",
                 "l_shank",
                 "l_thigh",
-                "pelvis"
+                "pelvis",
+                "worldbody",
+                "l_clavicle",
+                "r_clavicle",
+                "pelvis_shifted",
+                "scalp",
+                "chin"
             ]
         ])
+
+        # Finger Markers
         cols_to_drop.extend(
-            [f"{landmark} {idx}" for idx in [*axis_labels, *range(16)] for landmark in ["pelvis_shifted", "l_clavicle", "r_clavicle", "worldbody"]]
+            [landmark for landmark in augmented_trial.columns if landmark.startswith(("LH_L", "RH_R"))]
         )
 
         # Raw target positions
