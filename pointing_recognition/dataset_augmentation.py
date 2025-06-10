@@ -1466,10 +1466,10 @@ meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadat
 augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
 
 ## Test solo
-test_row = TrialMetadata(meta_df.loc[0,:])
-augmenter.augment(test_row)
-print(test_row.participant, test_row.augmented_fname)
-exit()
+# test_row = TrialMetadata(meta_df.loc[0,:])
+# augmenter.augment(test_row)
+# print(test_row.participant, test_row.augmented_fname)
+# exit()
 
 ## Copilot code to parallelise processing the data
 # Function to process a single row
