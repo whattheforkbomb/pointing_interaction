@@ -1254,6 +1254,7 @@ class TrialAugmenter():
 
         # Raw target positions
         cols_to_drop.extend([c for c in augmented_trial.columns if c.startswith("RAW")])
+        cols_to_drop.extend(["ACTIVE_LED X", "ACTIVE_LED Y", "ACTIVE_LED Z"])
 
         # Raw Target markers
         cols_to_drop.extend([
