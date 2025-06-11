@@ -293,32 +293,32 @@ def main():
         print(f"r: {args.resample}, windows:", len(dataset_builder.windows))
     dataset = dataset_builder.build()
 
-    nan_frame_count = 0
-    frame_count = 0
-    nan_feature_counts = {
+    # nan_frame_count = 0
+    # frame_count = 0
+    # nan_feature_counts = {
 
-    }
-    with Progress() as p_bar:
-        c_task = p_bar.add_task(f"Checking Dataset data dropout", total=len(dataset))
-        for i in range(len(dataset)):
-            td, tlabels, annotations = dataset[i]
-            features = input_features
-            nan_cells = np.isnan(td)
-            nan_frames = np.any(nan_cells, axis = 0)
-            if np.any(nan_frames):
-                nan_frame_count += np.sum(nan_frames)
-                frame_count += td.shape[0]
-                for fidx, feature in enumerate(features):
-                    if np.any(nan_cells[:, fidx]):
-                        nf = nan_feature_counts.get(feature, (0,0))
-                        new_tot = nf[1] + td.shape[0]
-                        avg = ((nf[0]*nf[1]) + np.sum(nan_cells[:, fidx])) / new_tot
-                        nan_feature_counts[feature] = (avg, new_tot)
-            p_bar.update(c_task, advance=1)
+    # }
+    # with Progress() as p_bar:
+    #     c_task = p_bar.add_task(f"Checking Dataset data dropout", total=len(dataset))
+    #     for i in range(len(dataset)):
+    #         td, tlabels, annotations = dataset[i]
+    #         features = input_features
+    #         nan_cells = np.isnan(td)
+    #         nan_frames = np.any(nan_cells, axis = 0)
+    #         if np.any(nan_frames):
+    #             nan_frame_count += np.sum(nan_frames)
+    #             frame_count += td.shape[0]
+    #             for fidx, feature in enumerate(features):
+    #                 if np.any(nan_cells[:, fidx]):
+    #                     nf = nan_feature_counts.get(feature, (0,0))
+    #                     new_tot = nf[1] + td.shape[0]
+    #                     avg = ((nf[0]*nf[1]) + np.sum(nan_cells[:, fidx])) / new_tot
+    #                     nan_feature_counts[feature] = (avg, new_tot)
+    #         p_bar.update(c_task, advance=1)
 
-    print(f"Missing Data Analysis | NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
+    # print(f"Missing Data Analysis | NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
 
-    exit()
+    # exit()
     train_indices, validation_indices, test_indices = dataset.split_dataset(0.8, 0.8, [
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],
