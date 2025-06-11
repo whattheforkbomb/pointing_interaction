@@ -32,9 +32,7 @@ import torch.optim as optim
 # - define the different models we want to train for both detection of pointing gestures and for prediction of pointing direction.
 # - We want to look at training LSTM and TCN models (using sliding windows with between 20-50% overlap)
 # - We want to train the models individually, using arguments to specify which model we want to train (such that script can be run in parallel on cloud machine)
-# - input data is in the path format of '$dataset_root_path/$participant_id/Augmented/$trial_idx', wherein $dataset_root_path is given as a script argument, $participant_id is derived from the directories within the dir at $dataset_root_path, and $trial_idx is the name of each given file present in '$dataset_root_path/$participant_id/Augmented/'
 # - Each trial contains 300-450 frames of data, which have the output values/classes labelled in a subset of frames, such that the predicted value is NULL/NaN if there is nothing to detect, or a class or value if there is something to predict (names of columns to be determined)
-# - Given we are training on temporal data, each trial should be split into sliding windows, and windows should be created starting from several offsets relative to the sliding window size, and the first frame in the trial that is labelled as the HOLD_PHASE in the POINTING_PHASE column.
 # - Data should be split into 80/20 training / test subsets, with the training set further split into 80/20 training / validation subsets.
 #   - Training should explore k-fold cross validation, as
 
@@ -211,6 +209,7 @@ def get_features(dataframe, features):
     features_in_dataset = [f for f in features if f in dataframe]
     missing_features = list(set(features) - set(features_in_dataset))
     
+    # TODO: Make sure to record any cases where data is gap-filled or removed...
     extracted_features = dataframe.loc[:, features_in_dataset]
     if len(missing_features) > 0:
         extracted_features[missing_features] = np.zeros((dataframe.shape[0], len(missing_features)))
@@ -220,9 +219,9 @@ def get_features(dataframe, features):
         extracted_features[float64_cols] = extracted_features.loc[:, float64_cols].astype('float32')
 
     # 1000 picked as not presently a valid value in our dataset
-    return extracted_features.fillna(-1000.).values
+    return extracted_features[features].values #.fillna().values
 
-def get_output_features(dataframe, features):#
+def get_output_features(dataframe, features):
     extracted_features = dataframe.loc[:, features]
     
     if "POINTING_PHASE" in features:
@@ -277,7 +276,7 @@ def main():
 
     # meta_params
     batch_size = args.batch_size # This a meta param?
-    window_size = 40
+    window_size = -1
     window_overlap = 10
     ## LSTM
     hidden_state_size = 16
@@ -287,16 +286,39 @@ def main():
 
     output_channels = 3
 
-    # dataset construction (lazy loaded into memory)
-    # TODO: Need to create data loader, as dataset is already batching data...
-    #   Or need to change return of __getitem__???
+    # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
     dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, input_features), lambda df: get_output_features(df, output_features), args.predict_last_frame_only, window_size, window_overlap, args.cache_limit)
     if args.resample:
         dataset_builder = dataset_builder.resample(args.resample)
         print(f"r: {args.resample}, windows:", len(dataset_builder.windows))
     dataset = dataset_builder.build()
 
+    nan_frame_count = 0
+    frame_count = 0
+    nan_feature_counts = {
 
+    }
+    with Progress() as p_bar:
+        c_task = p_bar.add_task(f"Checking Dataset data dropout", total=len(dataset))
+        for i in range(len(dataset)):
+            td, tlabels, annotations = dataset[i]
+            features = input_features
+            nan_cells = np.isnan(td)
+            nan_frames = np.any(nan_cells, axis = 0)
+            if np.any(nan_frames):
+                nan_frame_count += np.sum(nan_frames)
+                frame_count += td.shape[0]
+                for fidx, feature in enumerate(features):
+                    if np.any(nan_cells[:, fidx]):
+                        nf = nan_feature_counts.get(feature, (0,0))
+                        new_tot = nf[1] + td.shape[0]
+                        avg = ((nf[0]*nf[1]) + np.sum(nan_cells[:, fidx])) / new_tot
+                        nan_feature_counts[feature] = (avg, new_tot)
+            p_bar.update(c_task, advance=1)
+
+    print(f"Missing Data Analysis | NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
+
+    exit()
     train_indices, validation_indices, test_indices = dataset.split_dataset(0.8, 0.8, [
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],

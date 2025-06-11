@@ -108,6 +108,7 @@ class PointingDatasetBuilder():
         for trial_key, (trial_file, trial_annotations) in trials:
             length = trial_annotations[PointingDatasetBuilder.FRAME_COUNT]
             # need to check that hold phase is present in resampled windows, so want to adjust based on hold duration and first frame
+
             first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_POINTING_FRAME]
             hold_phase = trial_annotations[PointingDatasetBuilder.PONTING_FRAME]
             last_pointing_frame = first_pointing_frame+hold_phase
@@ -115,11 +116,12 @@ class PointingDatasetBuilder():
             # make sure that we adjust the start of the sliding windows to ensure that at least one window contains hold_phase frames
             if hold_phase < resample:
                 pass
-
+            
             all_possible_sliding_windows = sliding_window_view(np.arange(length), window_size*resample) # [::window_size-window_overlap, ::resample]
             windows = []
             for i in range(resample):
-                windows.append(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
+                step = 1 if window_size == -1 else (window_size*resample)-(window_overlap*resample)
+                windows.append(all_possible_sliding_windows[::step, i::resample])
                 # print(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
             windows = np.concatenate(windows, axis=0)
             windows = [(trial_key, trial_file, windows[i, :], trial_annotations) for i in range(windows.shape[0]) if first_pointing_frame-50 < windows[i, -1] and last_pointing_frame > windows[i, 0]]
