@@ -16,11 +16,10 @@ from torchvision.transforms import Compose, ToTensor
 from sklearn.model_selection import StratifiedShuffleSplit
 
 class PointingDataset(Dataset):
-    def __init__(self, data: list, input_extractor: Callable[[pd.DataFrame], np.ndarray], output_extractor: Callable[[pd.DataFrame], np.ndarray], predict_last_frame_only: bool, cache_limit: int = 1024):
+    def __init__(self, data: list, feature_extractor: Callable[[pd.DataFrame], np.ndarray], predict_last_frame_only: bool, cache_limit: int = 1024):
         self.data = data
         self.loaded_data_frames = OrderedDict()
-        self.input_extractor = input_extractor
-        self.output_extractor = output_extractor
+        self.feature_extractor = feature_extractor
         self.predict_last_frame_only = predict_last_frame_only
         self.cache_limit = cache_limit
 
@@ -59,16 +58,23 @@ class PointingDataset(Dataset):
             if len(self.loaded_data_frames) > self.cache_limit:
                 self.loaded_data_frames.popitem(False)
 
-        features = self.input_extractor(sample_dataframe)
-        sample_data = sample_dataframe.loc[window, :]
-        labels = self.output_extractor(sample_data)
+        features, labels, seq_length = self.feature_extractor(sample_dataframe.loc[window, :])
+
+        if self.predict_last_frame_only:
+            labels = labels[-1, :]
+
         if len(labels.shape) == 1:
             labels = labels[np.newaxis]
 
-        if self.predict_last_frame_only:
-            labels = labels[0, :]
-
-        return (features, labels, annotations)
+        # Some data might be removed once loaded due to NaN values with no padding or imputing, as such we want to not try to extract those frames.
+        # print(window.shape[0], window[-1], features.shape, labels.shape)
+        # indices_greater_than_frame = np.argwhere(window >= features.shape[0])
+        # if indices_greater_than_frame.shape[0] > 0:
+        #     window_cap = indices_greater_than_frame[0]
+        #     print("Limiting indices used as frames removed during feature extraction", window_cap)
+        #     return (features[window[:window_cap], :], labels[window[:window_cap], :], annotations)
+        
+        return (features, labels, seq_length, annotations)
 
 class PointingDatasetBuilder():
     FRAME_COUNT = "Total Frames"
@@ -118,17 +124,19 @@ class PointingDatasetBuilder():
                 pass
 
             if window_size == -1 and resample == 1:
-                sliding_windows.extend([(trial_key, trial_file, np.arange(450), trial_annotations)])
+                sliding_windows.extend([(trial_key, trial_file, np.arange(length), trial_annotations)])
                 continue
 
             windows = []
-            all_possible_sliding_windows = sliding_window_view(np.arange(450), window_size*resample if window_size > 0 else 450 // resample)
+            all_possible_sliding_windows = sliding_window_view(np.arange(length), window_size*resample if window_size > 0 else length)
             for i in range(resample):
                 step = 1 if window_size == -1 else (window_size*resample)-(window_overlap*resample)
-                windows.append(all_possible_sliding_windows[::step, i::resample])
+                sw = all_possible_sliding_windows[::step, i::resample]
+                for j in range(sw.shape[0]):
+                    windows.append(sw[j])
                 # print(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
-            windows = np.concatenate(windows, axis=0)
-            windows = [(trial_key, trial_file, windows[i, :], trial_annotations) for i in range(windows.shape[0]) if first_pointing_frame-50 < windows[i, -1] and last_pointing_frame > windows[i, 0]]
+            # windows = np.concatenate(windows, axis=0)
+            windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if first_pointing_frame < w[-1] and last_pointing_frame > w[0]]
             sliding_windows.extend(windows)
             # break
         # print(sliding_windows[0:4])
@@ -156,10 +164,9 @@ class PointingDatasetBuilder():
     #             json.dump(annotation_json, annotation_file)
 
     # ideally want to adjust the window_overlap if not outputting just the final frame
-    def __init__(self, dir: str, annotations_file: str, input_features: Callable[[pd.DataFrame], np.ndarray], output_features: Callable[[pd.DataFrame], np.ndarray], output_last_frame_only: bool = False, window_size = 50, window_overlap = 1, cache_limit = 1024):
+    def __init__(self, dir: str, annotations_file: str, feature_extractor: Callable[[pd.DataFrame], np.ndarray], output_last_frame_only: bool = False, window_size = 50, window_overlap = 1, cache_limit = 1024):
         super().__init__()
-        self.input_features = input_features
-        self.output_features = output_features
+        self.feature_extractor = feature_extractor
         self.output_last_frame_only = output_last_frame_only
         self.sample_rates = set()
         self.windows = []
@@ -191,7 +198,7 @@ class PointingDatasetBuilder():
             print("No resampling given, manually calling")
             self.windows = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap)
         
-        return PointingDataset(self.windows, self.input_features, self.output_features, self.output_last_frame_only, self.cache_limit)
+        return PointingDataset(self.windows, self.feature_extractor, self.output_last_frame_only, self.cache_limit)
 
 
     
