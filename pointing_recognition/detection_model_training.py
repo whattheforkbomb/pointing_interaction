@@ -219,10 +219,33 @@ def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir, padding):
 
 def pad(df, window_size):
     padding = np.zeros((window_size-df.shape[0], df.shape[1]))
-    padding.fill(-1000)
+    padding.fill(-5)
     return pd.concat([df, pd.DataFrame(padding, columns=df.columns.copy())], ignore_index=True, axis=0)
 
-def get_features(dataframe, features, nan_strategy = "SKIP", window_size = 450):
+def get_features(dataframe, infeatures, outfeatures, nan_strategy = "SKIP", window_size = 450):
+    features_in_dataset = [f for f in infeatures if f in dataframe]
+    missing_features = list(set(infeatures) - set(features_in_dataset))
+    
+    # TODO: Make sure to record any cases where data is gap-filled or removed...
+    extracted_infeatures = dataframe.loc[:, features_in_dataset]
+    if len(missing_features) > 0:
+        extracted_infeatures[missing_features] = np.zeros((dataframe.shape[0], len(missing_features)))
+
+    if extracted_infeatures.shape[0] < window_size:
+        extracted_infeatures = pad(extracted_infeatures, window_size)
+
+    if "SKIP" in nan_strategy:
+        extracted_infeatures = pad(extracted_infeatures.loc[~extracted_infeatures[features].isnull().any(axis=1), features], window_size)
+    elif "FORWARD_FILL" == nan_strategy:
+        pass
+    
+    float64_cols = list(extracted_infeatures.select_dtypes(include='float64'))
+    if len(float64_cols) > 0:
+        extracted_infeatures[float64_cols] = extracted_infeatures.loc[:, float64_cols].astype('float32')
+        
+    return extracted_infeatures.loc[:, features].values
+
+def get_input_features(dataframe, features, nan_strategy = "SKIP", window_size = 450):
     features_in_dataset = [f for f in features if f in dataframe]
     missing_features = list(set(features) - set(features_in_dataset))
     

@@ -59,8 +59,8 @@ class PointingDataset(Dataset):
             if len(self.loaded_data_frames) > self.cache_limit:
                 self.loaded_data_frames.popitem(False)
 
+        features = self.input_extractor(sample_dataframe)
         sample_data = sample_dataframe.loc[window, :]
-        features = self.input_extractor(sample_data)
         labels = self.output_extractor(sample_data)
         if len(labels.shape) == 1:
             labels = labels[np.newaxis]
