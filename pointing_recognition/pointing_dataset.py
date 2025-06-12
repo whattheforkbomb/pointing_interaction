@@ -35,7 +35,7 @@ class PointingDataset(Dataset):
         stratified_train_test_split = StratifiedShuffleSplit(1, train_size=train_ratio, random_state=31415926)
         train, test = next(stratified_train_test_split.split(np.zeros(len(self.data)), np.array([get_stratification_fields(sample[-1]) for sample in self.data])))
 
-        stratified_train_validation_split = StratifiedShuffleSplit(1, train_size=train_ratio, random_state=31415926)
+        stratified_train_validation_split = StratifiedShuffleSplit(1, train_size=validation_ratio, random_state=31415926)
         train, validate = next(stratified_train_validation_split.split(np.zeros(len(train)), np.array([get_stratification_fields(self.data[i][-1]) for i in train])))
 
         return (train, validate, test)
@@ -116,9 +116,13 @@ class PointingDatasetBuilder():
             # make sure that we adjust the start of the sliding windows to ensure that at least one window contains hold_phase frames
             if hold_phase < resample:
                 pass
-            
-            all_possible_sliding_windows = sliding_window_view(np.arange(length), window_size*resample) # [::window_size-window_overlap, ::resample]
+
+            if window_size == -1 and resample == 1:
+                sliding_windows.extend([(trial_key, trial_file, np.arange(450), trial_annotations)])
+                continue
+
             windows = []
+            all_possible_sliding_windows = sliding_window_view(np.arange(450), window_size*resample if window_size > 0 else 450 // resample)
             for i in range(resample):
                 step = 1 if window_size == -1 else (window_size*resample)-(window_overlap*resample)
                 windows.append(all_possible_sliding_windows[::step, i::resample])

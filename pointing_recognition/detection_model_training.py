@@ -18,15 +18,15 @@ from pointing_dataset import PointingDataset, PointingDatasetBuilder
 ## Torch ML
 ### Model
 import torch
-from torch.autograd import Variable
+from torch import LongTensor, FloatTensor
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
+from torch.autograd import Variable
 from torch.utils.data import DataLoader
-# from torch.utils.data import Dataset, DataLoader, random_split, TensorDataset
 
 ### Training
 import torch.optim as optim
-# from torch.utils.tensorboard import SummaryWriter
 
 # TODO:
 # - define the different models we want to train for both detection of pointing gestures and for prediction of pointing direction.
@@ -103,7 +103,7 @@ class TCNPointingClassifier(nn.Module):
         print(f"Data passed into TCN{x.shape}")
         return self.decoder(self.dropout(self.network(x)[:, :, -1]))
 
-def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, timestamp):
+def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, timestamp, padded_data = False):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
         print('  batch {} loss: {}'.format(i+1, last_loss))
@@ -123,6 +123,16 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
         for i, data in enumerate(training_loader):
             # Every data instance is an input + label pair
             inputs, labels, _ = data
+            # if padded_data:
+            #     # seq_lengths = LongTensor(zip(list(map(len, inputs)), [len(inputs[0][0]) for x in range(len(inputs))]))
+            #     seq_lengths = LongTensor([[np.sum(x.numpy()[:,0] != -1000), len(x[0])] for x in inputs])
+            #     seq_tensor = Variable(torch.zeros((len(inputs), seq_lengths.max(), len(inputs[0][0])))).float()
+            #     for idx, (seq, seqlen) in enumerate(zip(inputs, seq_lengths)):
+            #         print(seq_tensor.numpy().shape, seqlen.numpy().shape, seq.numpy().shape)
+            #         seq_tensor[idx, :seqlen[0], :] = FloatTensor(seq.float())
+            #     seq_lengths, perm_idx = seq_lengths.sort(0, descending=True)
+            #     inputs = seq_tensor[perm_idx]
+                # inputs = pack_padded_sequence(inputs, seq_lengths.cpu().numpy(), batch_first=True)
             inputs = inputs.to("cuda:0")
             labels = labels.to("cuda:0")
             # print(f"inputs nan: {torch.isnan(inputs).any()}, {torch.isnan(labels).any()}")
@@ -132,7 +142,9 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
 
             # Make predictions for this batch
             outputs = model(inputs)
-
+            # unpack your output if required
+            # if padded_data:
+            #     outputs, input_sizes = pad_packed_sequence(outputs, batch_first=True)
             # Compute the loss and its gradients
             loss = loss_fn(outputs, labels)
             loss.backward()
@@ -158,7 +170,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
 
     return last_loss
 
-def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
+def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir, padding):
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     # writer = SummaryWriter('runs/fashion_trainer_{}'.format(timestamp))
     EPOCHS = 20
@@ -170,7 +182,7 @@ def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
-        avg_loss = train_one_epoch(epoch_number, loss_fn, datasets[0], optimizer, model, checkpoint_dir, timestamp)
+        avg_loss = train_one_epoch(epoch_number, loss_fn, datasets[0], optimizer, model, checkpoint_dir, timestamp, padding)
 
         running_vloss = 0.0
         # Set the model to evaluation mode, disabling dropout and using population
@@ -205,7 +217,12 @@ def train_model(model, datasets, loss_fn, optimizer, checkpoint_dir):
             model_path = f'{model.name}-{timestamp}-{epoch_number}.pt'
             torch.save(model.state_dict(), join(checkpoint_dir, model_path))
 
-def get_features(dataframe, features):
+def pad(df, window_size):
+    padding = np.zeros((window_size-df.shape[0], df.shape[1]))
+    padding.fill(-1000)
+    return pd.concat([df, pd.DataFrame(padding, columns=df.columns.copy())], ignore_index=True, axis=0)
+
+def get_features(dataframe, features, nan_strategy = "SKIP", window_size = 450):
     features_in_dataset = [f for f in features if f in dataframe]
     missing_features = list(set(features) - set(features_in_dataset))
     
@@ -214,17 +231,27 @@ def get_features(dataframe, features):
     if len(missing_features) > 0:
         extracted_features[missing_features] = np.zeros((dataframe.shape[0], len(missing_features)))
 
+    if extracted_features.shape[0] < window_size:
+        extracted_features = pad(extracted_features, window_size)
+
+    if "SKIP" in nan_strategy:
+        extracted_features = pad(extracted_features.loc[~extracted_features[features].isnull().any(axis=1), features], window_size)
+    elif "FORWARD_FILL" == nan_strategy:
+        pass
+    
     float64_cols = list(extracted_features.select_dtypes(include='float64'))
     if len(float64_cols) > 0:
         extracted_features[float64_cols] = extracted_features.loc[:, float64_cols].astype('float32')
+        
+    return extracted_features.loc[:, features].values
 
-    # 1000 picked as not presently a valid value in our dataset
-    return extracted_features[features].values #.fillna().values
-
-def get_output_features(dataframe, features):
+def get_output_features(dataframe, features, infeatures, nan_strategy = "SKIP", window_size = 450):
+    # print(features)
     extracted_features = dataframe.loc[:, features]
     
     if "POINTING_PHASE" in features:
+        if "SKIP" in nan_strategy:
+            extracted_features = pad(extracted_features.loc[~dataframe[[f for f in infeatures if f in dataframe]].isnull().any(axis=1), features], window_size)
         phase = extracted_features.loc[:, "POINTING_PHASE"].values
         extracted_features.drop("POINTING_PHASE", axis=1, inplace=True)
         encoded_phase = np.zeros((extracted_features.shape[0], 3))
@@ -232,6 +259,11 @@ def get_output_features(dataframe, features):
         encoded_phase[(phase[:] == "START_PHASE"), 1] = True
         encoded_phase[(phase[:] == "HOLD_PHASE"), 2] = True
         extracted_features[["POINTING_PHASE NULL", "POINTING_PHASE START", "POINTING_PHASE HOLD"]] = encoded_phase
+
+    # print(extracted_features.shape)
+    if extracted_features.shape[0] < window_size:
+        extracted_features = pad(extracted_features, window_size)
+    # print(extracted_features.shape)
     
     return extracted_features.values
 
@@ -264,10 +296,13 @@ def main():
     print(f"Using {len(input_features)} input features")
 
     output_features = []
-    if args.output_features and isfile(args.output_features):
-        with open(args.output_features, 'r') as output_features_file:
-           for line in output_features_file:
-                output_features.append(line.rstrip("\n"))
+    if args.output_features :
+        if isfile(args.output_features):
+            with open(args.output_features, 'r') as output_features_file:
+                for line in output_features_file:
+                        output_features.append(line.rstrip("\n"))
+        else:
+            print("Unable to locate output features file")
     # print(output_features)
     if args.export_dir is None:
         print("Export dir not given.")
@@ -287,7 +322,7 @@ def main():
     output_channels = 3
 
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
-    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, input_features), lambda df: get_output_features(df, output_features), args.predict_last_frame_only, window_size, window_overlap, args.cache_limit)
+    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, input_features, "SKIP"), lambda df: get_output_features(df, output_features, input_features, "SKIP"), args.predict_last_frame_only, window_size, window_overlap, args.cache_limit)
     if args.resample:
         dataset_builder = dataset_builder.resample(args.resample)
         print(f"r: {args.resample}, windows:", len(dataset_builder.windows))
@@ -322,7 +357,7 @@ def main():
     train_indices, validation_indices, test_indices = dataset.split_dataset(0.8, 0.8, [
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],
-        lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
+        # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
     ])
 
     # print(train_indices[0])
@@ -338,7 +373,7 @@ def main():
     # model.to("cuda:0")
     loss = torch.nn.CrossEntropyLoss()
     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-    train_model(model, (train_loader, validation_loader), loss, optimiser, args.export_dir)
+    train_model(model, (train_loader, validation_loader), loss, optimiser, args.export_dir, True)
     # train_one_epoch(0, loss, train_loader, optimiser, model)
 
     hipfire_eval = {
