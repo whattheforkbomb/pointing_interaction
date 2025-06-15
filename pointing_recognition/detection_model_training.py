@@ -339,7 +339,7 @@ def main():
             exit()
         last_trained_model_dir = join(args.export_dir, last_trained_model_dir[0])
 
-        checkpoint_path = sorted([d for d in listdir(last_trained_model_dir) if d.endswith(".pt")], reverse=True)
+        checkpoint_path = sorted([d for d in listdir(last_trained_model_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]), reverse=True)
         if len(checkpoint_path) < 1:
             print("No prior checkpoint exists, will create new dir for output.")
             empty_model_dir = last_trained_model_dir
@@ -377,7 +377,7 @@ def main():
         exit(1)
 
     # meta_params
-    epoch_count = 50 # This a meta param?
+    epoch_count = 100 # This a meta param?
     batch_size = args.batch_size # This a meta param?
     window_size = -1
     window_overlap = 10
