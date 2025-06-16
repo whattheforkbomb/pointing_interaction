@@ -132,15 +132,6 @@ def vectorised_dot(x, y):
     unit_x = x / norm_x
     unit_y = y / norm_y
     d = np.clip(np.sum(unit_x * unit_y, axis=1), -1.0, 1.0)
-    # size = x.shape[0]
-    # if size != y.shape[0]:
-    #     return None
-    # d = np.zeros(size)
-    # d[:] = np.nan
-    # for i in range(size):
-    #     x_norm = x[i] / np.linalg.norm(x[i])
-    #     y_norm = y[i] / np.linalg.norm(y[i])
-    #     d[i] = np.clip(np.dot(x_norm, y_norm))
     return d
 
 def get_vector_cosine(x, y):
@@ -192,44 +183,6 @@ def get_midpoint(out, data_frame, point_0, point_1):
     out[:, 2] = (p0[2] + p1[2]) / 2
     return True
 
-# From copilot
-# def get_cosine_in_plane(vectors_a, vectors_b, plane="XY"):
-    # """
-    # Calculate the cosine of the angle between two vectors projected onto a specified plane.
-
-    # Args:
-    #     vectors_a (np.ndarray): Array of shape (N, 3) representing the first set of vectors.
-    #     vectors_b (np.ndarray): Array of shape (N, 3) representing the second set of vectors.
-    #     plane (str): The plane onto which to project the vectors ("XY", "XZ", or "YZ").
-
-    # Returns:
-    #     np.ndarray: Array of shape (N,) containing the cosine of the angle between the vectors in the specified plane.
-    # """
-    # # Project vectors onto the specified plane
-    # if plane == "XY":
-    #     vectors_a[:, 2] = 0  # Zero out the Z-component
-    #     vectors_b[:, 2] = 0
-    # elif plane == "XZ":
-    #     vectors_a[:, 1] = 0  # Zero out the Y-component
-    #     vectors_b[:, 1] = 0
-    # elif plane == "YZ":
-    #     vectors_a[:, 0] = 0  # Zero out the X-component
-    #     vectors_b[:, 0] = 0
-    # else:
-    #     raise ValueError("Invalid plane specified. Choose from 'XY', 'XZ', or 'YZ'.")
-
-    # # Normalize the projected vectors
-    # norm_a = np.linalg.norm(vectors_a, axis=1, keepdims=True)
-    # norm_b = np.linalg.norm(vectors_b, axis=1, keepdims=True)
-    # unit_a = vectors_a / norm_a
-    # unit_b = vectors_b / norm_b
-
-    # # Compute the dot product of the normalized vectors
-    # dot_product = np.sum(unit_a * unit_b, axis=1)
-
-    # # Clip the dot product to avoid numerical issues and return the cosine
-    # return np.rad2deg(np.arccos(np.clip(dot_product, -1.0, 1.0)))
-
 def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
     if x_axis is None or y_axis is None or z_axis is None:
         return None
@@ -248,8 +201,6 @@ def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
 def get_joint_joint_distance(out, joint_frame, joint_0, joint_1, normalised_to = None):
     p0_labels = [f"{joint_0} {axis}" for axis in ["X", "Y", "Z"]] if joint_0 is not None else []
     p1_labels = [f"{joint_1} {axis}" for axis in ["X", "Y", "Z"]] if joint_1 is not None else []
-    # duration = joint_frames.shape[0]
-    # print(f"Getting Joint Distance: {point_0}, {point_1}")
     for joint_label in set(p0_labels) | set(p1_labels):
         if joint_label not in joint_frame:
             out[:] = np.nan
@@ -274,12 +225,9 @@ def get_plane_normal(out, joint_frame, origin, joint_0, joint_1):
     pitch = np.nan
     p0 = joint_frame[[f"{origin} {axis}" for axis in ["X", "Y", "Z"]]].values
     v1 = joint_frame[[f"{joint_0} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
-    # p1 = p1 / np.linalg.norm(p1)
     v2 = joint_frame[[f"{joint_1} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
-    # p2 = p2 / np.linalg.norm(p2)
     normal = np.cross(v1, v2)
     normal = normal / np.linalg.norm(normal, axis=1, keepdims=True)
-    # print((origin, joint_0, joint_1), normal)
     yaw, pitch = get_vector_orientation(normal)
     out[:, 0:3] = normal
     out[:, 3] = yaw
@@ -307,7 +255,6 @@ def get_body_derived_axis_vectors(joint_frame, points_on_plane, y_axis_points):
     z_axis[:, 3] = z_axis_yaw
     z_axis[:, 4] = z_axis_pitch
 
-    # print(np.linalg.norm(x_axis[0,0:3]), np.linalg.norm(y_axis[0,0:3]), np.linalg.norm(z_axis[0,0:3]))
     return x_axis, y_axis, z_axis
 
 def get_vector_cosine_from_angles(a, b):
@@ -324,13 +271,6 @@ def get_ray_accuracy(out, err, data, metadata, ray_origin, ray_direction, ray_ke
     pointing_region = ((data.index >= metadata.pointing_start[0]) & (data.index < metadata.pointing_hold[1]))
     pointing_frame = data.loc[pointing_region]
 
-    # get body_plane_axis
-    # axis_labels = ["X", "Y", "Z", "YAW", "PITCH"]
-    # sagittal_axis = pointing_frame[[f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
-    # transverse_axis = pointing_frame[[f"TRANSVERSE_AXIS {a}" for a in axis_labels]].to_numpy()
-    # frontal_axis = pointing_frame[[f"FRONTAL_AXIS {a}" for a in axis_labels]].to_numpy()
-    # body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
-    
     # get rays
     ray_to_target = np.zeros((pointing_frame.shape[0], 5)) 
     cast_ray = np.zeros((pointing_frame.shape[0], 5)) 
@@ -339,10 +279,10 @@ def get_ray_accuracy(out, err, data, metadata, ray_origin, ray_direction, ray_ke
     if not target_ray_computed or not cast_ray_computed:
         err.append(f"Unable to compute rays to get accuracy for {ray_key} (target: {target_ray_computed}, cast: {cast_ray_computed})")
         return False
+    
     # calc accuracy
     out[pointing_region, 0:5] = cast_ray
     out[pointing_region, 5] = get_vector_cosine(ray_to_target[:,0:3], cast_ray[:,0:3])
-    # out[pointing_region, 6] = ray_to_target[:, 3] - cast_ray[:, 3] if metadata.hand == "LEFT" else cast_ray[:, 3] - ray_to_target[:, 3]
     out[pointing_region, 6] = cast_ray[:, 3] - ray_to_target[:, 3]
     out[pointing_region, 7] = cast_ray[:, 4] - ray_to_target[:, 4]
 
@@ -500,7 +440,6 @@ class TrialAugmenter():
             f"{trial_metadata.augmented_fname}"
         )
         if not isfile(augmented_trial_path):
-            # console.print(f"[orange]Augmented trial not found: {trial_metadata.participant} - {trial_metadata.augmented_fname}[/orange]")
             return None
         
         augmented_trial = pd.read_csv(augmented_trial_path, index_col=0)
@@ -534,7 +473,6 @@ class TrialAugmenter():
     def augment(self, trial_metadata):
         trial = self.get_recording(trial_metadata)
         augmented_trial = self.get_augmented_trial(trial_metadata)
-        # print(trial_metadata.participant, trial_metadata.condition, trial_metadata.idx)
 
         # skip if no need to reprocess
         if augmented_trial is not None and self.force_augmentation is None:
@@ -550,7 +488,6 @@ class TrialAugmenter():
             trial.drop([c for c in augmented_trial.columns if c in trial], axis=1, inplace=True)
             augmented_trial = pd.concat([trial, augmented_trial], axis=1)
         errors = []
-        # print(trial)
         
         # Process augmentations
         for k, augmentation in self.augmentations:
@@ -559,10 +496,7 @@ class TrialAugmenter():
         old_cols = set(augmented_trial.columns.tolist())
         augmented_trial, err = TrialAugmenter.remove_unused(augmented_trial, trial, trial_metadata, True)
         new_cols = set(augmented_trial.columns.tolist())
-        cols_diff = old_cols.difference(new_cols)
-        # print(f"removed: {cols_diff}, {len(old_cols)} vs {len(new_cols)}")
         errors += err
-        # print(trial)
 
         # Save
         if augmented_trial is not None:
@@ -635,7 +569,6 @@ class TrialAugmenter():
             left_side_key = "ON_HAND"
             right_side_key = "OFF_HAND"
 
-        # print(f"Forearms: L-{left_found}\n{left_forearm},\nR-{right_found}\n{right_forearm}")
         mean_forearm = np.nanmean(np.column_stack((pointing_forearm, non_pointing_forearm)), axis=1)
         if "MEAN_FOREARM_LENGTH" not in augmented_trial or force_augmentation:
             features.append(pd.DataFrame(mean_forearm, index=augmented_trial.index.copy(), columns=["MEAN_FOREARM_LENGTH"]))
@@ -717,14 +650,15 @@ class TrialAugmenter():
             if "Tobii3-Set-L2-R2 - 1 X" in augmented_trial:
                 tobii_1_4 = (augmented_trial[[f"Tobii3-Set-L2-R2 - 1 {j}" for j in axis_labels]].values + augmented_trial[[f"Tobii3-Set-L2-R2 - 4 {j}" for j in axis_labels]].values) / 2
                 tobii_3_6 = (augmented_trial[[f"Tobii3-Set-L2-R2 - 3 {j}" for j in axis_labels]].values + augmented_trial[[f"Tobii3-Set-L2-R2 - 6 {j}" for j in axis_labels]].values) / 2
-                # print("Tobii marker arrays", tobii_1_4.shape, tobii_3_6.shape)
+
                 line_to_eye = tobii_1_4 - tobii_3_6
-                # print(tobii_1_4, tobii_3_6, line_to_eye)
                 line_to_eye = line_to_eye / np.linalg.norm(line_to_eye, axis=1, keepdims=True)
                 line_to_eye = line_to_eye*20
+
                 cyclops = (tobii_3_6 + line_to_eye) - torso
                 cyclops = np.einsum('nij,nj->ni', body_plane_rotation_matrix, cyclops)
                 cyclops = cyclops / position_scaler[:, None]
+
                 features.append(pd.DataFrame(cyclops, index=augmented_trial.index.copy(), columns=[f"CYCLOPS {axis}" for axis in axis_labels]))
             if f"CYCLOPS X" in augmented_trial:
                 augmented_trial.drop([f"CYCLOPS {a}" for a in axis_labels], axis=1, inplace=True)
@@ -746,8 +680,6 @@ class TrialAugmenter():
 
             return True
         
-        # out: [yaw, pitch, vector_cosine]
-        # Normalised should be a rotation matrix, or set of points to derive one...
         def get_joint_angles(out, joint_frame, origin_0, origin_1, joint_0, joint_1, transposed, inverse_yaw, abs_yaw):
             for joint_label in set([j for j in [origin_0, origin_1, joint_0, joint_1] if j is not None]):
                 if f"{joint_label} X" not in joint_frame:
@@ -755,7 +687,6 @@ class TrialAugmenter():
                     return False
             
             normalise_0 = True
-            # print(f"{origin_0}-{f'{origin_0} X' in joint_frame}", f"{origin_1}-{f'{origin_1} X' in joint_frame}", f"{joint_0}-{f'{joint_0} X' in joint_frame}", f"{joint_1}-{f'{joint_1} X' in joint_frame}")
             v_0 = np.zeros((joint_frame.shape[0], 5))
             if origin_0 is not None:
                 get_vector(v_0, joint_frame, origin_0, joint_0, transposed, invert_about_transverse=inverse_yaw)
@@ -782,7 +713,7 @@ class TrialAugmenter():
             out[:, 1] = v_0[:,4] - v_1[:,4]
             out[:, 2] = get_vector_cosine(v_0[:,0:3], v_1[:,0:3])
             return True
-        # print(augmented_trial.columns.tolist())
+
         features = [augmented_trial]
 
         if metadata.hand == "RIGHT":
@@ -810,7 +741,6 @@ class TrialAugmenter():
         right_hand_rotation_matrix = get_axis_rotation_matrix(right_hand_axis[1], right_hand_axis[2], right_hand_axis[0])
 
         joint_angle_labels = ["YAW", "PITCH", "VECTOR_COSINE"]
-        # sagittal_axis = augmented_trial.loc[:, [f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
 
         # joint angles
         for label, origin_0, origin_1, joint_0, joint_1, axis, abs_yaw in [
@@ -820,7 +750,6 @@ class TrialAugmenter():
             # Yaw is shoulder flexion, pitch is abduction, cosine is angle between upper arm and transverse axis
             (f"{left_side_key}_SHOULDER_FLEXION", f"{left_side_key}_SHOULDER", f"{left_side_key}_SHOULDER", f"{right_side_key}_SHOULDER", f"{left_side_key}_ELBOW", None, False),
             (f"{right_side_key}_SHOULDER_FLEXION", f"{right_side_key}_SHOULDER", f"{right_side_key}_SHOULDER", f"{left_side_key}_SHOULDER", f"{right_side_key}_ELBOW", None, False),
-            # TODO: Cosines look good, but not 100% certain on the yaw and pitch, might be a case of argument order or axis order for rotation matrix...
             # Taking values from non-normalised positions as computing with respect to different coord axis.
             (f"{left_side_key}_WRIST_FLEXION", "l_hand", "LH_LWristIn", "l_larm", "LH_LHandIn", left_forearm_rotation_matrix, False),
             (f"{right_side_key}_WRIST_FLEXION", "r_hand", "RH_RWristIn", "r_larm", "RH_RHandIn", right_forearm_rotation_matrix, False),
@@ -895,7 +824,6 @@ class TrialAugmenter():
         return (pd.concat(features, axis=1), [])
     
     def ray_alignment(augmented_trial, recording, metadata, force_augmentation):
-        # TODO: Do we need to invert for left handed pointing?
         axis_labels = ["X", "Y", "Z"]
         joint_angle_labels = ["YAW", "PITCH", "VECTOR_COSINE"]
         pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
@@ -974,7 +902,6 @@ class TrialAugmenter():
             ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
-            # ray_accuracy_computed = get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key, invert_about_transverse = metadata.hand == "LEFT")
             ray_accuracy_computed = get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key)
             ray_accuracy[pointing_region, :] = cast_ray
             features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{ray_key} {a}" for a in ray_labels]))
@@ -997,7 +924,6 @@ class TrialAugmenter():
             ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
-            # ray_accuracy_computed = get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key, invert_about_transverse = metadata.hand == "LEFT")
             ray_accuracy_computed = get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key)
             ray_accuracy[pointing_region, :] = cast_ray
             features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{ray_key} {a}" for a in ray_labels]))
@@ -1020,7 +946,6 @@ class TrialAugmenter():
             ray_accuracy_computed = ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
-            # ray_accuracy_computed = get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key, invert_about_transverse = metadata.hand == "LEFT")
             get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key)
             ray_accuracy[pointing_region, :] = cast_ray
             features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{ray_key} {a}" for a in ray_labels]))
@@ -1043,7 +968,6 @@ class TrialAugmenter():
             ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
-            # ray_accuracy_computed = get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key, invert_about_transverse = metadata.hand == "LEFT")
             ray_accuracy_computed = get_ray_accuracy(cast_ray, errors, pointing_frame, metadata, ray_origin, ray_direction, ray_key)
             ray_accuracy[pointing_region, :] = cast_ray
             features.append(pd.DataFrame(ray_accuracy, index=augmented_trial.index.copy(), columns=[f"{ray_key} {a}" for a in ray_labels]))
@@ -1064,13 +988,6 @@ class TrialAugmenter():
             pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
             pointing_frame = augmented_trial.loc[pointing_region]
             
-            # get axis
-            axis_labels = ["X", "Y", "Z"]
-            # sagittal_axis = pointing_frame[[f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
-            # transverse_axis = pointing_frame[[f"TRANSVERSE_AXIS {a}" for a in axis_labels]].to_numpy()
-            # frontal_axis = pointing_frame[[f"FRONTAL_AXIS {a}" for a in axis_labels]].to_numpy()
-            # body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
-
             # get ray
             ray = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray.fill(np.nan)
@@ -1097,18 +1014,10 @@ class TrialAugmenter():
             pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
             pointing_frame = augmented_trial.loc[pointing_region]
             
-            # get axis
-            # axis_labels = ["X", "Y", "Z"]
-            # sagittal_axis = pointing_frame[[f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
-            # transverse_axis = pointing_frame[[f"TRANSVERSE_AXIS {a}" for a in axis_labels]].to_numpy()
-            # frontal_axis = pointing_frame[[f"FRONTAL_AXIS {a}" for a in axis_labels]].to_numpy()
-            # body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
-
             # get ray
             ray = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray.fill(np.nan)
             cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
-            # ray_accuracy_computed = get_unit_vector(cast_ray, pointing_frame, ray_origin, ray_direction, body_plane_rotation_matrix, invert_about_transverse = metadata.hand == "LEFT")
             ray_accuracy_computed = get_unit_vector(cast_ray, pointing_frame, ray_origin, ray_direction)
             ray[pointing_region, :] = cast_ray
             features.append(pd.DataFrame(ray, index=augmented_trial.index.copy(), columns=[f"{ray_key} {a}" for a in ray_labels]))
@@ -1130,18 +1039,10 @@ class TrialAugmenter():
             pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
             pointing_frame = augmented_trial.loc[pointing_region]
             
-            # get axis
-            # axis_labels = ["X", "Y", "Z"]
-            # sagittal_axis = pointing_frame[[f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
-            # transverse_axis = pointing_frame[[f"TRANSVERSE_AXIS {a}" for a in axis_labels]].to_numpy()
-            # frontal_axis = pointing_frame[[f"FRONTAL_AXIS {a}" for a in axis_labels]].to_numpy()
-            # body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
-
             # get ray
             ray = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray.fill(np.nan)
             cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
-            # ray_accuracy_computed = get_unit_vector(cast_ray, pointing_frame, ray_origin, ray_direction, body_plane_rotation_matrix, invert_about_transverse = metadata.hand == "LEFT")
             ray_accuracy_computed = get_unit_vector(cast_ray, pointing_frame, ray_origin, ray_direction)
             ray[pointing_region, :] = cast_ray
             features.append(pd.DataFrame(ray, index=augmented_trial.index.copy(), columns=[f"{ray_key} {a}" for a in ray_labels]))
@@ -1163,18 +1064,10 @@ class TrialAugmenter():
             pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
             pointing_frame = augmented_trial.loc[pointing_region]
             
-            # get axis
-            # axis_labels = ["X", "Y", "Z"]
-            # sagittal_axis = pointing_frame[[f"SAGITTAL_AXIS {a}" for a in axis_labels]].to_numpy()
-            # transverse_axis = pointing_frame[[f"TRANSVERSE_AXIS {a}" for a in axis_labels]].to_numpy()
-            # frontal_axis = pointing_frame[[f"FRONTAL_AXIS {a}" for a in axis_labels]].to_numpy()
-            # body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
-
             # get ray
             ray = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray.fill(np.nan)
             cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
-            # ray_accuracy_computed = get_unit_vector(cast_ray, pointing_frame, ray_origin, ray_direction, body_plane_rotation_matrix, invert_about_transverse = metadata.hand == "LEFT")
             ray_accuracy_computed = get_unit_vector(cast_ray, pointing_frame, ray_origin, ray_direction)
             ray[pointing_region, :] = cast_ray
             features.append(pd.DataFrame(ray, index=augmented_trial.index.copy(), columns=[f"{ray_key} {a}" for a in ray_labels]))
@@ -1373,12 +1266,11 @@ class TrialAugmenter():
                         #   This change will keep the positive values, and 180 as ahead of the user, but change the left hand side to continue ascending (180 -> 270)
                         if field == "YAW" and val < 0: 
                             val = 360+val
-                            # print("Update YAW", val)
                         vals[:, i] = val
                         skip = False
                         if augmented_field_name in augmented_trial:
                             augmented_trial.drop(augmented_field_name, axis=1, inplace=True)
-                # target_df[augmented_field_name] = vals[:]
+
                 if not skip:
                     target_df = pd.DataFrame(vals, index=augmented_trial.index.copy(), columns = [f"{field_prefix}_CENTRE {field}" for field in fields])
                     target_dfs.append(target_df) 
@@ -1398,7 +1290,7 @@ class TrialAugmenter():
                         target_dfs.append(pd.DataFrame(subtarget, index = augmented_trial.index.copy(), columns = [f"ACTIVE_LED {a}" for a in ["X", "Y", "Z"]]))
                         if f"ACTIVE_LED X" in augmented_trial:
                             augmented_trial.drop([f"ACTIVE_LED {a}" for a in ["X", "Y", "Z"]], axis=1, inplace=True)
-        # print(target_df)
+
         return (pd.concat(target_dfs, axis=1), [])
 
 
@@ -1457,10 +1349,6 @@ while not meta_valid:
         meta_provided = False
     else:
         meta_valid = True
-
-
-# TODO:
-# - Verify labels with metadata json files (should be the same regions...)
 
 ## Run augmentation
 meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadata.METADATA_COLS)
