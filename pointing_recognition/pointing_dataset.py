@@ -1,7 +1,8 @@
 ## Data
+import json
+import itertools
 from os import listdir
 from os.path import isfile, isdir, join
-import json
 from typing import Callable
 import pandas as pd
 import numpy as np
@@ -13,7 +14,7 @@ import torch
 from torch.utils.data import Dataset
 from torchvision.transforms import Compose, ToTensor
 # from torch.utils 
-from sklearn.model_selection import StratifiedShuffleSplit
+from sklearn.model_selection import StratifiedShuffleSplit, LeavePGroupsOut
 
 class PointingDataset(Dataset):
     def __init__(self, data: list, feature_extractor: Callable[[pd.DataFrame], np.ndarray], predict_last_frame_only: bool, cache_limit: int = 1024):
@@ -24,7 +25,7 @@ class PointingDataset(Dataset):
         self.cache_limit = cache_limit
 
     # want to split data to ensure equal ratio of given class between train and test sets.
-    def split_dataset(self, train_ratio, validation_ratio, stratification_field_extractors):
+    def tvt_split_dataset(self, train_ratio, validation_ratio, stratification_field_extractors):
         def get_stratification_fields(sample):
             strat = []
             for sfe in stratification_field_extractors:
@@ -38,6 +39,77 @@ class PointingDataset(Dataset):
         train, validate = next(stratified_train_validation_split.split(np.zeros(len(train)), np.array([get_stratification_fields(self.data[i][-1]) for i in train])))
 
         return (train, validate, test)
+    
+    def cv_split_dataset(self, folds, lpocv_field_extractors, truncate=None):
+        def get_leavepout_fields(sample):
+            strat = []
+            for lfe in lpocv_field_extractors:
+                strat.append(lfe(sample))
+            return (strat, "_".join(strat))
+        
+        prng = np.random.RandomState(628318)
+        
+        truncated_samples = {}
+        groups = {}
+        fields = []
+        for sample in range(len(self.data)):
+            field_keys, merged_field = get_leavepout_fields(self.data[sample][-1])
+
+            if truncate is not None and truncate[1](self.data[sample][-1]):
+                    truncated_samples[merged_field] = truncated_samples.get(merged_field, []) + [sample]
+            else:
+                groups[merged_field] = groups.get(merged_field, []) + [sample]
+
+            for i, field in enumerate(field_keys):
+                if len(fields) < i+1:
+                    fields.append([])
+                if field not in fields[i]:
+                    fields[i].append(field)
+        fields = [(len(f) // folds, f) for f in fields]
+        
+        print(f"  | Getting LPOCV Folds\n    |{'\n    |'.join([f' P Groups To Leave-Out: {c}, Fields: [\n    |   {g}\n    | ]' for c, g in [(count, "\n    |   ".join(grp)) for count, grp in fields]])}")
+
+        if truncate is not None:
+            truncated_indices = []
+            for k in groups.keys():
+                if k not in truncated_samples:
+                    group_size = len(groups[k])
+                    truncated_samples[k] = prng.choice(groups[k], size=int(group_size*truncate[0]), replace=False)
+                else:
+                    group_size = len(groups[k])
+                    presampled_count = len(truncated_samples[k])
+                    target_size = int((group_size + presampled_count)*truncate[0])
+                    truncated_samples[k] = np.array(truncated_samples[k])
+                    if presampled_count < target_size:
+                        truncated_samples[k] = np.concatenate([truncated_samples[k], prng.choice(groups[k], size=target_size-presampled_count, replace=False)])
+                truncated_indices.append(truncated_samples[k])
+            truncated_indices = np.concatenate(truncated_indices)
+            truncated_indices = np.unique(truncated_indices)
+        else:
+            truncated_samples = groups
+            truncated_indices = np.arange(len(self.data))
+
+        train_validate_folds = []
+        remaining_fields = [[f for f in group] for _, group in fields]
+        for f_idx in range(folds):
+            validation_fields = []
+            val_groups = set()
+            for g_idx in range(len(remaining_fields)):
+                prefixes = [] if g_idx == 0 else [v for _, v in fields[:g_idx]]
+                suffixes = [v for _, v in fields[g_idx+1:]] if g_idx < len(fields)-1 else []
+                validation_fields.append([])
+                for _ in range(np.min([fields[g_idx][0], len(remaining_fields[g_idx])])):
+                    p_idx = prng.randint(0, len(remaining_fields[g_idx]))
+                    p = [remaining_fields[g_idx].pop(p_idx)]
+                    val_groups = val_groups | set(["_".join(g) for g in itertools.product(*prefixes, p, *suffixes)])
+                    validation_fields[g_idx].append(p)
+
+            validate = [indices for k, indices in truncated_samples.items() if k in val_groups]  
+            validate = np.concatenate(validate)
+            train = truncated_indices[~np.isin(truncated_indices, validate)]
+            train_validate_folds.append((train.copy(), validate.copy(), validation_fields))
+
+        return train_validate_folds
 
     def __len__(self):
         # need to return the length of the dataset
@@ -84,6 +156,8 @@ class PointingDatasetBuilder():
     DOMINANT_HAND = "Dominant Hand"
     PONTING_FRAME = "Pointing Frames"
     FIRST_POINTING_FRAME = "First Pointing Frame"
+    CLUSTER = "CLUSTER"
+    PARTICIPANT = "PARTICIPANT"
 
     @staticmethod
     def __fetchtrials__(data_dir: str, annotations_file: str):
@@ -98,14 +172,7 @@ class PointingDatasetBuilder():
         if data_annotations is None:
             return None
         
-        trials = {k: (join(data_dir, k), data_annotations[k]) for k in listdir(data_dir)}
-
-        # Fetch annotations for trials, e.g. hold frames, total length, sample rate, behaviour.
-        #   Ideally data is in a separate file, or stored in file name.
-        # With this data we can then:
-        #   - Update structure based on resampling and such, with each element being the 'code' for how to extract the data from the file
-        #   - Ensure data is split evenly based on given class (e.g. train, test, and val subsets have same ratio of trials for different behaviours)
-
+        trials = {k: (join(data_dir, k), data_annotations[k] | {PointingDatasetBuilder.CLUSTER: data_annotations[k][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: k.split('_')[0]}) for k in listdir(data_dir)}
         return trials
     
     @staticmethod
@@ -142,27 +209,6 @@ class PointingDatasetBuilder():
         # print(sliding_windows[0:4])
         return sliding_windows
     
-    # @staticmethod
-    # def generate_annotations_file(trials, annotations: Callable[[pd.DataFrame], dict], output_file: str):
-    #     if len(trials) < 1:
-    #         return False
-        
-    #     annotation_json = {}
-    #     for key, trial_path in trials.items():
-    #         if not isfile(trial_path):
-    #             annotation_json[key] = { "Error": f"Unable to locate file: {trial_path}" }
-    #             continue
-            
-    #         trial = pd.read_csv(trial_path)
-    #         try:
-    #             annotation_json[key] = annotations(trial) | {"FILE": trial_path}
-    #         except:
-    #             print(f"Unable to process trial: {key}")
-        
-    #     if len(annotation_json) > 0:
-    #         with open(output_file, 'w') as annotation_file:
-    #             json.dump(annotation_json, annotation_file)
-
     # ideally want to adjust the window_overlap if not outputting just the final frame
     def __init__(self, dir: str, annotations_file: str, feature_extractor: Callable[[pd.DataFrame], np.ndarray], output_last_frame_only: bool = False, window_size = 50, window_overlap = 1, cache_limit = 1024):
         super().__init__()
@@ -199,6 +245,3 @@ class PointingDatasetBuilder():
             self.windows = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap)
         
         return PointingDataset(self.windows, self.feature_extractor, self.output_last_frame_only, self.cache_limit)
-
-
-    
