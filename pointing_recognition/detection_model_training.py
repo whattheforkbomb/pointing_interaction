@@ -330,7 +330,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         return grid
 
     # meta_params
-    epoch_count = 10
+    epoch_count = 15
     hyperparams = {}
     default_hyperparams = {}
     
@@ -402,7 +402,10 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             hp.get("window_size", -1), 
             hp.get("window_overlap", 0), 
             dataset_args.cache_limit
-        ).build()
+        )
+        if dataset_args.resample:
+            dataset = dataset.resample(dataset_args.resample)
+        dataset = dataset.build()
 
         # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
         cv_folds = dataset.cv_split_dataset(
