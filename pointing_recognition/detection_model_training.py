@@ -190,13 +190,14 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
 
     return np.mean(losses)
 
-def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, padding, epoch_count = 20, last_checkpoint_path = None):
+def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, padding, epoch_count = 20, last_checkpoint_path = None, plot_dir = None, epsilon = None):
     first_epoch_num = 0
     if last_checkpoint_path is not None:
         checkpoint_dir = dirname(last_checkpoint_path)
         first_epoch_num = int(basename(last_checkpoint_path)[7:-3]) + 1
 
     best_vloss = 1_000_000.
+    last_vloss = []
     for epoch_number in range(first_epoch_num, epoch_count):
         print(f'  | EPOCH {epoch_number}/{epoch_count}')
 
@@ -208,6 +209,10 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
         model.eval()
         running_vloss = 0.0
 
+        cm = {
+            "ACTUAL": [],
+            "PREDICITION": []
+        }
         # Disable gradient computation and reduce memory consumption.
         with torch.no_grad(), Progress() as p_bar:
             v_task = p_bar.add_task(f"    | Evaluating Model On Validation Data.", total=len(datasets[1]))
@@ -222,28 +227,48 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
                 if padding:
                     voutputs = voutputs.view(-1, voutputs.size(-1))
                     vlabels = vlabels[:, :voutputs.size(0), :].view(-1)
+                    voutputs_list = torch.argmax(voutputs.to("cpu"), dim=1).numpy().tolist()
+                    vlabels_list = vlabels.to("cpu").numpy().tolist()
+                else:
+                    voutputs_list = torch.argmax(voutputs.to("cpu"), dim=2).numpy().tolist()
+                    vlabels_list = vlabels.view(-1).to("cpu").numpy().tolist()
                 vloss = loss_fn(voutputs, vlabels)
                 running_vloss += vloss.item()
                 p_bar.advance(v_task, advance=1)
+                
+                cm["ACTUAL"].extend(vlabels_list)
+                cm["PREDICTION"].extend(voutputs_list)
         
         avg_vloss = running_vloss / (i + 1)
         print(f'    | LOSS - training: {avg_loss:.6f}, validation: {avg_vloss:.6f}')
+        
 
         if checkpoint_dir is not None:
             with open(join(checkpoint_dir, f'VLoss.csv'), 'a') as validation_logs:
                 validation_logs.write(f"E{epoch_number},{avg_vloss:.6f}\n")
 
         # Track best performance, and save the model's state
-        if checkpoint_dir is not None and avg_vloss < best_vloss:
+        if avg_vloss < best_vloss:
             best_vloss = avg_vloss
-            old_checkpoints = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]))
-            if len(old_checkpoints) > 3:
-                for old_chkpt in old_checkpoints[:-3]:
-                    remove(join(checkpoint_dir, old_chkpt))
-            model_path = f'model-V{epoch_number}.pt'
-            torch.save(model.state_dict(), join(checkpoint_dir, model_path))
-            
-    return avg_vloss, checkpoint_dir
+            if plot_dir is not None:
+                plot_stats({"Overall": cm}, ["NULL", "START", "HOLD"], None, None, plot_dir, epoch_number)
+
+            if checkpoint_dir is not None:
+                old_checkpoints = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]))
+                if len(old_checkpoints) > 3:
+                    for old_chkpt in old_checkpoints[:-3]:
+                        remove(join(checkpoint_dir, old_chkpt))
+                model_path = f'model-V{epoch_number}.pt'
+                torch.save(model.state_dict(), join(checkpoint_dir, model_path))
+                    
+        last_vloss.append(avg_vloss)
+        if len(last_vloss) > 5:
+            last_vloss = last_vloss[1:6]
+            if best_vloss - np.nanmin(last_vloss) < epsilon:
+                print(f"    | Early Exit, None of the last 5 runs have improved on the best loss by more than {epsilon}.")
+                break
+
+    return best_vloss, checkpoint_dir
 
 # How to extract features and labels from the data
 def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", expected_sequence_length = None):
@@ -368,7 +393,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
                 validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
 
-                v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count)
+                v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon)
                 cv_loss.append(v_loss)
             avg_cv_loss = np.nanmean(cv_loss)
             with open(hpg_log_file, 'a') as hpg_log:
@@ -469,7 +494,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
 
     return hyperparams
 
-def plot_stats(cms, classes, tloss, vloss, output_dir):
+def plot_stats(cms, classes, tloss, vloss, output_dir, idx=None):
     ## Plotting confusion matrix
     fig, axes = plt.subplots(ncols=len(cms), figsize=(16,9))
     fig.suptitle("Behaviour Confusion Matrices")
@@ -480,9 +505,12 @@ def plot_stats(cms, classes, tloss, vloss, output_dir):
         conf_mat.plot(ax=axes[i])
         axes[i].set_title("Outstretched")
 
-    fig.savefig(join(output_dir, "ConfusionMatrix.png"))
+    fig.savefig(join(output_dir, f"ConfusionMatrix{'' if idx is None else f'-{idx}'}.png"))
     plt.close(fig)
 
+    if tloss is None or vloss is None:
+        return
+    
     fig, axes = plt.subplots(ncols=2, figsize=(16,9))
     fig.suptitle("Training Loss")
     tloss = tloss.groupby("Epoch")
@@ -506,7 +534,7 @@ def plot_stats(cms, classes, tloss, vloss, output_dir):
     axes[1].set_title("Validation loss per Epoch")
     axes[1].set_xlabel("Epoch")
     axes[1].set_ylabel("Loss")
-    fig.savefig(join(output_dir, "Losses.png"))
+    fig.savefig(join(output_dir, f"Losses{'' if idx is None else f'-{idx}'}.png"))
     plt.close(fig)
 
 def main():
@@ -682,7 +710,7 @@ def main():
     epoch_count = 100
 
     if not skip_training:
-        _, output_dir = train_model(model, (train_loader, validation_loader), loss, optimiser, checkpoint_dir, padding, epoch_count = epoch_count, last_checkpoint_path=checkpoint_path)
+        _, output_dir = train_model(model, (train_loader, validation_loader), loss, optimiser, checkpoint_dir, padding, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir)
     else:
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")
@@ -752,7 +780,7 @@ def main():
     classes = ["NULL", "START", "HOLD"]
     batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
     validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
-    plot_stats([cm], classes, batch_losses, validation_losses, output_dir)
+    plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval}, classes, batch_losses, validation_losses, output_dir)
 
 if __name__ == '__main__':
     main()
