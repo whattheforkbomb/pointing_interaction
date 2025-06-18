@@ -9,6 +9,7 @@ import json
 import matplotlib
 matplotlib.use('agg')
 import matplotlib.pyplot as plt
+from torchsummary import summary
 
 ## Data
 from os.path import isfile, isdir, join, dirname, basename
@@ -55,6 +56,7 @@ class LSTMPointingClassifier(nn.Module):
         self.num_layers = lstm_layers
         self.name = "LSTM"
         
+        print(input_size, hidden_size, lstm_layers)
         self.lstm = nn.LSTM(input_size=input_size, hidden_size=hidden_size,
                             num_layers=lstm_layers, batch_first=True, device=device, bidirectional=False, dropout=dropout)
         
@@ -328,6 +330,58 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             else:
                 grid.append(input_features)
         return grid
+    
+    def search_grid(grid, last_grid_idx, best_loss, default_hyperparams, grid_name):
+        hyperparams = None
+        for hpg_idx, hp in enumerate(grid[last_grid_idx:]):
+            print(f"    | Hyper-Params: {hp}")
+            hp = hp | default_hyperparams
+            dataset = PointingDatasetBuilder(
+                dataset_args.training_data_dir, 
+                dataset_args.annotations_file, 
+                lambda df: get_features(df, hp["input_features"], output_features, nan_strategy, expected_sequence_length), 
+                dataset_args.predict_last_frame_only, 
+                hp.get("window_size", -1), 
+                hp.get("window_overlap", 0), 
+                dataset_args.cache_limit
+            )
+            if dataset_args.resample:
+                dataset = dataset.resample(dataset_args.resample)
+            dataset = dataset.build()
+
+            # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
+            cv_folds = dataset.cv_split_dataset(
+                5, 
+                [
+                    lambda a: a[PointingDatasetBuilder.PARTICIPANT],
+                    lambda a: a[PointingDatasetBuilder.CLUSTER]
+                ], 
+                (0.2, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] != "OUTSTRETCHED" and a[PointingDatasetBuilder.BEHAVIOUR_INFO][0] != "OCCLUDED")
+            )
+
+            cv_loss = []
+            for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
+                print(f"    |\n    | Leave P Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})")
+
+                model = make_model(hp)
+                optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
+                train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
+                validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
+
+                v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count)
+                cv_loss.append(v_loss)
+            avg_cv_loss = np.nanmean(cv_loss)
+            with open(hpg_log_file, 'a') as hpg_log:
+                hpg_log.write(f"{hpg_idx},{avg_cv_loss}\n")
+
+            if avg_cv_loss < best_loss:
+                print(f"    | New Optimal {grid_name} Identified (Last Best: {best_loss:.4f} Vs New Best: {avg_cv_loss:.4f})")
+                best_loss = avg_cv_loss
+                hyperparams = {k: v for k, v in hp.items()}
+                hyperparam_file = join(checkpoint_dir, f"{grid_name}.json")
+                with open(hyperparam_file, 'w') as hpf:
+                    json.dump(hyperparams, hpf)
+        return hyperparams
 
     # meta_params
     epoch_count = 10
@@ -372,78 +426,88 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         # make_model = lambda hp: LSTMPointingClassifier(*(hp | {"device": "cuda"}))
 
     best_validation_loss = 1_000_000
+    last_grid_idx=0
+    features_file = join(checkpoint_dir, "features.json")
+    hyperparams_file = join(checkpoint_dir, "hyperparams.json")
     hpg_file = join(checkpoint_dir, "hyperparam_grid.json")
     hpg_log_file = join(checkpoint_dir, "hyperparam_grid.log")
-    last_grid_idx=0
+    fg_log_file = join(checkpoint_dir, "features_grid.log")
+    
     if isfile(hpg_file):
         hyperparam_grid = {}
         with open(hpg_file, 'r') as hpg_json:
             hyperparam_grid = json.load(hpg_json)
-
-        if isfile(hpg_log_file):
-            hpg_logs = pd.read_csv(hpg_log_file, index_col=0, names=["vloss"])["vloss"].values
-            best_validation_loss = np.nanmin(hpg_logs)
-            last_grid_idx = hpg_logs.shape[0]
     else:
         with open(hpg_file, 'w') as hpg_json:
             json.dump(hyperparam_grid, hpg_json, cls=json_serialize)
+
+    if isfile(fg_log_file):
+        fg_logs = pd.read_csv(fg_log_file, index_col=0, names=["vloss"])["vloss"].values
+        best_validation_loss = np.nanmin(fg_logs)
+        last_grid_idx = fg_logs.shape[0]
+        with open(features_file) as f_file:
+            optimal_input_features = json.load(f_file)["input_features"]
+
+    feature_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product(hyperparam_grid["input_features"], *[[v[0]] for k, v in hyperparam_grid.items() if k != "input_features"])]
+    print(f"  | Performing Feature Optimisation (n={len(feature_grid)})")
+    oif = search_grid(feature_grid, last_grid_idx, best_validation_loss, default_hyperparams, "features")
+    if oif is not None:
+        optimal_input_features = oif["input_features"]
+
+    if isfile(hpg_log_file):
+        hpg_logs = pd.read_csv(hpg_log_file, index_col=0, names=["vloss"])["vloss"].values
+        best_validation_loss = np.nanmin(hpg_logs)
+        last_grid_idx = hpg_logs.shape[0]
+        with open(hyperparams_file) as f_file:
+            hyperparams = json.load(f_file)    
     
-    hyperparam_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product(*hyperparam_grid.values())]
-
+    hyperparam_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product([optimal_input_features], *[v for k, v in hyperparam_grid.items() if k != "input_features"])]
     print(f"  | Performing Hyper-parameter Optimisation (n={len(hyperparam_grid)})")
-    for hpg_idx, hp in enumerate(hyperparam_grid[last_grid_idx:]):
-        print(f"    | Hyper-Params: {hp}")
-        hp = hp | default_hyperparams
-        dataset = PointingDatasetBuilder(
-            dataset_args.training_data_dir, 
-            dataset_args.annotations_file, 
-            lambda df: get_features(df, hp["input_features"], output_features, nan_strategy, expected_sequence_length), 
-            dataset_args.predict_last_frame_only, 
-            hp.get("window_size", -1), 
-            hp.get("window_overlap", 0), 
-            dataset_args.cache_limit
-        )
-        if dataset_args.resample:
-            dataset = dataset.resample(dataset_args.resample)
-        dataset = dataset.build()
-
-        # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
-        cv_folds = dataset.cv_split_dataset(
-            5, 
-            [
-                lambda a: a[PointingDatasetBuilder.PARTICIPANT],
-                lambda a: a[PointingDatasetBuilder.CLUSTER]
-            ], 
-            (0.2, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] != "OUTSTRETCHED" and a[PointingDatasetBuilder.BEHAVIOUR_INFO][0] != "OCCLUDED")
-        )
-
-        cv_loss = []
-        for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
-            print(f"    |\n    | Leave P Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})")
-
-            model = make_model(hp)
-            optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-            train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
-            validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
-
-            v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count)
-            cv_loss.append(v_loss)
-        avg_cv_loss = np.nanmean(cv_loss)
-        with open(hpg_log_file, 'a') as hpg_log:
-            hpg_log.write(f"{hpg_idx},{avg_cv_loss}\n")
-
-        if avg_cv_loss < best_validation_loss:
-            print(f"    | New Optimal HyperParameters Identified (Last Best: {best_validation_loss:.4f} Vs New Best: {avg_cv_loss:.4f})")
-            best_validation_loss = avg_cv_loss
-            hyperparams = {k: v for k, v in hp.items()}
-            hyperparam_file = join(checkpoint_dir, "param.json")
-            with open(hyperparam_file, 'w') as hpf:
-                json.dump(hyperparams, hpf)
-        
-        # if hpg_idx > 2:
-        #     break
+    hp = search_grid(hyperparam_grid, last_grid_idx, best_validation_loss, default_hyperparams, "hyperparams")
+    if hp is not None:
+        hyperparams = hp
 
     return hyperparams
+
+def plot_stats(cms, classes, tloss, vloss, output_dir):
+    ## Plotting confusion matrix
+    fig, axes = plt.subplots(ncols=len(cms), figsize=(16,9))
+    fig.suptitle("Behaviour Confusion Matrices")
+    
+    for i, k in enumerate(cms.keys()):
+        conf_mat = confusion_matrix(cms[k]["ACTUAL"], cms[k]["PREDICTION"])
+        conf_mat = ConfusionMatrixDisplay(conf_mat, display_labels=classes)
+        conf_mat.plot(ax=axes[i])
+        axes[i].set_title("Outstretched")
+
+    fig.savefig(join(output_dir, "ConfusionMatrix.png"))
+    plt.close(fig)
+
+    fig, axes = plt.subplots(ncols=2, figsize=(16,9))
+    fig.suptitle("Training Loss")
+    tloss = tloss.groupby("Epoch")
+    batch_count = 0
+    batches = []
+    losses = []
+    for e, l in tloss:
+        batches.append(l["Batch"].values)
+        losses.append(np.array([f"{e}_{b}" for b in l["Loss"].values.tolist()]))
+        if batch_count == 0:
+            batch_count = l.shape[0]
+    batches = np.concatenate(batches, axis=1)
+    losses = np.concatenate(losses, axis=1)
+    axes[0].plot(batches, losses, label = e)
+    axes[0].set_title(f"Training loss per 100 batches (n={batch_count})")
+    axes[0].set_xlabel("Batch")
+    axes[0].set_ylabel("Loss")
+    axes[0].legend()
+
+    axes[1].plot(vloss["Epoch"].values, vloss["Loss"])
+    axes[1].set_title("Validation loss per Epoch")
+    axes[1].set_xlabel("Epoch")
+    axes[1].set_ylabel("Loss")
+    fig.savefig(join(output_dir, "Losses.png"))
+    plt.close(fig)
 
 def main():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
@@ -483,9 +547,11 @@ def main():
             # empty_model_dir = last_trained_model_dir
             checkpoint_path = None
         else:
-            checkpoint_path = join(last_trained_model_dir, checkpoint_path[0])
+            checkpoint_path = join(checkpoint_dir, checkpoint_path[0])
 
-    hyperparams = None
+    # if empty_model_dir:
+    #     rmdir(empty_model_dir)
+
     if checkpoint_dir is not None:
         args_file = join(checkpoint_dir, "args.txt")
         args = parser.parse_args([f'@{args_file}'])
@@ -493,9 +559,6 @@ def main():
         if isfile(hyperparam_file):
             with open(hyperparam_file, 'r') as hpf:
                 hyperparams = json.load(hpf)
-    
-    # if empty_model_dir:
-    #     rmdir(empty_model_dir)
 
     input_features = []
     if args.input_features and isfile(args.input_features):
@@ -517,6 +580,16 @@ def main():
         parser.print_help()
         exit(1)
 
+    hyperparams = {
+        "input_features": input_features,
+        "output_channels": 3,
+        "hidden_size": 16,
+        "lstm_layers": 16,
+        "fcn_layers": 2,
+        "fcn_width": 15,
+    }
+    print(hyperparams)
+    
     expected_sequence_length = 450 // args.resample if args.resample else 450
     architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
     nan_strategy = "SKIP" if architecture == "LSTM" else "FFILL" # None
@@ -574,7 +647,7 @@ def main():
     # print(f"Missing Data Analysis | Padded Trials: {padded_trials} ({padded_trials/len(dataset):.5f}%), NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%, NaN Frame Percentage by Feature:\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
     # exit()
 
-    train_indices, validation_indices, test_indices = dataset.split_dataset(0.8, 0.8, [
+    train_indices, validation_indices, test_indices = dataset.tvt_split_dataset(0.8, 0.8, [
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],
         # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
@@ -586,10 +659,13 @@ def main():
 
     match architecture:
         case "LSTM":
-            model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_state_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
+            model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
         case "TCN":
             model = TCNPointingClassifier([len(hyperparams["input_features"]), len(input_features) // 2, len(input_features) // 4, output_channels], hyperparams["kernel_size"], 0.2, 'cuda')
             # model = TCNPointingClassifier([window_size, window_size // 2, window_size // 4, output_channels], kernel_size, 0.2, 'cuda')
+
+    print(f"  | {architecture} Model created with following HyperParams:\n{'\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])}")
+    # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
 
     if checkpoint_path is not None:
         model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
@@ -620,6 +696,11 @@ def main():
         "ACTUAL": []
     }
     outstretched_eval = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
+    
+    cm = {
         "PREDICTION": [],
         "ACTUAL": []
     }
@@ -659,6 +740,8 @@ def main():
                 case "HIP-FIRE":
                     hipfire_eval["ACTUAL"].extend(tlabels_list)
                     hipfire_eval["PREDICTION"].extend(toutputs_list)
+            cm["ACTUAL"].extend(tlabels_list)
+            cm["PREDICTION"].extend(toutputs_list)
 
             running_tloss += tloss
             p_bar.advance(t_task, advance=1)
@@ -666,49 +749,10 @@ def main():
     average_test_loss = running_tloss / (i+1)
     print(f"    | Loss - test: {average_test_loss:.6f}")
 
-    ## Plotting confusion matrix
     classes = ["NULL", "START", "HOLD"]
-    fig, axes = plt.subplots(ncols=3, figsize=(16,9))
-    fig.suptitle("Behaviour Confusion Matrices")
-    
-    outstretched_cm = confusion_matrix(outstretched_eval["ACTUAL"], outstretched_eval["PREDICTION"])
-    outstretched_cm = ConfusionMatrixDisplay(outstretched_cm, display_labels=classes)
-    outstretched_cm.plot(ax=axes[0])
-    axes[0].set_title("Outstretched")
-
-    proximal_cm = confusion_matrix(proximal_eval["ACTUAL"], proximal_eval["PREDICTION"])
-    proximal_cm = ConfusionMatrixDisplay(proximal_cm, display_labels=classes)
-    proximal_cm.plot(ax=axes[1])
-    axes[1].set_title("Proximal")
-
-    hipfire_cm = confusion_matrix(hipfire_eval["ACTUAL"], hipfire_eval["PREDICTION"])
-    hipfire_cm = ConfusionMatrixDisplay(hipfire_cm, display_labels=classes)
-    hipfire_cm.plot(ax=axes[2])
-    axes[2].set_title("Hip-Fire")
-
-    fig.savefig(join(output_dir, "ConfusionMatrix.png"))
-    plt.close(fig)
-
-    fig, axes = plt.subplots(ncols=2, figsize=(16,9))
-    fig.suptitle("Training Loss")
-    
     batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
-    batch_losses = batch_losses.groupby("Epoch")
     validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
-
-    for e, l in batch_losses:
-        axes[0].plot(l["Batch"].values, l["Loss"].values, label = e)
-    axes[0].set_title(f"Training loss per 100 batches (n={batch_size})")
-    axes[0].set_xlabel("Batch")
-    axes[0].set_ylabel("Loss")
-    axes[0].legend()
-
-    axes[1].plot(validation_losses["Epoch"].values, validation_losses["Loss"])
-    axes[1].set_title("Validation loss per Epoch")
-    axes[1].set_xlabel("Epoch")
-    axes[1].set_ylabel("Loss")
-    fig.savefig(join(output_dir, "Losses.png"))
-    plt.close(fig)
+    plot_stats([cm], classes, batch_losses, validation_losses, output_dir)
 
 if __name__ == '__main__':
     main()
