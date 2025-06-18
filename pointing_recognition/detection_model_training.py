@@ -101,38 +101,46 @@ class TCNBlockLayer(nn.Module):
     '''
     def __init__(self, in_channels, out_channels, kernel_size, stride, dilation, padding, dropout = 0.3, device='cpu'):
         super().__init__()
-        self.pad = torch.nn.ZeroPad2d((padding, 0, 0, 0))
-        self.conv1 = nn.Conv2d(in_channels, out_channels, (1, kernel_size), stride=stride, padding=0, dilation=dilation, device=device)
-        self.conv2 = nn.Conv2d(out_channels, out_channels, (1, kernel_size), stride=stride, padding=0, dilation=dilation, device=device)
+        self.pad = torch.nn.ZeroPad1d((padding, 0))
+        self.conv1 = nn.Conv1d(in_channels, out_channels, kernel_size, stride, padding, dilation)
+        self.conv2 = nn.Conv1d(out_channels, out_channels, kernel_size, stride, dilation)
         self.relu = nn.ReLU()
         self.dropout = nn.Dropout(dropout)
         self.net = nn.Sequential(self.pad, self.conv1, self.relu, self.dropout, self.pad, self.conv2, self.relu, self.dropout)
-        self.downsample = nn.Conv1d(in_channels, out_channels, 1, device=device) if in_channels != out_channels else None
+        # self.downsample = nn.Conv1d(in_channels, out_channels, 1, device=device) if in_channels != out_channels else None
+        print(f"L1: ({in_channels}, {out_channels}), L2: ({out_channels}, {out_channels})")
+
+    def init_weights(self):
+        self.conv1.weight.data.normal_(0, 0.01)
+        self.conv2.weight.data.normal_(0, 0.01)
+        # if self.downsample is not None:
+        #     self.downsample.weight.data.normal_(0, 0.01)
 
     def forward(self, x):
-        out = (self.net(x).unsqueeze(2)).squeeze(2)
-        res = x if self.downsample is None else self.downsample(x)
-        return self.relu(out + res)
+        print(f"TCN Tensor shape: {x.shape}")
+        # out = (self.net(x).unsqueeze(2)).squeeze(2)
+        out = self.net(x)
+        # res = x if self.downsample is None else self.downsample(x)
+        return self.relu(out)
 
 class TCNPointingClassifier(nn.Module):
-    def __init__(self, num_channels, kernel_size, dropout, device):
+    def __init__(self, in_channels, out_channels, depth, kernel_size, device, dilation_base=2, residual_blocks=False, one_by_one_conv=False, dropout=0.2):
         super().__init__()
         self.name = "TCN"
         layers = []
-        num_levels = len(num_channels)-1
-        for i in range(num_levels):
-            dilation_size = 2 ** i
-            in_channels = num_channels[i]
-            out_channels = num_channels[i+1]
-            layers += [TCNBlockLayer(in_channels, out_channels, kernel_size, stride=1, dilation=dilation_size,
-                                     padding=(kernel_size-1) * dilation_size, dropout=dropout)]
+        for i in range(depth):
+            dilation_size = dilation_base ** i
+            padding = (kernel_size-1) * dilation_size
+            layer_out = in_channels-padding if i < depth-1 else out_channels
+            print(f"Block-{i}, in_channels: {in_channels}, dilation: {dilation_size}, kernel: {kernel_size}, padding: {padding}")
+            layers.append(TCNBlockLayer(in_channels, layer_out, kernel_size, stride=1, dilation=dilation_size,
+                                     padding=padding, dropout=dropout))
         
         self.dropout = nn.Dropout(dropout)
-        self.decoder = nn.Linear(num_channels[-1], 1, device=device)
+        self.decoder = nn.Linear(layer_out, 3, device=device)
         self.network = nn.Sequential(*layers)
 
     def forward(self, x):
-        print(f"Data passed into TCN{x.shape}")
         return self.decoder(self.dropout(self.network(x)[:, :, -1]))
 
 def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, padded_data = False):
@@ -159,7 +167,10 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
             optimizer.zero_grad()
 
             # Make predictions for this batch
-            outputs = model(inputs, seq_lengths if padded_data else None)
+            if padded_data:
+                outputs = model(inputs, seq_lengths)
+            else:
+                outputs = model(inputs)
 
             # unpack output if required (derived from copilot generated code)
             if padded_data:
@@ -220,7 +231,10 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
                 vinputs = vinputs.to("cuda:0")
                 vlabels = vlabels.to("cuda:0")
 
-                voutputs = model(vinputs, vseq_lengths if padding else None)
+                if padding:
+                    voutputs = model(vinputs, vseq_lengths)
+                else:
+                    voutputs = model(vinputs)
 
                 # excluding padded data from loss calcs (derived from copilot generated code)
                 if padding:
@@ -290,14 +304,31 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
     shape_logs.append(f"Original dataframe shape {filtered_dataframe.shape}")
     features_in_dataset = [f for f in in_features if f in filtered_dataframe]
 
+    # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
+    if "POINTING_PHASE" in out_features:
+        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values
+        shape_logs.append(f"output length prior to dataframe {phase.shape}")
+        encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
+        encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
+        encoded_phase[(phase[:] == "START_PHASE")] = 1
+        encoded_phase[(phase[:] == "HOLD_PHASE")] = 2
+        output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
+    else:
+        output_frame = filtered_dataframe.loc[:, out_features]
+    shape_logs.append(f"output frame shape {phase.shape}")
+
     # How to deal with frames containing NaN values:
     if nan_strategy is not None:
         if "SKIP" in nan_strategy: 
             # Skip the frames with NaN data
             filtered_dataframe = filtered_dataframe.loc[~filtered_dataframe[features_in_dataset].isnull().any(axis=1), :]
         elif "FORWARD_FILL" == nan_strategy:
-            # Fill the missing frames with the previous valid value. TODO: How to resolve if no valid value from the beginning, backfill?
-            pass
+            # Fill the missing frames with the previous valid value.
+            # TODO: Make sure to record any cases where data is gap-filled or removed...
+            if np.any(filtered_dataframe.isnull()):
+                filtered_dataframe = filtered_dataframe.ffill(axis=0, inplace=False)
+            if np.any(filtered_dataframe.isnull()):
+                filtered_dataframe = filtered_dataframe.bfill(axis=0, inplace=False)
 
         shape_logs.append(f"dataframe shape post nan frame removal {filtered_dataframe.shape}")
 
@@ -321,22 +352,11 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
         input_frame[float64_cols] = input_frame.loc[:, float64_cols].astype('float32')
 
     shape_logs.append(f"input frame shape post float64 => float32 conversion {input_frame.shape}")
-
-    # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
-    if "POINTING_PHASE" in out_features:
-        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values
-        shape_logs.append(f"output length prior to dataframe {phase.shape}")
-        encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
-        encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
-        encoded_phase[(phase[:] == "START_PHASE")] = 1
-        encoded_phase[(phase[:] == "HOLD_PHASE")] = 2
-        output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
-    else:
-        output_frame = filtered_dataframe.loc[:, out_features]
-    shape_logs.append(f"output frame shape {phase.shape}")
     
     if input_frame.shape[0] != output_frame.shape[0]:
         print(f"Somehow the features ({input_frame.shape[0]}) and labels ({output_frame.shape[0]}) dataframes have different lengths... raw frame: {dataframe.shape}, filtered frame: {filtered_dataframe.shape}", "\n".join(shape_logs))
+
+    # print(input_frame.dtypes, output_frame.dtypes)
 
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
@@ -357,12 +377,12 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
     def search_grid(grid, last_grid_idx, best_loss, default_hyperparams, grid_name):
         hyperparams = None
         for hpg_idx, hp in enumerate(grid[last_grid_idx:]):
-            print(f"    | Hyper-Params: {hp}")
             hp = hp | default_hyperparams
+            print(f"    | Hyper-Params: {hp}")
             dataset = PointingDatasetBuilder(
                 dataset_args.training_data_dir, 
                 dataset_args.annotations_file, 
-                lambda df: get_features(df, hp["input_features"], output_features, nan_strategy, expected_sequence_length), 
+                lambda df: get_features(df, hp["input_features"], output_features, nan_strategy, hp.get("window_size", expected_sequence_length)), 
                 dataset_args.predict_last_frame_only, 
                 hp.get("window_size", -1), 
                 hp.get("window_overlap", 0), 
@@ -441,12 +461,16 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             # parameter - ((sample_ranges), num_samples)
             "input_features": input_feature_grid,
             "window_overlap": prng.choice(np.arange(4, 50, dtype=int), size=8, replace=False).tolist(),
-            "window_size": prng.choice(np.arange(4, 150, dtype=int), size=16, replace=False).tolist(),
+            "window_size": prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 20, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(),
             "kernel_size": prng.choice(np.arange(2, 8, dtype=int), size=4, replace=False).tolist(),
             "dilation_base": list(range(1,4)),
+            "depth": list(range(1,5)),
+            "residual_blocks": [False],
+            "one_by_one_conv": [False],
         }
         nan_strategy = "FFILL"
-        # make_model = lambda hp: LSTMPointingClassifier(*(hp | {"device": "cuda"}))
+        make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["output_channels"], hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
+        padding = False
 
     best_validation_loss = 1_000_000
     last_grid_idx=0
@@ -623,6 +647,12 @@ def main():
     nan_strategy = "SKIP" if architecture == "LSTM" else "FFILL" # None
     batch_size = args.batch_size # This a meta param?
 
+    if architecture == "TCN":
+        if "Frame" in input_features:
+            input_features.remove("Frame")
+        if "Time" in input_features:
+            input_features.remove("Time")
+
     if checkpoint_dir is None:
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         checkpoint_dir = join(args.export_dir, f'{timestamp}-{architecture}')
@@ -640,7 +670,7 @@ def main():
     output_length = hyperparams.get("output_length", -1)
     
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
-    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, hyperparams["input_features"], output_features, nan_strategy, expected_sequence_length), args.predict_last_frame_only, hyperparams.get("window_size", -1), hyperparams.get("window_overlap", 0), args.cache_limit)
+    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, hyperparams["input_features"], output_features, nan_strategy, hyperparams.get("window_size", expected_sequence_length)), args.predict_last_frame_only, hyperparams.get("window_size", -1), hyperparams.get("window_overlap", 0), args.cache_limit)
     if args.resample:
         dataset_builder = dataset_builder.resample(args.resample)
     dataset = dataset_builder.build()
@@ -688,9 +718,10 @@ def main():
     match architecture:
         case "LSTM":
             model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
+            padding = True
         case "TCN":
-            model = TCNPointingClassifier([len(hyperparams["input_features"]), len(input_features) // 2, len(input_features) // 4, output_channels], hyperparams["kernel_size"], 0.2, 'cuda')
-            # model = TCNPointingClassifier([window_size, window_size // 2, window_size // 4, output_channels], kernel_size, 0.2, 'cuda')
+            model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["out_channels"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
+            padding = False
 
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
@@ -705,7 +736,6 @@ def main():
         # loss weighted based on distribution of frames for each pointing phase (majority of data is NULL phase)
         loss = torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array([0.4717283951, 1, 1.2], dtype=np.float32), device='cuda'))
     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-    padding = True
 
     epoch_count = 100
 
@@ -744,7 +774,10 @@ def main():
             tinputs = tinputs.to("cuda:0")
             tlabels = tlabels.to("cuda:0")
 
-            toutputs = model(tinputs, tseq_lengths if padding else None)
+            if padding:
+                toutputs = model(tinputs, tseq_lengths)
+            else:
+                toutputs = model(tinputs)
 
             # excluding padded frames from loss calc if needed (derived from copilot generated code) and deriving labels for behaviour confusion matrices
             if padding:
