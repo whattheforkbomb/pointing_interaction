@@ -9,7 +9,7 @@ import json
 import matplotlib
 matplotlib.use('agg')
 import matplotlib.pyplot as plt
-from torchsummary import summary
+# from torchsummary import summary
 
 ## Data
 from os.path import isfile, isdir, join, dirname, basename
@@ -56,7 +56,6 @@ class LSTMPointingClassifier(nn.Module):
         self.num_layers = lstm_layers
         self.name = "LSTM"
         
-        print(input_size, hidden_size, lstm_layers)
         self.lstm = nn.LSTM(input_size=input_size, hidden_size=hidden_size,
                             num_layers=lstm_layers, batch_first=True, device=device, bidirectional=False, dropout=dropout)
         
@@ -502,8 +501,12 @@ def plot_stats(cms, classes, tloss, vloss, output_dir, idx=None):
     for i, k in enumerate(cms.keys()):
         conf_mat = confusion_matrix(cms[k]["ACTUAL"], cms[k]["PREDICTION"])
         conf_mat = ConfusionMatrixDisplay(conf_mat, display_labels=classes)
-        conf_mat.plot(ax=axes[i])
-        axes[i].set_title("Outstretched")
+        if type(axes) is np.ndarray:
+            conf_mat.plot(ax=axes[i])
+            axes[i].set_title(k)
+        else:
+            conf_mat.plot(ax=axes)
+            axes.set_title("Overall")
 
     fig.savefig(join(output_dir, f"ConfusionMatrix{'' if idx is None else f'-{idx}'}.png"))
     plt.close(fig)
@@ -511,24 +514,23 @@ def plot_stats(cms, classes, tloss, vloss, output_dir, idx=None):
     if tloss is None or vloss is None:
         return
     
-    fig, axes = plt.subplots(ncols=2, figsize=(16,9))
+    fig, axes = plt.subplots(ncols=2, figsize=(32,9))
     fig.suptitle("Training Loss")
-    tloss = tloss.groupby("Epoch")
-    batch_count = 0
-    batches = []
-    losses = []
-    for e, l in tloss:
-        batches.append(l["Batch"].values)
-        losses.append(np.array([f"{e}_{b}" for b in l["Loss"].values.tolist()]))
-        if batch_count == 0:
-            batch_count = l.shape[0]
-    batches = np.concatenate(batches, axis=1)
-    losses = np.concatenate(losses, axis=1)
-    axes[0].plot(batches, losses, label = e)
-    axes[0].set_title(f"Training loss per 100 batches (n={batch_count})")
+    # tloss = tloss.groupby("Epoch")
+    batch_count = tloss["Batch"].unique().shape[0]
+    tloss["Label"] = tloss.apply(lambda row: row["Batch"]+(int(row["Epoch"][1:])*(batch_count*100)), axis=1).values
+    # for e, l in tloss:
+    #     batches.append(np.array([f"{e}_{b}" for b in l["Batch"].values.tolist()]))
+    #     losses.append(l["Loss"].values)
+    #     if batch_count == 0:
+    #         batch_count = l.shape[0]
+    # batches = np.concatenate(batches)
+    # losses = np.concatenate(losses)
+    # print(batches, losses)
+    axes[0].plot(tloss["Label"].values, tloss["Loss"].values)
+    axes[0].set_title(f"Training loss per 100 batches (n={batch_count} per epoch)")
     axes[0].set_xlabel("Batch")
     axes[0].set_ylabel("Loss")
-    axes[0].legend()
 
     axes[1].plot(vloss["Epoch"].values, vloss["Loss"])
     axes[1].set_title("Validation loss per Epoch")
@@ -616,7 +618,6 @@ def main():
         "fcn_layers": 2,
         "fcn_width": 15,
     }
-    print(hyperparams)
     
     expected_sequence_length = 450 // args.resample if args.resample else 450
     architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
@@ -630,7 +631,7 @@ def main():
         with open(join(checkpoint_dir, "args.txt"), "w") as args_file:
             args_file.write('\n'.join(sys.argv[1:]))
     
-    print(f"{basename(checkpoint_dir)} (PID: {getpid()})")
+    print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
     print(f"  | Using {len(input_features)} input features")
 
     if not skip_training and checkpoint_path is None:
@@ -683,7 +684,7 @@ def main():
 
     train_loader = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
     validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
-    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))# [0:50]))
+    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
 
     match architecture:
         case "LSTM":
@@ -692,7 +693,7 @@ def main():
             model = TCNPointingClassifier([len(hyperparams["input_features"]), len(input_features) // 2, len(input_features) // 4, output_channels], hyperparams["kernel_size"], 0.2, 'cuda')
             # model = TCNPointingClassifier([window_size, window_size // 2, window_size // 4, output_channels], kernel_size, 0.2, 'cuda')
 
-    print(f"  | {architecture} Model created with following HyperParams:\n{'\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])}")
+    print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
 
     if checkpoint_path is not None:
@@ -780,7 +781,8 @@ def main():
     classes = ["NULL", "START", "HOLD"]
     batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
     validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
-    plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval}, classes, batch_losses, validation_losses, output_dir)
+    plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval}, classes, batch_losses, validation_losses, output_dir, "by_getsure")
+    plot_stats({"Overall": cm}, classes, None, None, output_dir, "overall")
 
 if __name__ == '__main__':
     main()

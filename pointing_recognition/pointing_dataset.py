@@ -67,7 +67,7 @@ class PointingDataset(Dataset):
                     fields[i].append(field)
         fields = [(len(f) // folds, f) for f in fields]
         
-        print(f"   | Getting LPOCV Folds\n      |{'\n      |'.join([f' P Groups To Leave-Out: {c}, Fields: [\n      |   {g}\n      | ]' for c, g in [(count, "\n      |   ".join(grp)) for count, grp in fields]])}")
+        print("   | Getting LPOCV Folds\n      | {0}".format('\n      |'.join([f' P Groups To Leave-Out: {c}, Fields: [\n      |   {g}\n      | ]' for c, g in [(count, "\n      |   ".join(grp)) for count, grp in fields]])))
 
         if truncate is not None:
             truncated_indices = []
@@ -162,8 +162,10 @@ class PointingDatasetBuilder():
     @staticmethod
     def __fetchtrials__(data_dir: str, annotations_file: str):
         if not isdir(data_dir):
+            print(f"Unable to locate data directory: {data_dir}")
             return None
         if not isfile(annotations_file):
+            print(f"Unable to locate data annotations: {annotations_file}")
             return None
         data_annotations = None
         with open(annotations_file, 'r') as data_annotations_file:
