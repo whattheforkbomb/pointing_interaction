@@ -330,7 +330,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         return grid
 
     # meta_params
-    epoch_count = 15
+    epoch_count = 10
     hyperparams = {}
     default_hyperparams = {}
     
@@ -381,7 +381,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             hyperparam_grid = json.load(hpg_json)
 
         if isfile(hpg_log_file):
-            hpg_logs = pd.read_csv(hpg_log_file, index_col=0).values
+            hpg_logs = pd.read_csv(hpg_log_file, index_col=0, names=["vloss"])["vloss"].values
             best_validation_loss = np.nanmin(hpg_logs)
             last_grid_idx = hpg_logs.shape[0]
     else:
@@ -414,7 +414,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 lambda a: a[PointingDatasetBuilder.PARTICIPANT],
                 lambda a: a[PointingDatasetBuilder.CLUSTER]
             ], 
-            (0.25, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] != "OUTSTRETCHED" and a[PointingDatasetBuilder.BEHAVIOUR_INFO][0] != "OCCLUDED")
+            (0.2, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] != "OUTSTRETCHED" and a[PointingDatasetBuilder.BEHAVIOUR_INFO][0] != "OCCLUDED")
         )
 
         cv_loss = []
@@ -464,7 +464,7 @@ def main():
     parser.add_argument("--eval_only",                                              help="Load model provided with --checkpoint without continuing training and evaluate it.", default=False, action='store_const', const=True)
     args = parser.parse_args()
 
-    empty_model_dir = None
+    checkpoint_dir = None
     checkpoint_path = None
     skip_training = args.eval_only
     if args.checkpoint:
@@ -475,33 +475,33 @@ def main():
             print(f"Unable to locate any models in the provide export_dir: {args.export_dir}")
             parser.print_help()
             exit()
-        last_trained_model_dir = join(args.export_dir, last_trained_model_dir[0])
+        checkpoint_dir = join(args.export_dir, last_trained_model_dir[0])
 
-        checkpoint_path = sorted([d for d in listdir(last_trained_model_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]), reverse=True)
+        checkpoint_path = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]), reverse=True)
         if len(checkpoint_path) < 1:
             print("No prior checkpoint exists, will create new dir for output.")
-            empty_model_dir = last_trained_model_dir
+            # empty_model_dir = last_trained_model_dir
             checkpoint_path = None
         else:
             checkpoint_path = join(last_trained_model_dir, checkpoint_path[0])
 
     hyperparams = None
-    if checkpoint_path is not None:
-        args_file = join(dirname(checkpoint_path), "args.txt")
+    if checkpoint_dir is not None:
+        args_file = join(checkpoint_dir, "args.txt")
         args = parser.parse_args([f'@{args_file}'])
-        hyperparam_file = join(args.export_dir, "param.json")
-        with open(hyperparam_file, 'r') as hpf:
-            hyperparams = json.load(hpf)
+        hyperparam_file = join(checkpoint_dir, "param.json")
+        if isfile(hyperparam_file):
+            with open(hyperparam_file, 'r') as hpf:
+                hyperparams = json.load(hpf)
     
-    if empty_model_dir:
-        rmdir(empty_model_dir)
+    # if empty_model_dir:
+    #     rmdir(empty_model_dir)
 
     input_features = []
     if args.input_features and isfile(args.input_features):
         with open(args.input_features, 'r') as input_features_file:
             for line in input_features_file:
                 input_features.append(line.rstrip("\n"))
-
 
     output_features = []
     if args.output_features :
@@ -517,19 +517,19 @@ def main():
         parser.print_help()
         exit(1)
 
-
     expected_sequence_length = 450 // args.resample if args.resample else 450
     architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
     nan_strategy = "SKIP" if architecture == "LSTM" else "FFILL" # None
     batch_size = args.batch_size # This a meta param?
 
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    checkpoint_dir = join(args.export_dir, f'{timestamp}-{architecture}')
-    mkdir(checkpoint_dir)
-    with open(join(checkpoint_dir, "args.txt"), "w") as args_file:
-        args_file.write('\n'.join(sys.argv[1:]))
+    if checkpoint_dir is None:
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        checkpoint_dir = join(args.export_dir, f'{timestamp}-{architecture}')
+        mkdir(checkpoint_dir)
+        with open(join(checkpoint_dir, "args.txt"), "w") as args_file:
+            args_file.write('\n'.join(sys.argv[1:]))
     
-    print(f"{timestamp}-{architecture} (PID: {getpid()})")
+    print(f"{basename(checkpoint_dir)} (PID: {getpid()})")
     print(f"  | Using {len(input_features)} input features")
 
     if not skip_training and checkpoint_path is None:
