@@ -102,8 +102,8 @@ class TCNBlockLayer(nn.Module):
     def __init__(self, in_channels, out_channels, kernel_size, stride, dilation, padding, dropout = 0.3, device='cpu'):
         super().__init__()
         self.pad = torch.nn.ZeroPad1d((padding, 0))
-        self.conv1 = nn.Conv1d(in_channels, out_channels, kernel_size, stride, padding, dilation)
-        self.conv2 = nn.Conv1d(out_channels, out_channels, kernel_size, stride, dilation)
+        self.conv1 = nn.Conv1d(in_channels, out_channels, kernel_size, stride, 0, dilation, device=device)
+        self.conv2 = nn.Conv1d(out_channels, out_channels, kernel_size, stride, 0, dilation, device=device)
         self.relu = nn.ReLU()
         self.dropout = nn.Dropout(dropout)
         self.net = nn.Sequential(self.pad, self.conv1, self.relu, self.dropout, self.pad, self.conv2, self.relu, self.dropout)
@@ -131,10 +131,10 @@ class TCNPointingClassifier(nn.Module):
         for i in range(depth):
             dilation_size = dilation_base ** i
             padding = (kernel_size-1) * dilation_size
-            layer_out = in_channels-padding if i < depth-1 else out_channels
+            layer_out = in_channels-padding# if i < depth-1 else out_channels
             print(f"Block-{i}, in_channels: {in_channels}, dilation: {dilation_size}, kernel: {kernel_size}, padding: {padding}")
             layers.append(TCNBlockLayer(in_channels, layer_out, kernel_size, stride=1, dilation=dilation_size,
-                                     padding=padding, dropout=dropout))
+                                     padding=padding, dropout=dropout, device=device))
         
         self.dropout = nn.Dropout(dropout)
         self.decoder = nn.Linear(layer_out, 3, device=device)
@@ -143,7 +143,7 @@ class TCNPointingClassifier(nn.Module):
     def forward(self, x):
         return self.decoder(self.dropout(self.network(x)[:, :, -1]))
 
-def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, padded_data = False):
+def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, padded_data=False):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
         print(f'    | batch {i+1} loss: {last_loss:.6f}')
@@ -463,8 +463,8 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             "window_overlap": prng.choice(np.arange(4, 50, dtype=int), size=8, replace=False).tolist(),
             "window_size": prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 20, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(),
             "kernel_size": prng.choice(np.arange(2, 8, dtype=int), size=4, replace=False).tolist(),
-            "dilation_base": list(range(1,4)),
-            "depth": list(range(1,5)),
+            "dilation_base": list(range(2,4)),
+            "depth": list(range(2,5)),
             "residual_blocks": [False],
             "one_by_one_conv": [False],
         }
