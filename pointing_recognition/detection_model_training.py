@@ -210,7 +210,7 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
 
         cm = {
             "ACTUAL": [],
-            "PREDICITION": []
+            "PREDICTION": []
         }
         # Disable gradient computation and reduce memory consumption.
         with torch.no_grad(), Progress() as p_bar:
@@ -241,7 +241,6 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
         avg_vloss = running_vloss / (i + 1)
         print(f'    | LOSS - training: {avg_loss:.6f}, validation: {avg_vloss:.6f}')
         
-
         if checkpoint_dir is not None:
             with open(join(checkpoint_dir, f'VLoss.csv'), 'a') as validation_logs:
                 validation_logs.write(f"E{epoch_number},{avg_vloss:.6f}\n")
