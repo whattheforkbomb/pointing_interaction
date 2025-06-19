@@ -55,6 +55,7 @@ class LSTMPointingClassifier(nn.Module):
         self.hidden_size = hidden_size
         self.num_layers = lstm_layers
         self.name = "LSTM"
+        self.output_window_size = -1
         
         self.lstm = nn.LSTM(input_size=input_size, hidden_size=hidden_size,
                             num_layers=lstm_layers, batch_first=True, device=device, bidirectional=False, dropout=dropout)
@@ -117,31 +118,45 @@ class TCNBlockLayer(nn.Module):
         #     self.downsample.weight.data.normal_(0, 0.01)
 
     def forward(self, x):
-        print(f"TCN Tensor shape: {x.shape}")
-        # out = (self.net(x).unsqueeze(2)).squeeze(2)
-        out = self.net(x)
+        # print(f"Block TCN Tensor shape: {x.shape}")
+        out = (self.net(x).unsqueeze(2)).squeeze(2)
+        # out = self.net(x)
         # res = x if self.downsample is None else self.downsample(x)
         return self.relu(out)
 
 class TCNPointingClassifier(nn.Module):
-    def __init__(self, in_channels, out_channels, depth, kernel_size, device, dilation_base=2, residual_blocks=False, one_by_one_conv=False, dropout=0.2):
+    def __init__(self, in_channels, channel_base, out_channels, window_size, depth, kernel_size, device, dilation_base=2, residual_blocks=False, one_by_one_conv=False, dropout=0.2):
         super().__init__()
         self.name = "TCN"
         layers = []
+        mid_layer = (depth-1) / 2
+        layer_in = in_channels
         for i in range(depth):
             dilation_size = dilation_base ** i
             padding = (kernel_size-1) * dilation_size
-            layer_out = in_channels-padding# if i < depth-1 else out_channels
-            print(f"Block-{i}, in_channels: {in_channels}, dilation: {dilation_size}, kernel: {kernel_size}, padding: {padding}")
-            layers.append(TCNBlockLayer(in_channels, layer_out, kernel_size, stride=1, dilation=dilation_size,
+            layer_out = channel_base // int(np.abs(mid_layer - i)+1)
+            print(f"Block-{i}, in_channels: {layer_in}, channel_base: {layer_out}, dilation: {dilation_size}, kernel: {kernel_size}, padding: {padding}")
+            layers.append(TCNBlockLayer(layer_in, layer_out, kernel_size, stride=1, dilation=dilation_size,
                                      padding=padding, dropout=dropout, device=device))
-        
+            layer_in = layer_out
+        # layers.append(nn.Conv1d(layer_out, layer_out, 1, device=device))
         self.dropout = nn.Dropout(dropout)
-        self.decoder = nn.Linear(layer_out, 3, device=device)
+        self.decoder = nn.Sequential(nn.Linear(layer_out*window_size, (layer_out*window_size) // 2, device=device), nn.Linear((layer_out*window_size) // 2, out_channels, device=device))
         self.network = nn.Sequential(*layers)
+        self.flatten = nn.Flatten()
 
-    def forward(self, x):
-        return self.decoder(self.dropout(self.network(x)[:, :, -1]))
+    def forward(self, x, features_first=False):
+        # print(f"Model Input Tensor shape: {x.shape}")
+        if not features_first:
+            x = x.transpose(1,2)
+        
+        res = self.network(x)
+        # print(f"Blocks Output Tensor shape: {res.shape}")
+        
+        # print(f"Reshaped Blocks Output Tensor shape: {res.shape}")
+        res = self.decoder(self.flatten(self.dropout(res)))
+        # print(f"Model Output Tensor shape: {res.shape}")
+        return res
 
 def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, padded_data=False):
     def track_loss(running_loss, frequency):
@@ -181,8 +196,11 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
                 # Compute the loss only for valid values
                 outputs = outputs[mask].view(-1, outputs.size(-1))  # Flatten outputs for loss calculation
                 labels = labels[mask[:, :, 0]].view(-1)
-                
+            else:
+                labels = labels.view(-1)
+
             # Compute the loss and its gradients
+            # print(f"Calculating loss, output shape: {outputs.shape}, labels shape: {labels.shape}")
             loss = loss_fn(outputs, labels)           
             loss.backward()
             optimizer.step()
@@ -200,7 +218,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
 
     return np.mean(losses)
 
-def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, padding, epoch_count = 20, last_checkpoint_path = None, plot_dir = None, epsilon = None):
+def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, padding, epoch_count = 20, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 10):
     first_epoch_num = 0
     if last_checkpoint_path is not None:
         checkpoint_dir = dirname(last_checkpoint_path)
@@ -243,7 +261,8 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
                     voutputs_list = torch.argmax(voutputs.to("cpu"), dim=1).numpy().tolist()
                     vlabels_list = vlabels.to("cpu").numpy().tolist()
                 else:
-                    voutputs_list = torch.argmax(voutputs.to("cpu"), dim=2).numpy().tolist()
+                    vlabels = vlabels.view(-1)
+                    voutputs_list = torch.argmax(voutputs.to("cpu"), dim=-1).numpy().tolist()
                     vlabels_list = vlabels.view(-1).to("cpu").numpy().tolist()
                 vloss = loss_fn(voutputs, vlabels)
                 running_vloss += vloss.item()
@@ -274,10 +293,17 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
                 torch.save(model.state_dict(), join(checkpoint_dir, model_path))
                     
         last_vloss.append(avg_vloss)
-        if len(last_vloss) > 5:
-            last_vloss = last_vloss[1:6]
-            if best_vloss - np.nanmin(last_vloss) < epsilon:
-                print(f"    | Early Exit, None of the last 5 runs have improved on the best loss by more than {epsilon}.")
+        if len(last_vloss) > patience:
+            last_vloss = last_vloss[1:patience+1]
+            min_loss = np.nanargmin(last_vloss)
+            if min_loss > 0:
+                max_loss = np.max(last_vloss[:min_loss])
+            else:
+                max_loss = last_vloss[min_loss]
+            min_loss = last_vloss[min_loss]
+            loss_diff = max_loss - min_loss
+            if loss_diff < epsilon:
+                print(f"    | Early Exit, None of the last 5 runs have improved on the best loss by more than {epsilon} (Max: {max_loss:.4f}, Min: {min_loss:.4f}, Diff: {loss_diff}).")
                 break
 
     return best_vloss, checkpoint_dir
@@ -285,9 +311,9 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
 # How to extract features and labels from the data
 def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", expected_sequence_length = None):
     shape_logs = []
-    def pad(df, axis=0, columns=None):
-        padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)))
-        padding.fill(2)
+    def pad(df, axis=0, columns=None, dtype=np.float32):
+        padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
+        padding.fill(0)
         if axis == 0:
             padding = pd.DataFrame(padding, columns=df.columns.copy())
         else:
@@ -304,19 +330,6 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
     shape_logs.append(f"Original dataframe shape {filtered_dataframe.shape}")
     features_in_dataset = [f for f in in_features if f in filtered_dataframe]
 
-    # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
-    if "POINTING_PHASE" in out_features:
-        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values
-        shape_logs.append(f"output length prior to dataframe {phase.shape}")
-        encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
-        encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
-        encoded_phase[(phase[:] == "START_PHASE")] = 1
-        encoded_phase[(phase[:] == "HOLD_PHASE")] = 2
-        output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
-    else:
-        output_frame = filtered_dataframe.loc[:, out_features]
-    shape_logs.append(f"output frame shape {phase.shape}")
-
     # How to deal with frames containing NaN values:
     if nan_strategy is not None:
         if "SKIP" in nan_strategy: 
@@ -332,10 +345,24 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
 
         shape_logs.append(f"dataframe shape post nan frame removal {filtered_dataframe.shape}")
 
+    # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
+    if "POINTING_PHASE" in out_features:
+        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values
+        shape_logs.append(f"output length prior to dataframe {phase.shape}")
+        encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
+        encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
+        encoded_phase[(phase[:] == "START_PHASE")] = 1
+        encoded_phase[(phase[:] == "HOLD_PHASE")] = 2
+        output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
+    else:
+        output_frame = filtered_dataframe.loc[:, out_features]
+    shape_logs.append(f"output frame shape {phase.shape}")
+
     # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
     sequence_length = filtered_dataframe.shape[0]
     if expected_sequence_length is not None and filtered_dataframe.shape[0] < expected_sequence_length:
         filtered_dataframe = pad(filtered_dataframe)
+        output_frame = pad(output_frame, dtype=np.int16)
         shape_logs.append(f"Previous unpadded length: {dataframe.shape}, post-padding length: {filtered_dataframe.shape}")
     
     # TODO: Make sure to record any cases where data is gap-filled or removed...
@@ -383,7 +410,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 dataset_args.training_data_dir, 
                 dataset_args.annotations_file, 
                 lambda df: get_features(df, hp["input_features"], output_features, nan_strategy, hp.get("window_size", expected_sequence_length)), 
-                dataset_args.predict_last_frame_only, 
+                hp.get("window_overlap", -1), 
                 hp.get("window_size", -1), 
                 hp.get("window_overlap", 0), 
                 dataset_args.cache_limit
@@ -457,11 +484,12 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         padding = True
     else:
         ## TCN
-        hyperparam_grid ={
+        hyperparam_grid = {
             # parameter - ((sample_ranges), num_samples)
             "input_features": input_feature_grid,
             "window_overlap": prng.choice(np.arange(4, 50, dtype=int), size=8, replace=False).tolist(),
             "window_size": prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 20, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(),
+            "channel_base": [2**x for x in range(6,9)],
             "kernel_size": prng.choice(np.arange(2, 8, dtype=int), size=4, replace=False).tolist(),
             "dilation_base": list(range(2,4)),
             "depth": list(range(2,5)),
@@ -469,7 +497,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             "one_by_one_conv": [False],
         }
         nan_strategy = "FFILL"
-        make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["output_channels"], hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
+        make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["channel_base"], hp["output_channels"], hp["window_size"], hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
         padding = False
 
     best_validation_loss = 1_000_000
@@ -720,7 +748,7 @@ def main():
             model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
             padding = True
         case "TCN":
-            model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["out_channels"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
+            model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["out_channels"], hyperparams["window_size"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
             padding = False
 
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])))
@@ -786,7 +814,8 @@ def main():
                 toutputs_list = torch.argmax(toutputs.to("cpu"), dim=1).numpy().tolist()
                 tlabels_list = tlabels.to("cpu").numpy().tolist()
             else:
-                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=2).numpy().tolist()
+                tlabels = tlabels.view(-1)
+                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
                 tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
             tloss = loss(toutputs, tlabels)
             running_tloss += tloss

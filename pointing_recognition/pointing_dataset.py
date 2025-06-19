@@ -17,7 +17,7 @@ from torchvision.transforms import Compose, ToTensor
 from sklearn.model_selection import StratifiedShuffleSplit, LeavePGroupsOut
 
 class PointingDataset(Dataset):
-    def __init__(self, data: list, feature_extractor: Callable[[pd.DataFrame], np.ndarray], predict_last_frame_only: bool, cache_limit: int = 1024):
+    def __init__(self, data: list, feature_extractor: Callable[[pd.DataFrame], np.ndarray], predict_last_frame_only: int = -1, cache_limit: int = 1024):
         self.data = data
         self.loaded_data_frames = OrderedDict()
         self.feature_extractor = feature_extractor
@@ -132,11 +132,11 @@ class PointingDataset(Dataset):
 
         features, labels, seq_length = self.feature_extractor(sample_dataframe.loc[window, :])
 
-        if self.predict_last_frame_only:
-            labels = labels[-1, :]
+        if self.predict_last_frame_only > 0:
+            labels = labels[-self.predict_last_frame_only, :]
 
-        if len(labels.shape) == 1:
-            labels = labels[np.newaxis]
+        # if len(labels.shape) == 1:
+        #     labels = labels[np.newaxis]
 
         # Some data might be removed once loaded due to NaN values with no padding or imputing, as such we want to not try to extract those frames.
         # print(window.shape[0], window[-1], features.shape, labels.shape)
@@ -212,7 +212,7 @@ class PointingDatasetBuilder():
         return sliding_windows
     
     # ideally want to adjust the window_overlap if not outputting just the final frame
-    def __init__(self, dir: str, annotations_file: str, feature_extractor: Callable[[pd.DataFrame], np.ndarray], output_last_frame_only: bool = False, window_size = 50, window_overlap = 1, cache_limit = 1024):
+    def __init__(self, dir: str, annotations_file: str, feature_extractor: Callable[[pd.DataFrame], np.ndarray], output_last_frame_only: int = -1, window_size = 50, window_overlap = 1, cache_limit = 1024):
         super().__init__()
         self.feature_extractor = feature_extractor
         self.output_last_frame_only = output_last_frame_only
