@@ -335,13 +335,17 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
         if "SKIP" in nan_strategy: 
             # Skip the frames with NaN data
             filtered_dataframe = filtered_dataframe.loc[~filtered_dataframe[features_in_dataset].isnull().any(axis=1), :]
-        elif "FORWARD_FILL" == nan_strategy:
+        elif "FFILL" == nan_strategy:
             # Fill the missing frames with the previous valid value.
             # TODO: Make sure to record any cases where data is gap-filled or removed...
-            if np.any(filtered_dataframe.isnull()):
-                filtered_dataframe = filtered_dataframe.ffill(axis=0, inplace=False)
-            if np.any(filtered_dataframe.isnull()):
-                filtered_dataframe = filtered_dataframe.bfill(axis=0, inplace=False)
+            if np.any(filtered_dataframe[features_in_dataset].isnull().values):
+                filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].ffill(axis=0, inplace=False).values
+            if np.any(filtered_dataframe[features_in_dataset].isnull().values):
+                filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
+            if np.any(filtered_dataframe[features_in_dataset].isnull().values):
+                print(f"Unable to fill missing data...")
+                filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
+                print(filtered_dataframe[features_in_dataset].columns[filtered_dataframe[features_in_dataset].isnull().any()].tolist())
 
         shape_logs.append(f"dataframe shape post nan frame removal {filtered_dataframe.shape}")
 
@@ -404,53 +408,56 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
     def search_grid(grid, last_grid_idx, best_loss, default_hyperparams, grid_name):
         hyperparams = None
         for hpg_idx, hp in enumerate(grid[last_grid_idx:]):
-            hp = hp | default_hyperparams
-            print(f"    | Hyper-Params: {hp}")
-            dataset = PointingDatasetBuilder(
-                dataset_args.training_data_dir, 
-                dataset_args.annotations_file, 
-                lambda df: get_features(df, hp["input_features"], output_features, nan_strategy, hp.get("window_size", expected_sequence_length)), 
-                hp.get("window_overlap", -1), 
-                hp.get("window_size", -1), 
-                hp.get("window_overlap", 0), 
-                dataset_args.cache_limit
-            )
-            if dataset_args.resample:
-                dataset = dataset.resample(dataset_args.resample)
-            dataset = dataset.build()
+            try:
+                hp = hp | default_hyperparams
+                print(f"    | Hyper-Params: {hp}")
+                dataset = PointingDatasetBuilder(
+                    dataset_args.training_data_dir, 
+                    dataset_args.annotations_file, 
+                    lambda df: get_features(df, hp["input_features"], output_features, nan_strategy, hp.get("window_size", expected_sequence_length)), 
+                    hp.get("window_overlap", -1), 
+                    hp.get("window_size", -1), 
+                    hp.get("window_overlap", 0), 
+                    dataset_args.cache_limit
+                )
+                if dataset_args.resample:
+                    dataset = dataset.resample(dataset_args.resample)
+                dataset = dataset.build()
 
-            # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
-            cv_folds = dataset.cv_split_dataset(
-                5, 
-                [
-                    lambda a: a[PointingDatasetBuilder.PARTICIPANT],
-                    lambda a: a[PointingDatasetBuilder.CLUSTER]
-                ], 
-                (0.2, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] != "OUTSTRETCHED" and a[PointingDatasetBuilder.BEHAVIOUR_INFO][0] != "OCCLUDED")
-            )
+                # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
+                cv_folds = dataset.cv_split_dataset(
+                    5, 
+                    [
+                        lambda a: a[PointingDatasetBuilder.PARTICIPANT],
+                        lambda a: a[PointingDatasetBuilder.CLUSTER]
+                    ], 
+                    (0.2, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] != "OUTSTRETCHED" and a[PointingDatasetBuilder.BEHAVIOUR_INFO][0] != "OCCLUDED")
+                )
 
-            cv_loss = []
-            for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
-                print(f"    |\n    | Leave P Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})")
+                cv_loss = []
+                for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
+                    print(f"    |\n    | Leave P Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})")
 
-                model = make_model(hp)
-                optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-                train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
-                validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
+                    model = make_model(hp)
+                    optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
+                    train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
+                    validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
 
-                v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon)
-                cv_loss.append(v_loss)
-            avg_cv_loss = np.nanmean(cv_loss)
-            with open(hpg_log_file, 'a') as hpg_log:
-                hpg_log.write(f"{hpg_idx},{avg_cv_loss}\n")
+                    v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon)
+                    cv_loss.append(v_loss)
+                avg_cv_loss = np.nanmean(cv_loss)
+                with open(hpg_log_file, 'a') as hpg_log:
+                    hpg_log.write(f"{hpg_idx},{avg_cv_loss}\n")
 
-            if avg_cv_loss < best_loss:
-                print(f"    | New Optimal {grid_name} Identified (Last Best: {best_loss:.4f} Vs New Best: {avg_cv_loss:.4f})")
-                best_loss = avg_cv_loss
-                hyperparams = {k: v for k, v in hp.items()}
-                hyperparam_file = join(checkpoint_dir, f"{grid_name}.json")
-                with open(hyperparam_file, 'w') as hpf:
-                    json.dump(hyperparams, hpf)
+                if avg_cv_loss < best_loss:
+                    print(f"    | New Optimal {grid_name} Identified (Last Best: {best_loss:.4f} Vs New Best: {avg_cv_loss:.4f})")
+                    best_loss = avg_cv_loss
+                    hyperparams = {k: v for k, v in hp.items()}
+                    hyperparam_file = join(checkpoint_dir, f"{grid_name}.json")
+                    with open(hyperparam_file, 'w') as hpf:
+                        json.dump(hyperparams, hpf)
+            except Exception as e:
+                print(f"    | Failed to process current hyperparameters due to {e}")
         return hyperparams
 
     # meta_params
@@ -490,7 +497,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             "window_overlap": prng.choice(np.arange(4, 50, dtype=int), size=8, replace=False).tolist(),
             "window_size": prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 20, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(),
             "channel_base": [2**x for x in range(6,9)],
-            "kernel_size": prng.choice(np.arange(2, 8, dtype=int), size=4, replace=False).tolist(),
+            "kernel_size": prng.choice(np.arange(6, 24, dtype=int), size=4, replace=False).tolist(),
             "dilation_base": list(range(2,4)),
             "depth": list(range(2,5)),
             "residual_blocks": [False],
@@ -672,7 +679,6 @@ def main():
     
     expected_sequence_length = 450 // args.resample if args.resample else 450
     architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
-    nan_strategy = "SKIP" if architecture == "LSTM" else "FFILL" # None
     batch_size = args.batch_size # This a meta param?
 
     if architecture == "TCN":
@@ -696,6 +702,16 @@ def main():
     
     output_channels = hyperparams["output_channels"]
     output_length = hyperparams.get("output_length", -1)
+
+    match architecture:
+        case "LSTM":
+            model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
+            padding = True
+            nan_strategy = "SKIP"
+        case "TCN":
+            model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["out_channels"], hyperparams["window_size"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
+            padding = False
+            nan_strategy = "FFILL"
     
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
     dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, hyperparams["input_features"], output_features, nan_strategy, hyperparams.get("window_size", expected_sequence_length)), args.predict_last_frame_only, hyperparams.get("window_size", -1), hyperparams.get("window_overlap", 0), args.cache_limit)
@@ -742,14 +758,6 @@ def main():
     train_loader = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
     validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
     test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
-
-    match architecture:
-        case "LSTM":
-            model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
-            padding = True
-        case "TCN":
-            model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["out_channels"], hyperparams["window_size"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
-            padding = False
 
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
