@@ -125,7 +125,7 @@ class TCNBlockLayer(nn.Module):
         return self.relu(out)
 
 class TCNPointingClassifier(nn.Module):
-    def __init__(self, in_channels, channel_base, out_channels, window_size, depth, kernel_size, device, dilation_base=2, residual_blocks=False, one_by_one_conv=False, dropout=0.2):
+    def __init__(self, in_channels, channel_base, out_channels, window_size, window_overlap, depth, kernel_size, device, dilation_base=2, residual_blocks=False, one_by_one_conv=False, dropout=0.2):
         super().__init__()
         self.name = "TCN"
         layers = []
@@ -134,16 +134,15 @@ class TCNPointingClassifier(nn.Module):
         for i in range(depth):
             dilation_size = dilation_base ** i
             padding = (kernel_size-1) * dilation_size
-            layer_out = channel_base // int(np.abs(mid_layer - i)+1)
+            layer_out = channel_base // int(np.abs(mid_layer - i)+1)# if i < depth else window_size
             print(f"Block-{i}, in_channels: {layer_in}, channel_base: {layer_out}, dilation: {dilation_size}, kernel: {kernel_size}, padding: {padding}")
             layers.append(TCNBlockLayer(layer_in, layer_out, kernel_size, stride=1, dilation=dilation_size,
                                      padding=padding, dropout=dropout, device=device))
             layer_in = layer_out
         # layers.append(nn.Conv1d(layer_out, layer_out, 1, device=device))
-        self.dropout = nn.Dropout(dropout)
-        self.decoder = nn.Sequential(nn.Linear(layer_out*window_size, (layer_out*window_size) // 2, device=device), nn.Linear((layer_out*window_size) // 2, out_channels, device=device))
+        print(f"Decoder, window_size = {window_size}, last_layer_channels: {layer_out}, last_layer_size: {layer_out*window_size}, output: ({window_overlap}, {out_channels})")
+        self.decoder = nn.Sequential(nn.Flatten(), nn.Linear(layer_out*window_size, layer_out, device=device), nn.Linear(layer_out, out_channels*window_overlap, device=device), nn.Unflatten(1, (window_overlap, out_channels)))
         self.network = nn.Sequential(*layers)
-        self.flatten = nn.Flatten()
 
     def forward(self, x, features_first=False):
         # print(f"Model Input Tensor shape: {x.shape}")
@@ -153,8 +152,7 @@ class TCNPointingClassifier(nn.Module):
         res = self.network(x)
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
-        # print(f"Reshaped Blocks Output Tensor shape: {res.shape}")
-        res = self.decoder(self.flatten(self.dropout(res)))
+        res = self.decoder(res)
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
 
@@ -197,6 +195,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
                 outputs = outputs[mask].view(-1, outputs.size(-1))  # Flatten outputs for loss calculation
                 labels = labels[mask[:, :, 0]].view(-1)
             else:
+                outputs = outputs.view(-1, outputs.size(-1))
                 labels = labels.view(-1)
 
             # Compute the loss and its gradients
@@ -262,6 +261,7 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
                     vlabels_list = vlabels.to("cpu").numpy().tolist()
                 else:
                     vlabels = vlabels.view(-1)
+                    voutputs = voutputs.view(-1, voutputs.size(-1))
                     voutputs_list = torch.argmax(voutputs.to("cpu"), dim=-1).numpy().tolist()
                     vlabels_list = vlabels.view(-1).to("cpu").numpy().tolist()
                 vloss = loss_fn(voutputs, vlabels)
@@ -408,7 +408,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
     def search_grid(grid, last_grid_idx, best_loss, default_hyperparams, grid_name):
         hyperparams = None
         for hpg_idx, hp in enumerate(grid[last_grid_idx:]):
-            try:
+            # try:
                 hp = hp | default_hyperparams
                 print(f"    | Hyper-Params: {hp}")
                 dataset = PointingDatasetBuilder(
@@ -446,7 +446,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                     v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon)
                     cv_loss.append(v_loss)
                 avg_cv_loss = np.nanmean(cv_loss)
-                with open(hpg_log_file, 'a') as hpg_log:
+                with open(join(checkpoint_dir, f"{grid_name}_grid.log"), 'a') as hpg_log:
                     hpg_log.write(f"{hpg_idx},{avg_cv_loss}\n")
 
                 if avg_cv_loss < best_loss:
@@ -456,8 +456,8 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                     hyperparam_file = join(checkpoint_dir, f"{grid_name}.json")
                     with open(hyperparam_file, 'w') as hpf:
                         json.dump(hyperparams, hpf)
-            except Exception as e:
-                print(f"    | Failed to process current hyperparameters due to {e}")
+            # except Exception as e:
+            #     print(f"    | Failed to process current hyperparameters due to {e}")
         return hyperparams
 
     # meta_params
@@ -504,7 +504,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             "one_by_one_conv": [False],
         }
         nan_strategy = "FFILL"
-        make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["channel_base"], hp["output_channels"], hp["window_size"], hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
+        make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["channel_base"], hp["output_channels"], hp["window_size"], hp["window_overlap"], hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
         padding = False
 
     best_validation_loss = 1_000_000
@@ -823,6 +823,7 @@ def main():
                 tlabels_list = tlabels.to("cpu").numpy().tolist()
             else:
                 tlabels = tlabels.view(-1)
+                toutputs = toutputs.view(-1, toutputs.size(-1))
                 toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
                 tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
             tloss = loss(toutputs, tlabels)

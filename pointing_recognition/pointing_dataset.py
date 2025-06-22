@@ -133,7 +133,7 @@ class PointingDataset(Dataset):
         features, labels, seq_length = self.feature_extractor(sample_dataframe.loc[window, :])
 
         if self.predict_last_frame_only > 0:
-            labels = labels[-self.predict_last_frame_only, :]
+            labels = labels[-self.predict_last_frame_only:, :]
 
         # if len(labels.shape) == 1:
         #     labels = labels[np.newaxis]
