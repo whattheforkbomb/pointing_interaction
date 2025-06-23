@@ -625,7 +625,10 @@ def main():
     checkpoint_path = None
     skip_training = args.eval_only
     if args.checkpoint:
-        checkpoint_path = args.checkpoint
+        if args.checkpoint.endswith(".pt"):
+            checkpoint_path = args.checkpoint
+        else:
+            checkpoint_dir = args.checkpoint
     elif args.resume:
         last_trained_model_dir = sorted(listdir(args.export_dir), reverse=True)
         if len(last_trained_model_dir) < 1:
