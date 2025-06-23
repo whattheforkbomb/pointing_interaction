@@ -17,12 +17,12 @@ from torchvision.transforms import Compose, ToTensor
 from sklearn.model_selection import StratifiedShuffleSplit, LeavePGroupsOut
 
 class PointingDataset(Dataset):
-    def __init__(self, data: list, feature_extractor: Callable[[pd.DataFrame], np.ndarray], window_overlap: int, predict_last_frame_only: int = -1, cache_limit: int = 1024):
+    def __init__(self, data: list, feature_extractor: Callable[[pd.DataFrame], np.ndarray], window_overlap: int, predicted_frames: int = -1, cache_limit: int = 1024):
         self.data = data
         self.loaded_data_frames = OrderedDict()
         self.feature_extractor = feature_extractor
         self.window_overlap = window_overlap
-        self.predict_last_frame_only = predict_last_frame_only
+        self.predicted_frames = predicted_frames
         self.cache_limit = cache_limit
 
     # want to split data to ensure equal ratio of given class between train and test sets.
@@ -128,15 +128,16 @@ class PointingDataset(Dataset):
         else:
             sample_dataframe = pd.read_csv(file_path, index_col=0)
             self.loaded_data_frames[sample_key] = sample_dataframe
-            if self.predict_last_frame_only > 0:
-                sample_dataframe = pd.concat([pd.DataFrame(np.zeros((self.window_overlap, sample_dataframe.shape[1]), dtype=int)), sample_dataframe], axis=0, ignore_index=True)
+            if self.predicted_frames > 0:
+                # print(f"Padding window: size: {window.shape}, overlap: {self.window_overlap}, frames to predict: {self.predicted_frames}, padding: {window.shape[0] - self.predicted_frames}")
+                sample_dataframe = pd.concat([pd.DataFrame(np.zeros((window.shape[0] - self.predicted_frames, sample_dataframe.shape[1]), dtype=int)), sample_dataframe], axis=0, ignore_index=True)
             if len(self.loaded_data_frames) > self.cache_limit:
                 self.loaded_data_frames.popitem(False)
 
         features, labels, seq_length = self.feature_extractor(sample_dataframe.loc[window, :])
 
-        if self.predict_last_frame_only > 0:
-            labels = labels[-self.predict_last_frame_only:, :]
+        if self.predicted_frames > 0:
+            labels = labels[-self.predicted_frames:, :]
 
         # if len(labels.shape) == 1:
         #     labels = labels[np.newaxis]
@@ -181,10 +182,10 @@ class PointingDatasetBuilder():
         return trials
     
     @staticmethod
-    def get_sliding_window_indices(trials, window_size, window_overlap, resample = 1):
+    def get_sliding_window_indices(trials, window_size, window_overlap, predicted_frames = -1, resample = 1):
         sliding_windows = []
         for trial_key, (trial_file, trial_annotations) in trials:
-            length = trial_annotations[PointingDatasetBuilder.FRAME_COUNT] if window_size > 0 else trial_annotations[PointingDatasetBuilder.FRAME_COUNT] + window_overlap
+            length = trial_annotations[PointingDatasetBuilder.FRAME_COUNT] if predicted_frames > 0 else trial_annotations[PointingDatasetBuilder.FRAME_COUNT] + window_size - predicted_frames
             # need to check that hold phase is present in resampled windows, so want to adjust based on hold duration and first frame
 
             first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_POINTING_FRAME]
@@ -215,10 +216,10 @@ class PointingDatasetBuilder():
         return sliding_windows
     
     # ideally want to adjust the window_overlap if not outputting just the final frame
-    def __init__(self, dir: str, annotations_file: str, feature_extractor: Callable[[pd.DataFrame], np.ndarray], predict_last_frame_only: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024):
+    def __init__(self, dir: str, annotations_file: str, feature_extractor: Callable[[pd.DataFrame], np.ndarray], predicted_frames: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024):
         super().__init__()
         self.feature_extractor = feature_extractor
-        self.predict_last_frame_only = predict_last_frame_only
+        self.predicted_frames = predicted_frames
         self.sample_rates = set()
         self.windows = []
         self.feature_transformations = []
@@ -231,7 +232,7 @@ class PointingDatasetBuilder():
         if sample_rate in self.sample_rates:
             return self
         self.sample_rates.add(sample_rate)
-        new_windows = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, sample_rate)
+        new_windows = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, self.predicted_frames, sample_rate)
         print(f"Generated {len(new_windows)} sliding windows for resample of {sample_rate}. First window frame count: {new_windows[0][2].shape}, step size = {new_windows[0][2][1]-new_windows[0][2][0]}\nFirst Window: {new_windows[0][2]}")
         print(f"Second window frame count: {new_windows[1][2].shape}, step size = {new_windows[1][2][1]-new_windows[1][2][0]}\nSecond Window: {new_windows[1][2]}")
         print(f"Window {sample_rate} frame count: {new_windows[sample_rate-1][2].shape}, step size = {new_windows[sample_rate-1][2][1]-new_windows[sample_rate-1][2][0]}\nWindow {sample_rate}: {new_windows[sample_rate-1][2]}")
@@ -247,6 +248,6 @@ class PointingDatasetBuilder():
     def build(self):
         if len(self.windows) < 1:
             print("No resampling given, manually calling")
-            self.windows = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap)
+            self.windows = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, self.predicted_frames)
         
-        return PointingDataset(self.windows, self.feature_extractor, self.window_overlap, self.predict_last_frame_only, self.cache_limit)
+        return PointingDataset(self.windows, self.feature_extractor, self.window_overlap, self.predicted_frames, self.cache_limit)

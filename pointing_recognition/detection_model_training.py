@@ -125,7 +125,7 @@ class TCNBlockLayer(nn.Module):
         return self.relu(out)
 
 class TCNPointingClassifier(nn.Module):
-    def __init__(self, in_channels, channel_base, out_channels, window_size, window_overlap, depth, kernel_size, device, dilation_base=2, residual_blocks=False, one_by_one_conv=False, dropout=0.2):
+    def __init__(self, in_channels, channel_base, out_channels, window_size, predicted_frames, depth, kernel_size, device, dilation_base=2, residual_blocks=False, one_by_one_conv=False, dropout=0.2):
         super().__init__()
         self.name = "TCN"
         layers = []
@@ -140,8 +140,8 @@ class TCNPointingClassifier(nn.Module):
                                      padding=padding, dropout=dropout, device=device))
             layer_in = layer_out
         # layers.append(nn.Conv1d(layer_out, layer_out, 1, device=device))
-        print(f"Decoder, window_size = {window_size}, last_layer_channels: {layer_out}, last_layer_size: {layer_out*window_size}, output: ({window_overlap}, {out_channels})")
-        self.decoder = nn.Sequential(nn.Flatten(), nn.Linear(layer_out*window_size, layer_out, device=device), nn.Linear(layer_out, out_channels*window_overlap, device=device), nn.Unflatten(1, (window_overlap, out_channels)))
+        print(f"Decoder, window_size = {window_size}, last_layer_channels: {layer_out}, last_layer_size: {layer_out*window_size}, output: ({predicted_frames}, {out_channels})")
+        self.decoder = nn.Sequential(nn.Flatten(), nn.Linear(layer_out*window_size, layer_out, device=device), nn.Linear(layer_out, out_channels*predicted_frames, device=device), nn.Unflatten(1, (predicted_frames, out_channels)))
         self.network = nn.Sequential(*layers)
 
     def forward(self, x, features_first=False):
@@ -410,12 +410,16 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         for hpg_idx, hp in enumerate(grid[last_grid_idx:]):
             # try:
                 hp = hp | default_hyperparams
+                if "predict_last_frame" in hp and hp["predict_last_frame"]:
+                    hp["predicted_frames"] = hp["window_size"] - hp["window_overlap"]
+                elif "predicted_frames" in hp:
+                    del hp["predicted_frames"]
                 print(f"    | Hyper-Params: {hp}")
                 dataset = PointingDatasetBuilder(
                     dataset_args.training_data_dir, 
                     dataset_args.annotations_file, 
                     lambda df: get_features(df, hp["input_features"], output_features, nan_strategy, hp.get("window_size", expected_sequence_length)), 
-                    hp.get("window_overlap", -1), 
+                    hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1), 
                     hp.get("window_overlap", 0), 
                     dataset_args.cache_limit
@@ -461,7 +465,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         return hyperparams
 
     # meta_params
-    epoch_count = 10
+    epoch_count = 15
     hyperparams = {}
     default_hyperparams = {}
     
@@ -494,17 +498,18 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         hyperparam_grid = {
             # parameter - ((sample_ranges), num_samples)
             "input_features": input_feature_grid,
-            "window_overlap": prng.choice(np.arange(4, 50, dtype=int), size=8, replace=False).tolist(),
-            "window_size": prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 20, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(),
+            "window_overlap": prng.choice(np.arange(10 // dataset_args.resample if dataset_args.resample is not None else 20, 50 // dataset_args.resample if dataset_args.resample is not None else 100, dtype=int), size=8, replace=False).tolist(),
+            "window_size": prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 100, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(),
             "channel_base": [2**x for x in range(6,9)],
             "kernel_size": prng.choice(np.arange(6, 24, dtype=int), size=4, replace=False).tolist(),
             "dilation_base": list(range(2,4)),
             "depth": list(range(2,5)),
             "residual_blocks": [False],
             "one_by_one_conv": [False],
+            "predict_last_frame": [True, False]
         }
         nan_strategy = "FFILL"
-        make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["channel_base"], hp["output_channels"], hp["window_size"], hp["window_overlap"], hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
+        make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["channel_base"], hp["output_channels"], hp["window_size"], hp["predicted_frames"], hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
         padding = False
 
     best_validation_loss = 1_000_000
@@ -709,12 +714,12 @@ def main():
             padding = True
             nan_strategy = "SKIP"
         case "TCN":
-            model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["out_channels"], hyperparams["window_size"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
+            model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["out_channels"], hyperparams["window_size"], hyperparams["predicted_frames"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
             padding = False
             nan_strategy = "FFILL"
     
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
-    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, hyperparams["input_features"], output_features, nan_strategy, hyperparams.get("window_size", expected_sequence_length)), args.predict_last_frame_only, hyperparams.get("window_size", -1), hyperparams.get("window_overlap", 0), args.cache_limit)
+    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, hyperparams["input_features"], output_features, nan_strategy, hyperparams.get("window_size", expected_sequence_length)), hyperparams.get("predicted_frames", -1), hyperparams.get("window_size", -1), hyperparams.get("window_overlap", 0), args.cache_limit)
     if args.resample:
         dataset_builder = dataset_builder.resample(args.resample)
     dataset = dataset_builder.build()
