@@ -185,7 +185,7 @@ class PointingDatasetBuilder():
     def get_sliding_window_indices(trials, window_size, window_overlap, predicted_frames = -1, resample = 1):
         sliding_windows = []
         for trial_key, (trial_file, trial_annotations) in trials:
-            length = trial_annotations[PointingDatasetBuilder.FRAME_COUNT] if predicted_frames > 0 else trial_annotations[PointingDatasetBuilder.FRAME_COUNT] + window_size - predicted_frames
+            length = trial_annotations[PointingDatasetBuilder.FRAME_COUNT] if predicted_frames < 0 else trial_annotations[PointingDatasetBuilder.FRAME_COUNT] + window_size - predicted_frames
             # need to check that hold phase is present in resampled windows, so want to adjust based on hold duration and first frame
 
             first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_POINTING_FRAME]

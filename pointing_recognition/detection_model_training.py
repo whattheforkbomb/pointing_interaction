@@ -189,7 +189,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
             if padded_data:
                 # Mask to identify valid (non-padded) values
                 mask = torch.arange(outputs.size(1)).expand(len(seq_lengths), outputs.size(1)) < seq_lengths.unsqueeze(1)
-                mask = mask.unsqueeze(-1).expand_as(outputs) 
+                mask = mask.unsqueeze(-1).expand_as(outputs)
 
                 # Compute the loss only for valid values
                 outputs = outputs[mask].view(-1, outputs.size(-1))  # Flatten outputs for loss calculation
@@ -509,7 +509,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             "predict_last_frame": [True, False]
         }
         nan_strategy = "FFILL"
-        make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["channel_base"], hp["output_channels"], hp["window_size"], hp["predicted_frames"], hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
+        make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["channel_base"], hp["output_channels"], hp["window_size"], hp.get("predicted_frames", hp["window_size"]), hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
         padding = False
 
     best_validation_loss = 1_000_000
@@ -625,7 +625,7 @@ def main():
     checkpoint_path = None
     skip_training = args.eval_only
     if args.checkpoint:
-        if args.checkpoint.endswith(".pt"):
+        if args.checkpoint.name.endswith(".pt"):
             checkpoint_path = args.checkpoint
         else:
             checkpoint_dir = args.checkpoint
