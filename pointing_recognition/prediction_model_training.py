@@ -46,6 +46,7 @@ import torch.optim as optim
 # - Requirements:
 #   - Update dataset logic to allow extraction of only pointing frames.
 #       - Do we also want to include start phase frames, or just some 'x' frames prior to the first pointing frame?
+#       - With start phase stuff, do we treat this like 'padded' data to ignore from the loss calcs? e.g. we want to provide the start phase data, but don't want to try and predict where they're pointing during this phase.
 
 class json_serialize(json.JSONEncoder):
     def default(self, obj):
@@ -635,7 +636,10 @@ def main():
     checkpoint_path = None
     skip_training = args.eval_only
     if args.checkpoint:
-        checkpoint_path = args.checkpoint
+        if args.checkpoint.name.endswith(".pt"):
+            checkpoint_path = args.checkpoint
+        else:
+            checkpoint_dir = args.checkpoint
     elif args.resume:
         last_trained_model_dir = sorted(listdir(args.export_dir), reverse=True)
         if len(last_trained_model_dir) < 1:
