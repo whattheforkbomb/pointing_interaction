@@ -158,8 +158,11 @@ class PointingDatasetBuilder():
     BEHAVIOUR_INFO = "Behaviour"
     POINTING_HAND = "Pointing Hand"
     DOMINANT_HAND = "Dominant Hand"
-    PONTING_FRAME = "Pointing Frames"
+    HOLD_FRAMES = "Pointing Frames"
     FIRST_POINTING_FRAME = "First Pointing Frame"
+    FIRST_HOLD_FRAME = "First Hold Frame"
+    LAST_HOLD_FRAME = "Last Hold Frame"
+    LAST_POINTING_FRAME = "Last Pointing Frame"
     CLUSTER = "CLUSTER"
     PARTICIPANT = "PARTICIPANT"
 
@@ -189,8 +192,8 @@ class PointingDatasetBuilder():
             # need to check that hold phase is present in resampled windows, so want to adjust based on hold duration and first frame
 
             first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_POINTING_FRAME]
-            hold_phase = trial_annotations[PointingDatasetBuilder.PONTING_FRAME]
-            last_pointing_frame = first_pointing_frame+hold_phase
+            hold_phase = trial_annotations[PointingDatasetBuilder.HOLD_FRAMES]
+            last_pointing_frame = trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME]
             
             # make sure that we adjust the start of the sliding windows to ensure that at least one window contains hold_phase frames
             if hold_phase < resample:
@@ -210,9 +213,10 @@ class PointingDatasetBuilder():
                 # print(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
             # windows = np.concatenate(windows, axis=0)
             windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if first_pointing_frame < w[-1] and last_pointing_frame > w[0]]
+            # TODO:
+            #   - Validate the generated windows are valid (e.g. frames exist, not all nan, etc.)
+            #   - Will want to include the feature extraction lambda to validate
             sliding_windows.extend(windows)
-            # break
-        # print(sliding_windows[0:4])
         return sliding_windows
     
     # ideally want to adjust the window_overlap if not outputting just the final frame
