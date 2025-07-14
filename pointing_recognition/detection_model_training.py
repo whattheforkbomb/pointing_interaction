@@ -309,8 +309,13 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
     return best_vloss, checkpoint_dir
 
 # How to extract features and labels from the data
-def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", expected_sequence_length = None):
+def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", expected_sequence_length = None, log=None):
     shape_logs = []
+    def save_logs(level, msg):
+        if log is not None:
+            with open(log[0], 'a') as gap_fill_logs:
+                gap_fill_logs.write(f"{level}\t{log[1]}\t{msg}")
+
     def pad(df, axis=0, columns=None, dtype=np.float32):
         padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
         padding.fill(0)
@@ -338,14 +343,23 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
         elif "FFILL" == nan_strategy:
             # Fill the missing frames with the previous valid value.
             # TODO: Make sure to record any cases where data is gap-filled or removed...
-            if np.any(filtered_dataframe[features_in_dataset].isnull().values):
+            nan_index = filtered_dataframe[features_in_dataset].isnull().values
+            nan_frames = []
+            nan_cols = []
+            if np.any(nan_index):
+                nan_frames = filtered_dataframe[np.any(nan_index, axis=0)]
+                nan_cols = filtered_dataframe.columns[np.any(nan_index, axis=1)]
                 filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].ffill(axis=0, inplace=False).values
-            if np.any(filtered_dataframe[features_in_dataset].isnull().values):
-                filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
+                save_logs("WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
+
+            # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
+            #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
             if np.any(filtered_dataframe[features_in_dataset].isnull().values):
                 print(f"Unable to fill missing data...")
-                filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
-                print(filtered_dataframe[features_in_dataset].columns[filtered_dataframe[features_in_dataset].isnull().any()].tolist())
+                # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
+                shape_logs.append(filtered_dataframe[features_in_dataset].columns[filtered_dataframe[features_in_dataset].isnull().any()].tolist())
+                save_logs("ERROR", "Unable to fill data as too much is missing")
+                return None
 
         shape_logs.append(f"dataframe shape post nan frame removal {filtered_dataframe.shape}")
 
@@ -368,6 +382,7 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
         filtered_dataframe = pad(filtered_dataframe)
         output_frame = pad(output_frame, dtype=np.int16)
         shape_logs.append(f"Previous unpadded length: {dataframe.shape}, post-padding length: {filtered_dataframe.shape}")
+        save_logs("WARNING", f"Window padded as frame count ({dataframe.shape}) doesn't match expected sequence length ({filtered_dataframe.shape})")
     
     # TODO: Make sure to record any cases where data is gap-filled or removed...
     missing_features = list(set(in_features) - set(features_in_dataset))
@@ -375,8 +390,10 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
     shape_logs.append(f"Input dataframe shape {input_frame.shape}")
 
     if len(missing_features) > 0:
-        input_frame = pad(input_frame, 1, missing_features)
+        # input_frame = pad(input_frame, 1, missing_features)
         shape_logs.append(f"Input dataframe shape post column padding {input_frame.shape}")
+        save_logs("ERROR", f"Features are missing: {missing_features}")
+        return None
 
     float64_cols = list(input_frame.select_dtypes(include='float64'))
     if len(float64_cols) > 0:
@@ -386,7 +403,8 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
     
     if input_frame.shape[0] != output_frame.shape[0]:
         print(f"Somehow the features ({input_frame.shape[0]}) and labels ({output_frame.shape[0]}) dataframes have different lengths... raw frame: {dataframe.shape}, filtered frame: {filtered_dataframe.shape}", "\n".join(shape_logs))
-
+        save_logs("ERROR", f"Input Frame ({input_frame.shape[0]}) and Output Frame ({output_frame.shape[0]}) have different lengths...")
+        return None
     # print(input_frame.dtypes, output_frame.dtypes)
 
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
@@ -722,7 +740,8 @@ def main():
             nan_strategy = "FFILL"
     
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
-    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, hyperparams["input_features"], output_features, nan_strategy, hyperparams.get("window_size", expected_sequence_length)), hyperparams.get("predicted_frames", -1), hyperparams.get("window_size", -1), hyperparams.get("window_overlap", 0), args.cache_limit)
+    gap_fill_log_file = join(output_dir, "gap_fill_logs.tsv")
+    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, hyperparams["input_features"], output_features, nan_strategy, hyperparams.get("window_size", expected_sequence_length), log=()), hyperparams.get("predicted_frames", -1), hyperparams.get("window_size", -1), hyperparams.get("window_overlap", 0), args.cache_limit)
     if args.resample:
         dataset_builder = dataset_builder.resample(args.resample)
     dataset = dataset_builder.build()
