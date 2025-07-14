@@ -342,13 +342,12 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
             filtered_dataframe = filtered_dataframe.loc[~filtered_dataframe[features_in_dataset].isnull().any(axis=1), :]
         elif "FFILL" == nan_strategy:
             # Fill the missing frames with the previous valid value.
-            # TODO: Make sure to record any cases where data is gap-filled or removed...
-            nan_index = filtered_dataframe[features_in_dataset].isnull().values
+            nan_index = filtered_dataframe[features_in_dataset].isnull()
             nan_frames = []
             nan_cols = []
             if np.any(nan_index):
-                nan_frames = filtered_dataframe[np.any(nan_index, axis=0)]
-                nan_cols = filtered_dataframe.columns[np.any(nan_index, axis=1)]
+                nan_frames = filtered_dataframe.index[np.any(nan_index, axis=1)]
+                nan_cols = filtered_dataframe[features_in_dataset].columns[nan_index.any()].tolist()
                 filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].ffill(axis=0, inplace=False).values
                 save_logs("WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
 
@@ -448,7 +447,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
 
                 # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
                 cv_folds = dataset.cv_split_dataset(
-                    5, 
+                    2, 
                     [
                         lambda a: a[PointingDatasetBuilder.PARTICIPANT],
                         lambda a: a[PointingDatasetBuilder.CLUSTER]
@@ -465,7 +464,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                     train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
                     validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
 
-                    v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon)
+                    v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon, patience=5)
                     cv_loss.append(v_loss)
                 avg_cv_loss = np.nanmean(cv_loss)
                 with open(join(checkpoint_dir, f"{grid_name}_grid.log"), 'a') as hpg_log:
@@ -483,7 +482,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         return hyperparams
 
     # meta_params
-    epoch_count = 15
+    epoch_count = 10
     hyperparams = {}
     default_hyperparams = {}
     
