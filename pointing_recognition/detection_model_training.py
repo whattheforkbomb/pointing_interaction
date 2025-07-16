@@ -308,15 +308,13 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
 
     return best_vloss, checkpoint_dir
 
-# How to extract features and labels from the data
-def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", expected_sequence_length = None, log=None):
-    shape_logs = []
-    def save_logs(level, msg):
-        if log is not None:
-            with open(log[0], 'a') as gap_fill_logs:
-                gap_fill_logs.write(f"{level}\t{log[1]}\t{msg}")
+####  Data loading and pre-processing  ####
+def save_logs(log, level, msg):
+    if log is not None:
+        with open(log[0], 'a') as gap_fill_logs:
+            gap_fill_logs.write(f"{level}\t{log[1]}\t{msg}")
 
-    def pad(df, axis=0, columns=None, dtype=np.float32):
+def pad(df, expected_sequence_length, axis=0, columns=None, dtype=np.float32):
         padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
         padding.fill(0)
         if axis == 0:
@@ -327,44 +325,59 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
             padded = padding
         else:
             padded = pd.concat([df, padding], ignore_index=False, axis=axis)
-        shape_logs.append(f"Padding sequence. expected_sequence_length={df.shape}, axis={axis}, columns={columns}, padding={padding.shape}")
         return padded
+
+def drop_nan(df, in_features, out_features, log):
+    features_in_dataset = [f for f in in_features if f in df]
+    missing_features = list(set(in_features) - set(features_in_dataset))
+    if len(missing_features) > 0:
+        # input_frame = pad(input_frame, 1, missing_features)
+        save_logs(log, "ERROR", f"Features are missing: {missing_features}")
+        return None
     
+    filtered_dataframe = df.loc[~df[features_in_dataset].isnull().any(axis=1), :]
+    if filtered_dataframe.shape[0] != df.shape[0]:
+        save_logs(log, "WARNING", f"Dropped {df.shape[0] - filtered_dataframe.shape[0]} NaN frames.")
+        return None
+    
+    return filtered_dataframe
+
+def fill_nan(df, in_features, out_features, log):
+    features_in_dataset = [f for f in in_features if f in df]
+    missing_features = list(set(in_features) - set(features_in_dataset))
+    if len(missing_features) > 0:
+        # input_frame = pad(input_frame, 1, missing_features)
+        save_logs(log, "ERROR", f"Features are missing: {missing_features}")
+        return None
+    nan_index = df[features_in_dataset].isnull()
+    nan_frames = []
+    nan_cols = []
+    if np.any(nan_index):
+        nan_frames = df.index[np.any(nan_index, axis=1)]
+        nan_cols = df[features_in_dataset].columns[nan_index.any()].tolist()
+        df.loc[:, features_in_dataset] = df[features_in_dataset].ffill(axis=0, inplace=False).values
+        save_logs(log, "WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
+
+    # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
+    #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
+    if np.any(df[features_in_dataset].isnull().values):
+        print(f"Unable to fill missing data...")
+        # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
+        save_logs(log, "ERROR", "Unable to fill data as too much is missing")
+        return None
+    # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
+    
+    return df
+
+# How to extract features and labels from the data
+def get_features(dataframe, in_features, out_features, expected_sequence_length, log=None):
+    shape_logs = []
     filtered_dataframe = dataframe
-
     shape_logs.append(f"Original dataframe shape {filtered_dataframe.shape}")
-    features_in_dataset = [f for f in in_features if f in filtered_dataframe]
-
-    # How to deal with frames containing NaN values:
-    if nan_strategy is not None:
-        if "SKIP" in nan_strategy: 
-            # Skip the frames with NaN data
-            filtered_dataframe = filtered_dataframe.loc[~filtered_dataframe[features_in_dataset].isnull().any(axis=1), :]
-        elif "FFILL" == nan_strategy:
-            # Fill the missing frames with the previous valid value.
-            nan_index = filtered_dataframe[features_in_dataset].isnull()
-            nan_frames = []
-            nan_cols = []
-            if np.any(nan_index):
-                nan_frames = filtered_dataframe.index[np.any(nan_index, axis=1)]
-                nan_cols = filtered_dataframe[features_in_dataset].columns[nan_index.any()].tolist()
-                filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].ffill(axis=0, inplace=False).values
-                save_logs("WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
-
-            # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
-            #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
-            if np.any(filtered_dataframe[features_in_dataset].isnull().values):
-                print(f"Unable to fill missing data...")
-                # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
-                shape_logs.append(filtered_dataframe[features_in_dataset].columns[filtered_dataframe[features_in_dataset].isnull().any()].tolist())
-                save_logs("ERROR", "Unable to fill data as too much is missing")
-                return None
-
-        shape_logs.append(f"dataframe shape post nan frame removal {filtered_dataframe.shape}")
-
     # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
+    
     if "POINTING_PHASE" in out_features:
-        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values
+        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].astype('int16').values
         shape_logs.append(f"output length prior to dataframe {phase.shape}")
         encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
         encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
@@ -373,26 +386,10 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
         output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
     else:
         output_frame = filtered_dataframe.loc[:, out_features]
+        output_frame = output_frame.astype('int16')
     shape_logs.append(f"output frame shape {phase.shape}")
 
-    # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
-    sequence_length = filtered_dataframe.shape[0]
-    if expected_sequence_length is not None and filtered_dataframe.shape[0] < expected_sequence_length:
-        filtered_dataframe = pad(filtered_dataframe)
-        output_frame = pad(output_frame, dtype=np.int16)
-        shape_logs.append(f"Previous unpadded length: {dataframe.shape}, post-padding length: {filtered_dataframe.shape}")
-        save_logs("WARNING", f"Window padded as frame count ({dataframe.shape}) doesn't match expected sequence length ({filtered_dataframe.shape})")
-    
-    # TODO: Make sure to record any cases where data is gap-filled or removed...
-    missing_features = list(set(in_features) - set(features_in_dataset))
-    input_frame = filtered_dataframe.loc[:, features_in_dataset]
-    shape_logs.append(f"Input dataframe shape {input_frame.shape}")
-
-    if len(missing_features) > 0:
-        # input_frame = pad(input_frame, 1, missing_features)
-        shape_logs.append(f"Input dataframe shape post column padding {input_frame.shape}")
-        save_logs("ERROR", f"Features are missing: {missing_features}")
-        return None
+    input_frame = filtered_dataframe.loc[:, in_features]
 
     float64_cols = list(input_frame.select_dtypes(include='float64'))
     if len(float64_cols) > 0:
@@ -402,13 +399,19 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
     
     if input_frame.shape[0] != output_frame.shape[0]:
         print(f"Somehow the features ({input_frame.shape[0]}) and labels ({output_frame.shape[0]}) dataframes have different lengths... raw frame: {dataframe.shape}, filtered frame: {filtered_dataframe.shape}", "\n".join(shape_logs))
-        save_logs("ERROR", f"Input Frame ({input_frame.shape[0]}) and Output Frame ({output_frame.shape[0]}) have different lengths...")
-        return None
+        save_logs(log, "ERROR", f"Input Frame ({input_frame.shape[0]}) and Output Frame ({output_frame.shape[0]}) have different lengths...")
+        return None, None, None
     # print(input_frame.dtypes, output_frame.dtypes)
 
+    sequence_length = filtered_dataframe.shape[0]
+    if expected_sequence_length is not None and sequence_length < expected_sequence_length:
+        input_frame = pad(input_frame)
+        output_frame = pad(output_frame)
+        save_logs(log, "WARNING", f"Window padded as frame count ({sequence_length}) doesn't match expected sequence length ({expected_sequence_length})")
+    
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
-def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, epsilon=1e-3):
+def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, epsilon=1e-3):
     # ensure meta-param gridsearch is consistent between runs if using randomly sampled data
     prng = np.random.RandomState(314159)
     def get_feature_subsets(subset_lengths, samples):
@@ -435,7 +438,8 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 dataset = PointingDatasetBuilder(
                     dataset_args.training_data_dir, 
                     dataset_args.annotations_file, 
-                    lambda df: get_features(df, hp["input_features"], output_features, nan_strategy, hp.get("window_size", expected_sequence_length)), 
+                    lambda df, _: drop_nan(df, hp["input_features"], output_features) if nan_strategy == "LSTM" else fill_nan(df, hp["input_features"], output_features),
+                    lambda df, _: get_features(df, hp["input_features"], output_features, nan_strategy, hp.get("window_size", expected_sequence_length)), 
                     hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1), 
                     hp.get("window_overlap", 0), 
@@ -507,7 +511,6 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             "fcn_layers": prng.choice(np.arange(2, 8, dtype=int), size=4, replace=False).tolist(),
             "fcn_width": prng.choice(np.arange(8, 128, dtype=int), size=8, replace=False).tolist(),
         }
-        nan_strategy = "SKIP"
         make_model = lambda hp: LSTMPointingClassifier(len(hp["input_features"]), hp["output_channels"], "cuda", hp["hidden_size"], hp["lstm_layers"], hp["fcn_layers"], hp["fcn_width"])
         padding = True
     else:
@@ -525,7 +528,6 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             "one_by_one_conv": [False],
             "predict_last_frame": [True, False]
         }
-        nan_strategy = "FFILL"
         make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["channel_base"], hp["output_channels"], hp["window_size"], hp.get("predicted_frames", hp["window_size"]), hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
         padding = False
 
@@ -722,25 +724,42 @@ def main():
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
     print(f"  | Using {len(input_features)} input features")
 
+    _, data_cache = PointingDatasetBuilder.get_sliding_window_indices(
+        PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file),
+        -1, -1, lambda df, trial_key: df, 
+        lambda df, trial_key: get_features(df, input_features, output_features, None, log=(gap_fill_log_file, trial_key)),
+        cache_limit=12000
+    )
+
     if not skip_training and checkpoint_path is None:
-        hyperparams = hyperparam_grid_search(architecture, batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir)
+        hyperparams = hyperparam_grid_search(architecture, batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, data_cache)
     
     output_channels = hyperparams["output_channels"]
     output_length = hyperparams.get("output_length", -1)
 
+    gap_fill_log_file = join(output_dir, "gap_fill_logs.tsv")
     match architecture:
         case "LSTM":
             model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
             padding = True
-            nan_strategy = "SKIP"
+            nan_strategy = lambda df, trial_key: drop_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
         case "TCN":
             model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["out_channels"], hyperparams["window_size"], hyperparams["predicted_frames"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
             padding = False
-            nan_strategy = "FFILL"
+            nan_strategy = lambda df, trial_key: fill_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
     
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
-    gap_fill_log_file = join(output_dir, "gap_fill_logs.tsv")
-    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, hyperparams["input_features"], output_features, nan_strategy, hyperparams.get("window_size", expected_sequence_length), log=()), hyperparams.get("predicted_frames", -1), hyperparams.get("window_size", -1), hyperparams.get("window_overlap", 0), args.cache_limit)
+    dataset_builder = PointingDatasetBuilder(
+        args.training_data_dir, 
+        args.annotations_file, 
+        data_cache,
+        nan_strategy,
+        lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key)), 
+        hyperparams.get("predicted_frames", -1), 
+        hyperparams.get("window_size", -1), 
+        hyperparams.get("window_overlap", 0), 
+        args.cache_limit
+    )
     if args.resample:
         dataset_builder = dataset_builder.resample(args.resample)
     dataset = dataset_builder.build()
