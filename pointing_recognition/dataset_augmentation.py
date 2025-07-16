@@ -250,7 +250,7 @@ def get_ray_accuracy(out, err, data, metadata, ray_origin, ray_direction, ray_ke
     
     # calc accuracy
     out[pointing_region, 0:5] = cast_ray
-    out[pointing_region, 5] = get_vector_cosine(ray_to_target[:,0:3], cast_ray[:,0:3])
+    out[pointing_region, 5] = get_vector_cosine(np.deg2rad(ray_to_target[:,0:3]), np.deg2rad(cast_ray[:,0:3]))
     out[pointing_region, 6] = cast_ray[:, 3] - ray_to_target[:, 3]
     out[pointing_region, 7] = cast_ray[:, 4] - ray_to_target[:, 4]
 
