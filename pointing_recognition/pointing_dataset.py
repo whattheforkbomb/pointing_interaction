@@ -182,7 +182,7 @@ class PointingDatasetBuilder():
         
         if data_annotations is None:
             return None
-        print(len(data_annotations))
+        # print(len(data_annotations))
 
         trials = {k: (join(data_dir, k), data_annotations[k] | {PointingDatasetBuilder.CLUSTER: data_annotations[k][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: k.split('_')[0]}) for k in listdir(data_dir)}
         return trials

@@ -725,7 +725,7 @@ def main():
     print(f"  | Using {len(input_features)} input features")
 
     _, data_cache = PointingDatasetBuilder.get_sliding_window_indices(
-        PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file),
+        PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file).items(),
         -1, -1, lambda df, trial_key: df, 
         lambda df, trial_key: get_features(df, input_features, output_features, None, log=(gap_fill_log_file, trial_key)),
         cache_limit=12000
