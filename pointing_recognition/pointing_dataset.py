@@ -217,7 +217,7 @@ class PointingDatasetBuilder():
 
             if window_size == -1 and resample == 1:
                 total_possible_windows += 1
-                if feature_extractor(df)[0] is not None:
+                if feature_extractor(df, trial_key)[0] is not None:
                     sliding_windows.extend([(trial_key, trial_file, np.arange(length), trial_annotations)])
                 else:
                     removed_windows += 1
@@ -234,7 +234,7 @@ class PointingDatasetBuilder():
                 # print(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
             # windows = np.concatenate(windows, axis=0)
             
-            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if first_pointing_frame < w[-1] and last_pointing_frame > w[0] if feature_extractor(df.loc[w,:])[0] is not None]
+            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if first_pointing_frame < w[-1] and last_pointing_frame > w[0] if feature_extractor(df.loc[w,:], trial_key)[0] is not None]
             removed_windows += len(windows) - len(valid_windows)
             sliding_windows.extend(valid_windows)
         if removed_windows > 0:

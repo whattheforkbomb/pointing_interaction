@@ -724,6 +724,7 @@ def main():
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
     print(f"  | Using {len(input_features)} input features")
 
+    gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
     _, data_cache = PointingDatasetBuilder.get_sliding_window_indices(
         PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file).items(),
         -1, -1, lambda df, trial_key: df, 
@@ -737,7 +738,6 @@ def main():
     output_channels = hyperparams["output_channels"]
     output_length = hyperparams.get("output_length", -1)
 
-    gap_fill_log_file = join(output_dir, "gap_fill_logs.tsv")
     match architecture:
         case "LSTM":
             model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
