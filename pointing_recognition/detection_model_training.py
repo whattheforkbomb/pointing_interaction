@@ -15,6 +15,7 @@ import matplotlib.pyplot as plt
 from os.path import isfile, isdir, join, dirname, basename
 from os import getpid, mkdir, listdir, rmdir, remove
 from pathlib import Path
+from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from itertools import product
@@ -377,7 +378,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
     
     if "POINTING_PHASE" in out_features:
-        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].astype('int16').values
+        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values #.astype('int16').values
         shape_logs.append(f"output length prior to dataframe {phase.shape}")
         encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
         encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
@@ -411,7 +412,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
-def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, epsilon=1e-3):
+def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, epsilon=1e-3):
     # ensure meta-param gridsearch is consistent between runs if using randomly sampled data
     prng = np.random.RandomState(314159)
     def get_feature_subsets(subset_lengths, samples):
@@ -438,8 +439,9 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 dataset = PointingDatasetBuilder(
                     dataset_args.training_data_dir, 
                     dataset_args.annotations_file, 
+                    cache,
                     lambda df, _: drop_nan(df, hp["input_features"], output_features) if nan_strategy == "LSTM" else fill_nan(df, hp["input_features"], output_features),
-                    lambda df, _: get_features(df, hp["input_features"], output_features, nan_strategy, hp.get("window_size", expected_sequence_length)), 
+                    lambda df, _: get_features(df, hp["input_features"], output_features, hp.get("window_size", expected_sequence_length)), 
                     hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1), 
                     hp.get("window_overlap", 0), 
@@ -447,9 +449,12 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 )
                 if dataset_args.resample:
                     dataset = dataset.resample(dataset_args.resample)
+                print(f"    | Building Dataset with new parameters.")
                 dataset = dataset.build()
 
                 # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
+                
+                print(f"    | Splitting Dataset (80:20) for Cross Validation.")
                 cv_folds = dataset.cv_split_dataset(
                     2, 
                     [
@@ -733,7 +738,7 @@ def main():
     )
 
     if not skip_training and checkpoint_path is None:
-        hyperparams = hyperparam_grid_search(architecture, batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, data_cache)
+        hyperparams = hyperparam_grid_search(architecture, batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache)
     
     output_channels = hyperparams["output_channels"]
     output_length = hyperparams.get("output_length", -1)
@@ -754,7 +759,7 @@ def main():
         args.annotations_file, 
         data_cache,
         nan_strategy,
-        lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key)), 
+        lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, None, log=(gap_fill_log_file, trial_key)), 
         hyperparams.get("predicted_frames", -1), 
         hyperparams.get("window_size", -1), 
         hyperparams.get("window_overlap", 0), 

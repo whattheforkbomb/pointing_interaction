@@ -192,13 +192,17 @@ class PointingDatasetBuilder():
         sliding_windows = []
         removed_windows = 0
         total_possible_windows = 0
+        cache_provided = len(cache) > 0
         for trial_key, (trial_file, trial_annotations) in trials:
             if trial_key in cache:
                 df = cache[trial_key]
             else:
+                if cache_provided:
+                    print(f"Cache Provided, but unable to locate trial: {trial_key}")
                 df = pd.read_csv(trial_file)
                 df = gap_filling(df, trial_key)
                 if df is None:
+                    print(f"Unable to locate trial: {trial_key}")
                     continue
                 if cache_limit != 0:
                     cache[trial_key] = df
