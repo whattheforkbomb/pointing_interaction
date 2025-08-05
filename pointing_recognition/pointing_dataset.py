@@ -188,11 +188,12 @@ class PointingDatasetBuilder():
         return trials
     
     @staticmethod
-    def get_sliding_window_indices(trials, window_size, window_overlap, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, cache = OrderedDict(), cache_limit: int = 0):
+    def get_sliding_window_indices(trials, window_size, window_overlap, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, cache = OrderedDict(), cache_limit: int = 0):
         sliding_windows = []
         removed_windows = 0
         total_possible_windows = 0
         cache_provided = len(cache) > 0
+        new_cache = OrderedDict()
         for trial_key, (trial_file, trial_annotations) in trials:
             if trial_key in cache:
                 df = cache[trial_key]
@@ -200,14 +201,21 @@ class PointingDatasetBuilder():
                 if cache_provided:
                     print(f"Cache Provided, but unable to locate trial: {trial_key}")
                 df = pd.read_csv(trial_file)
-                df = gap_filling(df, trial_key)
                 if df is None:
                     print(f"Unable to locate trial: {trial_key}")
                     continue
+            
                 if cache_limit != 0:
                     cache[trial_key] = df
                     if cache_limit > 0 and len(cache) > cache_limit:
                         cache.popitem(False)
+            
+            if gap_filling is not None:
+                df = gap_filling(df, trial_key)
+                if df is None:
+                    continue
+                new_cache[trial_key] = df
+            
             length = trial_annotations[PointingDatasetBuilder.FRAME_COUNT] #if predicted_frames < 0 else trial_annotations[PointingDatasetBuilder.FRAME_COUNT] + window_size - predicted_frames
             # need to check that hold phase is present in resampled windows, so want to adjust based on hold duration and first frame
 
@@ -216,8 +224,8 @@ class PointingDatasetBuilder():
             last_pointing_frame = trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME]
             
             # make sure that we adjust the start of the sliding windows to ensure that at least one window contains hold_phase frames
-            if hold_phase < resample:
-                pass
+            # if hold_phase < resample:
+            #     pass
 
             if window_size == -1 and resample == 1:
                 total_possible_windows += 1
@@ -240,16 +248,19 @@ class PointingDatasetBuilder():
             
             valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if first_pointing_frame < w[-1] and last_pointing_frame > w[0] if feature_extractor(df.loc[w,:], trial_key)[0] is not None]
             removed_windows += len(windows) - len(valid_windows)
+
+            # print(f"Adding {len(valid_windows)} windows for {trial_key}")
             sliding_windows.extend(valid_windows)
+
         if removed_windows > 0:
             print(f"Have dropped {removed_windows} sliding windows from the possible {total_possible_windows} windows")
         if cache_limit != 0:
-            return (sliding_windows, cache)
+            return (sliding_windows, new_cache)
         else:
             return (sliding_windows, None)
     
     # ideally want to adjust the window_overlap if not outputting just the final frame
-    def __init__(self, dir: str, annotations_file: str, cache: OrderedDict, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024):
+    def __init__(self, dir: str, annotations_file: str, cache: OrderedDict, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024):
         super().__init__()
         self.feature_extractor = feature_extractor
         self.gap_filling = gap_filling
@@ -267,7 +278,9 @@ class PointingDatasetBuilder():
         if sample_rate in self.sample_rates:
             return self
         self.sample_rates.add(sample_rate)
-        new_windows, _ = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, resample=sample_rate, feature_extractor = self.feature_extractor, cache=self.cache, cache_limit=self.cache_limit)
+        new_windows, new_cache = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, resample=sample_rate, feature_extractor = self.feature_extractor, cache=self.cache, cache_limit=self.cache_limit)
+        if new_cache is not None:
+            self.cache = new_cache
         print(f"Generated {len(new_windows)} sliding windows for resample of {sample_rate}. First window frame count: {new_windows[0][2].shape}, step size = {new_windows[0][2][1]-new_windows[0][2][0]}\nFirst Window: {new_windows[0][2]}")
         print(f"Second window frame count: {new_windows[1][2].shape}, step size = {new_windows[1][2][1]-new_windows[1][2][0]}\nSecond Window: {new_windows[1][2]}")
         print(f"Window {sample_rate} frame count: {new_windows[sample_rate-1][2].shape}, step size = {new_windows[sample_rate-1][2][1]-new_windows[sample_rate-1][2][0]}\nWindow {sample_rate}: {new_windows[sample_rate-1][2]}")
@@ -283,6 +296,8 @@ class PointingDatasetBuilder():
     def build(self):
         if len(self.windows) < 1:
             print("No resampling given, manually calling")
-            self.windows, _ = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, feature_extractor=self.feature_extractor, cache=self.cache, cache_limit=self.cache_limit)
-        
+            self.windows, new_cache = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, feature_extractor=self.feature_extractor, cache=self.cache, cache_limit=self.cache_limit)
+            if new_cache is not None:
+                self.cache = new_cache
+
         return PointingDataset(self.windows, self.gap_filling, self.feature_extractor, self.window_overlap, self.predicted_frames, self.cache_limit, loaded_data_frames=self.cache)

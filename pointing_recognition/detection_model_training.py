@@ -348,6 +348,7 @@ def fill_nan(df, in_features, out_features, log):
     missing_features = list(set(in_features) - set(features_in_dataset))
     if len(missing_features) > 0:
         # input_frame = pad(input_frame, 1, missing_features)
+        print(f"Trial is missing features {log[1]}")
         save_logs(log, "ERROR", f"Features are missing: {missing_features}")
         return None
     nan_index = df[features_in_dataset].isnull()
@@ -362,7 +363,7 @@ def fill_nan(df, in_features, out_features, log):
     # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
     #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
     if np.any(df[features_in_dataset].isnull().values):
-        print(f"Unable to fill missing data...")
+        print(f"Unable to fill missing data {log[1]}")
         # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
         save_logs(log, "ERROR", "Unable to fill data as too much is missing")
         return None
@@ -387,7 +388,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
         output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
     else:
         output_frame = filtered_dataframe.loc[:, out_features]
-        output_frame = output_frame.astype('int16')
+    output_frame = output_frame.astype('int64')
     shape_logs.append(f"output frame shape {phase.shape}")
 
     input_frame = filtered_dataframe.loc[:, in_features]
@@ -403,6 +404,12 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
         save_logs(log, "ERROR", f"Input Frame ({input_frame.shape[0]}) and Output Frame ({output_frame.shape[0]}) have different lengths...")
         return None, None, None
     # print(input_frame.dtypes, output_frame.dtypes)
+    nan_input_cols = np.any(np.isnan(input_frame), axis=0)
+    nan_output_cols = np.any(np.isnan(output_frame), axis=0)
+    if np.any(nan_input_cols) or np.any(nan_output_cols):
+        print(f"Either the input or output contains fields with missing values. Input - {np.sum(nan_input_cols)} cols, Output - {np.sum(nan_output_cols)} cols")
+        save_logs(log, "ERROR", f"Either the input or output contains fields with missing values. Input - {np.sum(nan_input_cols)} cols, Output - {np.sum(nan_output_cols)} cols")
+        return None, None, None
 
     sequence_length = filtered_dataframe.shape[0]
     if expected_sequence_length is not None and sequence_length < expected_sequence_length:
@@ -412,7 +419,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
-def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, epsilon=1e-3):
+def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, log_file, epsilon=1e-3):
     # ensure meta-param gridsearch is consistent between runs if using randomly sampled data
     prng = np.random.RandomState(314159)
     def get_feature_subsets(subset_lengths, samples):
@@ -440,14 +447,15 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                     dataset_args.training_data_dir, 
                     dataset_args.annotations_file, 
                     cache,
-                    lambda df, _: drop_nan(df, hp["input_features"], output_features) if nan_strategy == "LSTM" else fill_nan(df, hp["input_features"], output_features),
-                    lambda df, _: get_features(df, hp["input_features"], output_features, hp.get("window_size", expected_sequence_length)), 
+                    lambda df, trial_key: drop_nan(df, hp["input_features"], output_features, log=(log_file, trial_key)) if nan_strategy == "LSTM" else fill_nan(df, hp["input_features"], output_features, log=(log_file, trial_key)),
+                    lambda df, trial_key: get_features(df, hp["input_features"], output_features, hp.get("window_size", expected_sequence_length), log=(log_file, trial_key)), 
                     hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1), 
                     hp.get("window_overlap", 0), 
                     dataset_args.cache_limit
                 )
                 if dataset_args.resample:
+                    print(f"    | Resampling dataset by factor of: {dataset_args.resample}.")
                     dataset = dataset.resample(dataset_args.resample)
                 print(f"    | Building Dataset with new parameters.")
                 dataset = dataset.build()
@@ -730,15 +738,17 @@ def main():
     print(f"  | Using {len(input_features)} input features")
 
     gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
-    _, data_cache = PointingDatasetBuilder.get_sliding_window_indices(
-        PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file).items(),
-        -1, -1, lambda df, trial_key: df, 
-        lambda df, trial_key: get_features(df, input_features, output_features, None, log=(gap_fill_log_file, trial_key)),
-        cache_limit=12000
-    )
+
+    data_cache = OrderedDict()
+    for trial_key, (trial_file, trial_annotations) in PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file).items():
+        df = pd.read_csv(trial_file)
+        if df is None:
+            print(f"Unable to locate trial: {trial_key}")
+            continue
+        data_cache[trial_key] = df.copy(deep=True)
 
     if not skip_training and checkpoint_path is None:
-        hyperparams = hyperparam_grid_search(architecture, batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache)
+        hyperparams = hyperparam_grid_search(architecture, batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache, log_file=gap_fill_log_file)
     
     output_channels = hyperparams["output_channels"]
     output_length = hyperparams.get("output_length", -1)
