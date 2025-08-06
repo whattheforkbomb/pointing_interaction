@@ -317,7 +317,7 @@ def save_logs(log, level, msg):
 
 def pad(df, expected_sequence_length, axis=0, columns=None, dtype=np.float32):
         padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
-        padding.fill(0)
+        padding.fill(0.)
         if axis == 0:
             padding = pd.DataFrame(padding, columns=df.columns.copy())
         else:
@@ -421,6 +421,10 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
         print(f"Either the input or output contains fields with missing values. Input - {np.sum(nan_input_cols)} cols, Output - {np.sum(nan_output_cols)} cols")
         save_logs(log, "ERROR", f"Either the input or output contains fields with missing values. Input - {np.sum(nan_input_cols)} cols, Output - {np.sum(nan_output_cols)} cols")
         return None, None, None
+    
+    float64_cols = list(input_frame.select_dtypes(include='float64'))
+    if len(float64_cols) > 0:
+        save_logs(log, "WARNING", f"Features with `Double' dtype are present even after converting to `Float'... {float64_cols}")
 
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
