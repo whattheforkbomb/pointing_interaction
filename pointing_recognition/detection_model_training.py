@@ -597,7 +597,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             "input_features": input_feature_grid,
             "window_overlap": sorted(prng.choice(np.arange(10 // dataset_args.resample if dataset_args.resample is not None else 20, 50 // dataset_args.resample if dataset_args.resample is not None else 100, dtype=int), size=8, replace=False).tolist(), reverse=True),
             "window_size": sorted(prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 100, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(), reverse=True),
-            "channel_base": [2**x for x in range(6,9)],
+            "channel_base": sorted([2**x for x in range(6,9)], reverse=True),
             "kernel_size": sorted(prng.choice(np.arange(6, 24, dtype=int), size=4, replace=False).tolist(), reverse=True),
             "dilation_base": sorted(list(range(2,4)), reverse=True),
             "depth": sorted(list(range(2,5)), reverse=True),
