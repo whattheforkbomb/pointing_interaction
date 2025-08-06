@@ -195,6 +195,17 @@ class PointingDatasetBuilder():
         total_possible_windows = 0
         cache_provided = len(cache) > 0
         new_cache = OrderedDict()
+
+        def skip_null_only_windows(window, start=None, end=None):
+            # return the full window if no annotations exist for a gesture (e.g. explicit null gesture or non-pointing gesture recorded.)
+            if start is None or end is None:
+                return True
+            
+            # Keep window if the start or end exist within the window, or they exist either side of the window (e.g. the entire window contains a gesture)
+            return (start < window[-1] and start > window[0]) or \
+                (end < window[-1] and end > window[0]) or \
+                (start < window[0] and end > window[-1])
+
         for trial_key, (trial_file, trial_annotations) in trials:
             if trial_key in cache:
                 df = cache[trial_key]
@@ -214,6 +225,7 @@ class PointingDatasetBuilder():
             if gap_filling is not None:
                 df = gap_filling(df, trial_key)
                 if df is None:
+                    print(f"Failed to gap_fill {trial_key}")
                     continue
                 new_cache[trial_key] = df
             
@@ -247,7 +259,7 @@ class PointingDatasetBuilder():
                 # print(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
             # windows = np.concatenate(windows, axis=0)
             
-            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if first_pointing_frame < w[-1] and last_pointing_frame > w[0] if feature_extractor(df.loc[w,:], trial_key)[0] is not None]
+            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if skip_null_only_windows(w, first_pointing_frame, last_pointing_frame) and feature_extractor(df.loc[w,:], trial_key)[0] is not None]
             removed_windows += len(windows) - len(valid_windows)
 
             # print(f"Adding {len(valid_windows)} windows for {trial_key}")
