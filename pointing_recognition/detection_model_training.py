@@ -313,7 +313,7 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
 def save_logs(log, level, msg):
     if log is not None:
         with open(log[0], 'a') as gap_fill_logs:
-            gap_fill_logs.write(f"{level}\t{log[1]}\t{msg}")
+            gap_fill_logs.write(f"{level}\t{log[1]}\t{msg}\n")
 
 def pad(df, expected_sequence_length, axis=0, columns=None, dtype=np.float32):
         padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
@@ -336,19 +336,14 @@ def drop_nan(df, in_features, out_features, log):
         save_logs(log, "ERROR", f"Features are missing: {missing_features}")
         return None
     
-    filtered_dataframe = df.loc[~df[features_in_dataset].isnull().any(axis=1), :]
-    if filtered_dataframe.shape[0] != df.shape[0]:
-        save_logs(log, "WARNING", f"Dropped {df.shape[0] - filtered_dataframe.shape[0]} NaN frames.")
-        return None
-    
-    return filtered_dataframe
+    return df
 
 def fill_nan(df, in_features, out_features, log):
     features_in_dataset = [f for f in in_features if f in df]
     missing_features = list(set(in_features) - set(features_in_dataset))
     if len(missing_features) > 0:
         # input_frame = pad(input_frame, 1, missing_features)
-        print(f"Trial is missing features {log[1]}")
+        # print(f"Trial is missing features {log[1]}")
         save_logs(log, "ERROR", f"Features are missing: {missing_features}")
         return None
     nan_index = df[features_in_dataset].isnull()
@@ -374,10 +369,21 @@ def fill_nan(df, in_features, out_features, log):
 # How to extract features and labels from the data
 def get_features(dataframe, in_features, out_features, expected_sequence_length, log=None):
     shape_logs = []
-    filtered_dataframe = dataframe
-    shape_logs.append(f"Original dataframe shape {filtered_dataframe.shape}")
+    # filtered_dataframe = dataframe
+    shape_logs.append(f"Original dataframe shape {dataframe.shape}")
     # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
     
+    sequence_length = dataframe.shape[0]
+    # drop nan frames if we're expecting a fixed-length input (LSTM)
+    if expected_sequence_length is not None:
+        filtered_dataframe = dataframe.loc[~dataframe[in_features].isnull().any(axis=1), :]
+        if filtered_dataframe.shape[0] != dataframe.shape[0]:
+            save_logs(log, "WARNING", f"Dropped {dataframe.shape[0] - filtered_dataframe.shape[0]} NaN frames.")
+
+        sequence_length = filtered_dataframe.shape[0]
+    else:
+        filtered_dataframe = dataframe
+
     if "POINTING_PHASE" in out_features:
         phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values #.astype('int16').values
         shape_logs.append(f"output length prior to dataframe {phase.shape}")
@@ -392,6 +398,11 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     shape_logs.append(f"output frame shape {phase.shape}")
 
     input_frame = filtered_dataframe.loc[:, in_features]
+
+    if expected_sequence_length is not None and sequence_length < expected_sequence_length:
+        input_frame = pad(input_frame, expected_sequence_length)
+        output_frame = pad(output_frame, expected_sequence_length)
+        save_logs(log, "WARNING", f"Window padded as frame count ({sequence_length}) doesn't match expected sequence length ({expected_sequence_length})")
 
     float64_cols = list(input_frame.select_dtypes(include='float64'))
     if len(float64_cols) > 0:
@@ -411,15 +422,9 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
         save_logs(log, "ERROR", f"Either the input or output contains fields with missing values. Input - {np.sum(nan_input_cols)} cols, Output - {np.sum(nan_output_cols)} cols")
         return None, None, None
 
-    sequence_length = filtered_dataframe.shape[0]
-    if expected_sequence_length is not None and sequence_length < expected_sequence_length:
-        input_frame = pad(input_frame)
-        output_frame = pad(output_frame)
-        save_logs(log, "WARNING", f"Window padded as frame count ({sequence_length}) doesn't match expected sequence length ({expected_sequence_length})")
-    
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
-def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, epsilon=1e-2):
+def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, epsilon=5e-3):
     # ensure meta-param gridsearch is consistent between runs if using randomly sampled data
     prng = np.random.RandomState(314159)
     model_tuning_dir = join(checkpoint_dir, "Tuning")
@@ -460,7 +465,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                         dataset_args.annotations_file, 
                         cache,
                         lambda df, trial_key: drop_nan(df, hp["input_features"], output_features, log=(gap_filling_log_file, trial_key)) if nan_strategy == "LSTM" else fill_nan(df, hp["input_features"], output_features, log=(gap_filling_log_file, trial_key)),
-                        lambda df, trial_key: get_features(df, hp["input_features"], output_features, hp.get("window_size", expected_sequence_length), log=(feature_processing_log_file, trial_key)), 
+                        lambda df, trial_key: get_features(df, hp["input_features"], output_features, expected_sequence_length if nan_strategy == "LSTM" else None, log=(feature_processing_log_file, trial_key)), 
                         hp.get("predicted_frames", -1), 
                         hp.get("window_size", -1), 
                         hp.get("window_overlap", 0), 
@@ -870,7 +875,7 @@ def main():
         args.annotations_file, 
         data_cache,
         nan_strategy,
-        lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, None, log=(trial_extraction_log_file, trial_key)), 
+        lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, expected_sequence_length if architecture == "LSTM" else None, log=(trial_extraction_log_file, trial_key)), 
         hyperparams.get("predicted_frames", -1), 
         hyperparams.get("window_size", -1), 
         hyperparams.get("window_overlap", 0), 
