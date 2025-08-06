@@ -69,7 +69,8 @@ class PointingDataset(Dataset):
                     fields[i].append(field)
         fields = [(len(f) // folds, f) for f in fields]
         
-        print("   | Getting LPOCV Folds\n      | {0}".format('\n      |'.join([f' P Groups To Leave-Out: {c}, Fields: [\n      |   {g}\n      | ]' for c, g in [(count, "\n      |   ".join(grp)) for count, grp in fields]])))
+        # print("   | Getting LPOCV Folds\n      | {0}".format('\n      |'.join([f' P Groups To Leave-Out: {c}, Fields: [\n      |   {g}\n      | ]' for c, g in [(count, "\n      |   ".join(grp)) for count, grp in fields]])))
+        print("   | Getting LPOCV Folds")
 
         if truncate is not None:
             truncated_indices = []
