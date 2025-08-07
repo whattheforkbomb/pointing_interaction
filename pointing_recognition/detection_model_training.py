@@ -387,21 +387,21 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     if "POINTING_PHASE" in out_features:
         phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values #.astype('int16').values
         shape_logs.append(f"output length prior to dataframe {phase.shape}")
-        encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int32)
+        encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
         encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
         encoded_phase[(phase[:] == "START_PHASE")] = 1
         encoded_phase[(phase[:] == "HOLD_PHASE")] = 2
         output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
     else:
         output_frame = filtered_dataframe.loc[:, out_features]
-    output_frame = output_frame.astype('int32')
+    output_frame = output_frame.astype('int64')
     shape_logs.append(f"output frame shape {phase.shape}")
 
     input_frame = filtered_dataframe.loc[:, in_features]
 
     if expected_sequence_length is not None and sequence_length < expected_sequence_length:
         input_frame = pad(input_frame, expected_sequence_length)
-        output_frame = pad(output_frame, expected_sequence_length, dtype=np.int32)
+        output_frame = pad(output_frame, expected_sequence_length, dtype=np.int64)
         save_logs(log, "WARNING", f"Window padded as frame count ({sequence_length}) doesn't match expected sequence length ({expected_sequence_length})")
 
     float64_cols = list(input_frame.select_dtypes(include='float64'))
