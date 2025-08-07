@@ -542,12 +542,14 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                             tinputs = tinputs.to("cuda:0")
                             tlabels = tlabels.to("cuda:0")
                             if padding:
-                                toutputs = optimal_model(tinputs, tseq_lengths)
-                                toutputs_list = torch.argmax(toutputs.view(-1, toutputs.size(-1)).to("cpu"), dim=1).numpy().tolist()
-                                tlabels_list = tlabels[:, :toutputs.size(0), :].view(-1).to("cpu").numpy().tolist()
+                                toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
+                                tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
+                                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=1).numpy().tolist()
+                                tlabels_list = tlabels.to("cpu").numpy().tolist()
                             else:
-                                toutputs = optimal_model(tinputs)
-                                toutputs_list = torch.argmax(toutputs.view(-1, toutputs.size(-1)).to("cpu"), dim=-1).numpy().tolist()
+                                tlabels = tlabels.view(-1)
+                                toutputs = toutputs.view(-1, toutputs.size(-1))
+                                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
                                 tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
                             match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:
                                 case "OUTSTRETCHED":
