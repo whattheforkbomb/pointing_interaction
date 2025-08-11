@@ -637,8 +637,9 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         fg_logs = pd.read_csv(fg_log_file, index_col=0, names=["vloss"])["vloss"].values
         best_validation_loss = np.nanmin(fg_logs)
         last_grid_idx = fg_logs.shape[0]
-        with open(features_file) as f_file:
-            optimal_input_features = json.load(f_file)["input_features"]
+        if isfile(features_file):
+            with open(features_file) as f_file:
+                optimal_input_features = json.load(f_file)["input_features"]
 
     # We want to process the input features first with the simplest model before proceeding to refine a more complicated model.
     feature_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product(hyperparam_grid["input_features"], *[[v[-1]] for k, v in hyperparam_grid.items() if k != "input_features"])]
@@ -647,7 +648,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
     if oif is not None:
         optimal_input_features = oif["input_features"]
 
-    if isfile(hpg_file):
+    if isfile(hyperparams_file):
         with open(hyperparams_file, 'r') as f_file:
             processed_parameters = json.load(f_file)
     else:
