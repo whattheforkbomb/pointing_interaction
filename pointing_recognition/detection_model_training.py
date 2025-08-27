@@ -338,7 +338,7 @@ def drop_nan(df, in_features, out_features, log):
     
     return df
 
-def fill_nan(df, in_features, out_features, log):
+def fill_nan(df, in_features, out_features, expected_sequence_length, log):
     features_in_dataset = [f for f in in_features if f in df]
     missing_features = list(set(in_features) - set(features_in_dataset))
     if len(missing_features) > 0:
@@ -346,6 +346,13 @@ def fill_nan(df, in_features, out_features, log):
         # print(f"Trial is missing features {log[1]}")
         save_logs(log, "ERROR", f"Features are missing: {missing_features}")
         return None
+    
+    if df.shape[0] < expected_sequence_length:
+        missing_rows = expected_sequence_length - df.shape[0]
+        missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=np.float64)
+        missing_rows = pd.DataFrame(missing_rows, columns=df.columns)
+        df = pd.concat(df, missing_rows, axis=0)
+
     nan_index = df[features_in_dataset].isnull()
     nan_frames = []
     nan_cols = []
@@ -541,14 +548,17 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                             tinputs, tlabels, tseq_lengths, annotations = tdata
                             tinputs = tinputs.to("cuda:0")
                             tlabels = tlabels.to("cuda:0")
+
                             if padding:
+                                toutputs = model(tinputs, tseq_lengths)
                                 toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
                                 tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
                                 toutputs_list = torch.argmax(toutputs.to("cpu"), dim=1).numpy().tolist()
                                 tlabels_list = tlabels.to("cpu").numpy().tolist()
                             else:
-                                tlabels = tlabels.view(-1)
+                                toutputs = model(tinputs)
                                 toutputs = toutputs.view(-1, toutputs.size(-1))
+                                tlabels = tlabels.view(-1)
                                 toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
                                 tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
                             match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:

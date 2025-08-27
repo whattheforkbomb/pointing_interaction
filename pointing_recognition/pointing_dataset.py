@@ -260,6 +260,7 @@ class PointingDatasetBuilder():
             # windows = np.concatenate(windows, axis=0)
             
             valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if skip_null_only_windows(w, first_pointing_frame, last_pointing_frame) and feature_extractor(df.loc[w,:], trial_key)[0] is not None]
+            
             removed_windows += len(windows) - len(valid_windows)
 
             # print(f"Adding {len(valid_windows)} windows for {trial_key}")
