@@ -34,10 +34,6 @@ from torch.utils.data import DataLoader
 ### Training
 import torch.optim as optim
 
-# TODO:
-# - define the different models we want to train for both detection of pointing gestures and for prediction of pointing direction.
-# - We want to look at training LSTM and TCN models (using sliding windows with between 20-50% overlap)
-
 class json_serialize(json.JSONEncoder):
     def default(self, obj):
         if isinstance(obj, np.integer):

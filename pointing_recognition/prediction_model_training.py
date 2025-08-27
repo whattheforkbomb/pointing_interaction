@@ -4,7 +4,7 @@ import argparse
 import datetime
 from rich.progress import Progress
 from datetime import datetime
-from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
+from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, root_mean_squared_log_error
 import json
 import matplotlib
 matplotlib.use('agg')
@@ -15,6 +15,7 @@ import matplotlib.pyplot as plt
 from os.path import isfile, isdir, join, dirname, basename
 from os import getpid, mkdir, listdir, rmdir, remove
 from pathlib import Path
+from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from itertools import product
@@ -33,20 +34,6 @@ from torch.utils.data import DataLoader
 ### Training
 import torch.optim as optim
 
-# TODO:
-# - We want to (given a sequence of frames) predict where the user is pointing.
-# - Choices:
-#   - Predicting a ray or the position?
-#       - Predict the yaw and pitch (with respect to the torso normal)
-#           - Predicting from the hand, torso, head, or wrist?
-#       - Predict the 'best' ray?
-#           - Breakdown best ray for each yaw and pitch?
-#       - Predict the 3D position of the target
-#   - Predict for each frame, final frame, or overall window?
-# - Requirements:
-#   - Update dataset logic to allow extraction of only pointing frames.
-#       - Do we also want to include start phase frames, or just some 'x' frames prior to the first pointing frame?
-#       - With start phase stuff, do we treat this like 'padded' data to ignore from the loss calcs? e.g. we want to provide the start phase data, but don't want to try and predict where they're pointing during this phase.
 
 class json_serialize(json.JSONEncoder):
     def default(self, obj):
@@ -200,7 +187,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
             if padded_data:
                 # Mask to identify valid (non-padded) values
                 mask = torch.arange(outputs.size(1)).expand(len(seq_lengths), outputs.size(1)) < seq_lengths.unsqueeze(1)
-                mask = mask.unsqueeze(-1).expand_as(outputs) 
+                mask = mask.unsqueeze(-1).expand_as(outputs)
 
                 # Compute the loss only for valid values
                 outputs = outputs[mask].view(-1, outputs.size(-1))  # Flatten outputs for loss calculation
@@ -247,10 +234,11 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
         model.eval()
         running_vloss = 0.0
 
-        cm = {
-            "ACTUAL": [],
-            "PREDICTION": []
-        }
+        # TODO: Possibly create a means to have a confusion matrix based on the nearest target? Otherwise just rely on MSE (or whichever error we choose)
+        # cm = {
+        #     "ACTUAL": [],
+        #     "PREDICTION": []
+        # }
         # Disable gradient computation and reduce memory consumption.
         with torch.no_grad(), Progress() as p_bar:
             v_task = p_bar.add_task(f"    | Evaluating Model On Validation Data.", total=len(datasets[1]))
@@ -279,8 +267,8 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
                 running_vloss += vloss.item()
                 p_bar.advance(v_task, advance=1)
                 
-                cm["ACTUAL"].extend(vlabels_list)
-                cm["PREDICTION"].extend(voutputs_list)
+                # cm["ACTUAL"].extend(vlabels_list)
+                # cm["PREDICTION"].extend(voutputs_list)
         
         avg_vloss = running_vloss / (i + 1)
         print(f'    | LOSS - training: {avg_loss:.6f}, validation: {avg_vloss:.6f}')
@@ -293,7 +281,10 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
         if avg_vloss < best_vloss:
             best_vloss = avg_vloss
             if plot_dir is not None:
-                plot_stats({"Overall": cm}, ["NULL", "START", "HOLD"], None, None, plot_dir, epoch_number)
+                # plot_stats(None, None, None, plot_dir, epoch_number)
+                with open(join(plot_dir, f'VRMSLE.csv'), 'a') as validation_logs:
+                    rmsle = root_mean_squared_log_error(vlabels_list, voutputs_list)
+                    validation_logs.write(f"E{epoch_number},{rmsle:.6f}\n")
 
             if checkpoint_dir is not None:
                 old_checkpoints = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]))
@@ -319,12 +310,15 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
 
     return best_vloss, checkpoint_dir
 
-# How to extract features and labels from the data
-def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", expected_sequence_length = None):
-    shape_logs = []
-    def pad(df, axis=0, columns=None, dtype=np.float32):
+####  Data loading and pre-processing  ####
+def save_logs(log, level, msg):
+    if log is not None:
+        with open(log[0], 'a') as gap_fill_logs:
+            gap_fill_logs.write(f"{level}\t{log[1]}\t{msg}\n")
+
+def pad(df, expected_sequence_length, axis=0, columns=None, dtype=np.float32):
         padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
-        padding.fill(0)
+        padding.fill(0.)
         if axis == 0:
             padding = pd.DataFrame(padding, columns=df.columns.copy())
         else:
@@ -333,36 +327,73 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
             padded = padding
         else:
             padded = pd.concat([df, padding], ignore_index=False, axis=axis)
-        shape_logs.append(f"Padding sequence. expected_sequence_length={df.shape}, axis={axis}, columns={columns}, padding={padding.shape}")
         return padded
+
+def drop_nan(df, in_features, out_features, log):
+    features_in_dataset = [f for f in in_features if f in df]
+    missing_features = list(set(in_features) - set(features_in_dataset))
+    if len(missing_features) > 0:
+        # input_frame = pad(input_frame, 1, missing_features)
+        save_logs(log, "ERROR", f"Features are missing: {missing_features}")
+        return None
     
-    filtered_dataframe = dataframe
+    return df
 
-    shape_logs.append(f"Original dataframe shape {filtered_dataframe.shape}")
-    features_in_dataset = [f for f in in_features if f in filtered_dataframe]
+def fill_nan(df, in_features, out_features, expected_sequence_length, log):
+    features_in_dataset = [f for f in in_features if f in df]
+    missing_features = list(set(in_features) - set(features_in_dataset))
+    if len(missing_features) > 0:
+        # input_frame = pad(input_frame, 1, missing_features)
+        # print(f"Trial is missing features {log[1]}")
+        save_logs(log, "ERROR", f"Features are missing: {missing_features}")
+        return None
+    
+    if df.shape[0] < expected_sequence_length:
+        missing_rows = expected_sequence_length - df.shape[0]
+        missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=np.float64)
+        missing_rows = pd.DataFrame(missing_rows, columns=df.columns)
+        df = pd.concat(df, missing_rows, axis=0)
 
-    # How to deal with frames containing NaN values:
-    if nan_strategy is not None:
-        if "SKIP" in nan_strategy: 
-            # Skip the frames with NaN data
-            filtered_dataframe = filtered_dataframe.loc[~filtered_dataframe[features_in_dataset].isnull().any(axis=1), :]
-        elif "FFILL" == nan_strategy:
-            # Fill the missing frames with the previous valid value.
-            # TODO: Make sure to record any cases where data is gap-filled or removed...
-            if np.any(filtered_dataframe[features_in_dataset].isnull().values):
-                filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].ffill(axis=0, inplace=False).values
-            if np.any(filtered_dataframe[features_in_dataset].isnull().values):
-                filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
-            if np.any(filtered_dataframe[features_in_dataset].isnull().values):
-                print(f"Unable to fill missing data...")
-                filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
-                print(filtered_dataframe[features_in_dataset].columns[filtered_dataframe[features_in_dataset].isnull().any()].tolist())
+    nan_index = df[features_in_dataset].isnull()
+    nan_frames = []
+    nan_cols = []
+    if np.any(nan_index):
+        nan_frames = df.index[np.any(nan_index, axis=1)]
+        nan_cols = df[features_in_dataset].columns[nan_index.any()].tolist()
+        df.loc[:, features_in_dataset] = df[features_in_dataset].ffill(axis=0, inplace=False).values
+        save_logs(log, "WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
 
-        shape_logs.append(f"dataframe shape post nan frame removal {filtered_dataframe.shape}")
+    # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
+    #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
+    if np.any(df[features_in_dataset].isnull().values):
+        print(f"Unable to fill missing data {log[1]}")
+        # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
+        save_logs(log, "ERROR", "Unable to fill data as too much is missing")
+        return None
+    # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
+    
+    return df
 
+# How to extract features and labels from the data
+def get_features(dataframe, in_features, out_features, expected_sequence_length, log=None):
+    shape_logs = []
+    # filtered_dataframe = dataframe
+    shape_logs.append(f"Original dataframe shape {dataframe.shape}")
     # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
+    
+    sequence_length = dataframe.shape[0]
+    # drop nan frames if we're expecting a fixed-length input (LSTM)
+    if expected_sequence_length is not None:
+        filtered_dataframe = dataframe.loc[~dataframe[in_features].isnull().any(axis=1), :]
+        if filtered_dataframe.shape[0] != dataframe.shape[0]:
+            save_logs(log, "WARNING", f"Dropped {dataframe.shape[0] - filtered_dataframe.shape[0]} NaN frames.")
+
+        sequence_length = filtered_dataframe.shape[0]
+    else:
+        filtered_dataframe = dataframe
+
     if "POINTING_PHASE" in out_features:
-        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values
+        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values #.astype('int16').values
         shape_logs.append(f"output length prior to dataframe {phase.shape}")
         encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
         encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
@@ -371,23 +402,15 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
         output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
     else:
         output_frame = filtered_dataframe.loc[:, out_features]
+    output_frame = output_frame.astype('int64')
     shape_logs.append(f"output frame shape {phase.shape}")
 
-    # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
-    sequence_length = filtered_dataframe.shape[0]
-    if expected_sequence_length is not None and filtered_dataframe.shape[0] < expected_sequence_length:
-        filtered_dataframe = pad(filtered_dataframe)
-        output_frame = pad(output_frame, dtype=np.int16)
-        shape_logs.append(f"Previous unpadded length: {dataframe.shape}, post-padding length: {filtered_dataframe.shape}")
-    
-    # TODO: Make sure to record any cases where data is gap-filled or removed...
-    missing_features = list(set(in_features) - set(features_in_dataset))
-    input_frame = filtered_dataframe.loc[:, features_in_dataset]
-    shape_logs.append(f"Input dataframe shape {input_frame.shape}")
+    input_frame = filtered_dataframe.loc[:, in_features]
 
-    if len(missing_features) > 0:
-        input_frame = pad(input_frame, 1, missing_features)
-        shape_logs.append(f"Input dataframe shape post column padding {input_frame.shape}")
+    if expected_sequence_length is not None and sequence_length < expected_sequence_length:
+        input_frame = pad(input_frame, expected_sequence_length)
+        output_frame = pad(output_frame, expected_sequence_length, dtype=np.int64)
+        save_logs(log, "WARNING", f"Window padded as frame count ({sequence_length}) doesn't match expected sequence length ({expected_sequence_length})")
 
     float64_cols = list(input_frame.select_dtypes(include='float64'))
     if len(float64_cols) > 0:
@@ -397,14 +420,32 @@ def get_features(dataframe, in_features, out_features, nan_strategy = "SKIP", ex
     
     if input_frame.shape[0] != output_frame.shape[0]:
         print(f"Somehow the features ({input_frame.shape[0]}) and labels ({output_frame.shape[0]}) dataframes have different lengths... raw frame: {dataframe.shape}, filtered frame: {filtered_dataframe.shape}", "\n".join(shape_logs))
-
+        save_logs(log, "ERROR", f"Input Frame ({input_frame.shape[0]}) and Output Frame ({output_frame.shape[0]}) have different lengths...")
+        return None, None, None
     # print(input_frame.dtypes, output_frame.dtypes)
+    nan_input_cols = np.any(np.isnan(input_frame), axis=0)
+    nan_output_cols = np.any(np.isnan(output_frame), axis=0)
+    if np.any(nan_input_cols) or np.any(nan_output_cols):
+        print(f"Either the input or output contains fields with missing values. Input - {np.sum(nan_input_cols)} cols, Output - {np.sum(nan_output_cols)} cols")
+        save_logs(log, "ERROR", f"Either the input or output contains fields with missing values. Input - {np.sum(nan_input_cols)} cols, Output - {np.sum(nan_output_cols)} cols")
+        return None, None, None
+    
+    float64_cols = list(input_frame.select_dtypes(include='float64'))
+    if len(float64_cols) > 0:
+        save_logs(log, "WARNING", f"Features with `Double' dtype are present even after converting to `Float'... {float64_cols}")
 
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
-def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, epsilon=1e-3):
+def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, epsilon=5e-3):
     # ensure meta-param gridsearch is consistent between runs if using randomly sampled data
     prng = np.random.RandomState(314159)
+    model_tuning_dir = join(checkpoint_dir, "Tuning")
+    if not isdir(model_tuning_dir):
+        mkdir(model_tuning_dir)
+    feature_processing_log_file = join(model_tuning_dir, "trial_extraction_logs.tsv")
+    gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs.tsv")
+    dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames", "window_overlap"])
+
     def get_feature_subsets(subset_lengths, samples):
         grid = []
         for s in subset_lengths:
@@ -415,9 +456,12 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             else:
                 grid.append(input_features)
         return grid
-    
+
     def search_grid(grid, last_grid_idx, best_loss, default_hyperparams, grid_name):
         hyperparams = None
+        optimal_model = None
+        previous_hp = {}
+        dataset = None
         for hpg_idx, hp in enumerate(grid[last_grid_idx:]):
             # try:
                 hp = hp | default_hyperparams
@@ -426,22 +470,34 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 elif "predicted_frames" in hp:
                     del hp["predicted_frames"]
                 print(f"    | Hyper-Params: {hp}")
-                dataset = PointingDatasetBuilder(
-                    dataset_args.training_data_dir, 
-                    dataset_args.annotations_file, 
-                    lambda df: get_features(df, hp["input_features"], output_features, nan_strategy, hp.get("window_size", expected_sequence_length)), 
-                    hp.get("predicted_frames", -1), 
-                    hp.get("window_size", -1), 
-                    hp.get("window_overlap", 0), 
-                    dataset_args.cache_limit
-                )
-                if dataset_args.resample:
-                    dataset = dataset.resample(dataset_args.resample)
-                dataset = dataset.build()
+                different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
+                if len(different_params) > 0:
+                    dataset = PointingDatasetBuilder(
+                        dataset_args.training_data_dir, 
+                        dataset_args.annotations_file, 
+                        cache,
+                        lambda df, trial_key: drop_nan(df, hp["input_features"], output_features, log=(gap_filling_log_file, trial_key)) if nan_strategy == "LSTM" else fill_nan(df, hp["input_features"], output_features, hp.get("window_size", None), log=(gap_filling_log_file, trial_key)),
+                        lambda df, trial_key: get_features(df, hp["input_features"], output_features, expected_sequence_length if nan_strategy == "LSTM" else None, log=(feature_processing_log_file, trial_key)), 
+                        hp.get("predicted_frames", -1), 
+                        hp.get("window_size", -1), 
+                        hp.get("window_overlap", 0), 
+                        dataset_args.cache_limit,
+                        pointing_only=True
+                    )
+                    if dataset_args.resample:
+                        print(f"    | Resampling dataset by factor of: {dataset_args.resample}.")
+                        dataset = dataset.resample(dataset_args.resample)
+                    print(f"    | Building Dataset with new parameters.")
+                    dataset = dataset.build()
+                else:
+                    print(f"    | Reusing dataset as no relevant parameters adjusted.")
+                previous_hp = {**hp}
 
                 # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
+                
+                print(f"    | Splitting Dataset (50:50) for Cross Validation.")
                 cv_folds = dataset.cv_split_dataset(
-                    5, 
+                    2, 
                     [
                         lambda a: a[PointingDatasetBuilder.PARTICIPANT],
                         lambda a: a[PointingDatasetBuilder.CLUSTER]
@@ -451,14 +507,14 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
 
                 cv_loss = []
                 for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
-                    print(f"    |\n    | Leave P Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})")
+                    print(f"    |\n    | Leave P Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})\n      | {fields}")
 
                     model = make_model(hp)
                     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
                     train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
                     validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
 
-                    v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon)
+                    v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon, patience=5)
                     cv_loss.append(v_loss)
                 avg_cv_loss = np.nanmean(cv_loss)
                 with open(join(checkpoint_dir, f"{grid_name}_grid.log"), 'a') as hpg_log:
@@ -467,27 +523,79 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 if avg_cv_loss < best_loss:
                     print(f"    | New Optimal {grid_name} Identified (Last Best: {best_loss:.4f} Vs New Best: {avg_cv_loss:.4f})")
                     best_loss = avg_cv_loss
+                    optimal_model = model
+                    optimal_model.eval()
+                    
+                    hipfire_eval = {
+                        "PREDICTION": [],
+                        "ACTUAL": []
+                    }
+                    proximal_eval = {
+                        "PREDICTION": [],
+                        "ACTUAL": []
+                    }
+                    outstretched_eval = {
+                        "PREDICTION": [],
+                        "ACTUAL": []
+                    }
+                    cm = {
+                        "PREDICTION": [],
+                        "ACTUAL": []
+                    }
+                    
+                    with torch.no_grad(), Progress() as p_bar:
+                        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(validate_dataset))
+
+                        for i, tdata in enumerate(validate_dataset):
+                            tinputs, tlabels, tseq_lengths, annotations = tdata
+                            tinputs = tinputs.to("cuda:0")
+                            tlabels = tlabels.to("cuda:0")
+
+                            if padding:
+                                toutputs = model(tinputs, tseq_lengths)
+                                toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
+                                tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
+                                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=1).numpy().tolist()
+                                tlabels_list = tlabels.to("cpu").numpy().tolist()
+                            else:
+                                toutputs = model(tinputs)
+                                toutputs = toutputs.view(-1, toutputs.size(-1))
+                                tlabels = tlabels.view(-1)
+                                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
+                                tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
+                            match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:
+                                case "OUTSTRETCHED":
+                                    outstretched_eval["ACTUAL"].extend(tlabels_list)
+                                    outstretched_eval["PREDICTION"].extend(toutputs_list)
+                                case "PROXIMAL":
+                                    proximal_eval["ACTUAL"].extend(tlabels_list)
+                                    proximal_eval["PREDICTION"].extend(toutputs_list)
+                                case "HIP-FIRE":
+                                    hipfire_eval["ACTUAL"].extend(tlabels_list)
+                                    hipfire_eval["PREDICTION"].extend(toutputs_list)
+                            cm["ACTUAL"].extend(tlabels_list)
+                            cm["PREDICTION"].extend(toutputs_list)
+                            with open(join(model_tuning_dir, f'VRMSLE.csv'), 'a') as validation_logs:
+                                rmsle = root_mean_squared_log_error(tlabels_list, toutputs_list)
+                                validation_logs.write(f"{grid_name},E{i},{rmsle:.6f}\n")
+                            p_bar.advance(t_task)
+                        plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, None, None, model_tuning_dir)
                     hyperparams = {k: v for k, v in hp.items()}
                     hyperparam_file = join(checkpoint_dir, f"{grid_name}.json")
                     with open(hyperparam_file, 'w') as hpf:
                         json.dump(hyperparams, hpf)
             # except Exception as e:
             #     print(f"    | Failed to process current hyperparameters due to {e}")
-        return hyperparams
+        return hyperparams, optimal_model
 
     # meta_params
-    epoch_count = 15
+    epoch_count = 10
     hyperparams = {}
     default_hyperparams = {}
     
-    if "POINTING_PHASE" in output_features:
-        # loss weighted based on distribution of frames for each pointing phase (majority of data is NULL phase)
-        loss = torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array([0.4717283951, 1, 1.2], dtype=np.float32), device='cuda'))
-        default_hyperparams["output_channels"] = 3
-    else:
-        # loss weighted based on distribution of frames for pointing vs non-pointing (majority of data is NULL and START phase)
-        loss = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32)), device='cuda')
-        default_hyperparams["output_channels"] = len(output_features)
+    
+    loss = torch.nn.MSELoss(device='cuda')
+    default_hyperparams["output_channels"] = len(output_features)
     
     feature_size = len(input_features)
     input_feature_grid = get_feature_subsets([feature_size, *prng.choice(np.arange(feature_size//2, feature_size-2), size=6, replace=False).tolist()], 4)
@@ -496,12 +604,11 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         hyperparam_grid = {
             # parameter - ((sample_ranges), num_samples)
             "input_features": input_feature_grid,
-            "hidden_size": prng.choice(np.arange(8, 64, dtype=int), size=8, replace=False).tolist(),
-            "lstm_layers": prng.choice(np.arange(2, 16, dtype=int), size=8, replace=False).tolist(),
-            "fcn_layers": prng.choice(np.arange(2, 8, dtype=int), size=4, replace=False).tolist(),
-            "fcn_width": prng.choice(np.arange(8, 128, dtype=int), size=8, replace=False).tolist(),
+            "hidden_size": sorted(prng.choice(np.arange(8, 64, dtype=int), size=8, replace=False).tolist(), reverse=True),
+            "lstm_layers": sorted(prng.choice(np.arange(2, 16, dtype=int), size=8, replace=False).tolist(), reverse=True),
+            "fcn_layers": sorted(prng.choice(np.arange(2, 8, dtype=int), size=4, replace=False).tolist(), reverse=True),
+            "fcn_width": sorted(prng.choice(np.arange(8, 128, dtype=int), size=8, replace=False).tolist(), reverse=True)
         }
-        nan_strategy = "SKIP"
         make_model = lambda hp: LSTMPointingClassifier(len(hp["input_features"]), hp["output_channels"], "cuda", hp["hidden_size"], hp["lstm_layers"], hp["fcn_layers"], hp["fcn_width"])
         padding = True
     else:
@@ -509,18 +616,16 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         hyperparam_grid = {
             # parameter - ((sample_ranges), num_samples)
             "input_features": input_feature_grid,
-            "window_overlap": prng.choice(np.arange(10 // dataset_args.resample if dataset_args.resample is not None else 20, 50 // dataset_args.resample if dataset_args.resample is not None else 100, dtype=int), size=8, replace=False).tolist(),
-            "window_size": prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 100, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(),
-            "channel_base": [2**x for x in range(6,9)],
-            "kernel_size": prng.choice(np.arange(6, 24, dtype=int), size=4, replace=False).tolist(),
-            "dilation_base": list(range(2,4)),
-            "depth": list(range(2,5)),
+            "window_overlap": sorted(prng.choice(np.arange(10 // dataset_args.resample if dataset_args.resample is not None else 20, 50 // dataset_args.resample if dataset_args.resample is not None else 100, dtype=int), size=8, replace=False).tolist(), reverse=True),
+            "window_size": sorted(prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 100, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(), reverse=True),
+            "channel_base": sorted([2**x for x in range(6,9)], reverse=True),
+            "kernel_size": sorted(prng.choice(np.arange(6, 24, dtype=int), size=4, replace=False).tolist(), reverse=True),
+            "dilation_base": sorted(list(range(2,4)), reverse=True),
+            "depth": sorted(list(range(2,5)), reverse=True),
             "residual_blocks": [False],
-            "one_by_one_conv": [False],
-            "predict_last_frame": [True, False]
+            "one_by_one_conv": [False]
         }
-        nan_strategy = "FFILL"
-        make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["channel_base"], hp["output_channels"], hp["window_size"], hp["predicted_frames"], hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
+        make_model = lambda hp: TCNPointingClassifier(len(hp["input_features"]), hp["channel_base"], hp["output_channels"], hp["window_size"], hp.get("predicted_frames", hp["window_size"]), hp["depth"], hp["kernel_size"], "cuda", dilation_base=hp["dilation_base"], residual_blocks=hp["residual_blocks"], one_by_one_conv=hp["one_by_one_conv"])
         padding = False
 
     best_validation_loss = 1_000_000
@@ -528,7 +633,6 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
     features_file = join(checkpoint_dir, "features.json")
     hyperparams_file = join(checkpoint_dir, "hyperparams.json")
     hpg_file = join(checkpoint_dir, "hyperparam_grid.json")
-    hpg_log_file = join(checkpoint_dir, "hyperparam_grid.log")
     fg_log_file = join(checkpoint_dir, "features_grid.log")
     
     if isfile(hpg_file):
@@ -543,74 +647,104 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         fg_logs = pd.read_csv(fg_log_file, index_col=0, names=["vloss"])["vloss"].values
         best_validation_loss = np.nanmin(fg_logs)
         last_grid_idx = fg_logs.shape[0]
-        with open(features_file) as f_file:
-            optimal_input_features = json.load(f_file)["input_features"]
+        if isfile(features_file):
+            with open(features_file) as f_file:
+                optimal_input_features = json.load(f_file)["input_features"]
 
-    feature_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product(hyperparam_grid["input_features"], *[[v[0]] for k, v in hyperparam_grid.items() if k != "input_features"])]
+    # We want to process the input features first with the simplest model before proceeding to refine a more complicated model.
+    feature_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product(hyperparam_grid["input_features"], *[[v[-1]] for k, v in hyperparam_grid.items() if k != "input_features"])]
     print(f"  | Performing Feature Optimisation (n={len(feature_grid)})")
-    oif = search_grid(feature_grid, last_grid_idx, best_validation_loss, default_hyperparams, "features")
+    oif, _ = search_grid(feature_grid, last_grid_idx, best_validation_loss, default_hyperparams, "features")
     if oif is not None:
         optimal_input_features = oif["input_features"]
 
-    if isfile(hpg_log_file):
-        hpg_logs = pd.read_csv(hpg_log_file, index_col=0, names=["vloss"])["vloss"].values
-        best_validation_loss = np.nanmin(hpg_logs)
-        last_grid_idx = hpg_logs.shape[0]
-        with open(hyperparams_file) as f_file:
-            hyperparams = json.load(f_file)    
-    
-    hyperparam_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product([optimal_input_features], *[v for k, v in hyperparam_grid.items() if k != "input_features"])]
-    print(f"  | Performing Hyper-parameter Optimisation (n={len(hyperparam_grid)})")
-    hp = search_grid(hyperparam_grid, last_grid_idx, best_validation_loss, default_hyperparams, "hyperparams")
-    if hp is not None:
-        hyperparams = hp
+    if isfile(hyperparams_file):
+        with open(hyperparams_file, 'r') as f_file:
+            processed_parameters = json.load(f_file)
+    else:
+        processed_parameters = { "input_features": optimal_input_features }
+        with open(hyperparams_file, 'w') as f_file:
+            json.dump(processed_parameters, f_file)
 
-    return hyperparams
+    # hyperparam_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product([optimal_input_features], *[v for k, v in hyperparam_grid.items() if k != "input_features"])]
+    # print(f"  | Performing Hyper-parameter Optimisation (n={len(hyperparam_grid)})")
+    # hp = search_grid(hyperparam_grid, last_grid_idx, best_validation_loss, default_hyperparams, "hyperparams")
+    # if hp is not None:
+    #     hyperparams = hp
 
-def plot_stats(cms, classes, tloss, vloss, output_dir, idx=None):
+    # Linear search
+    print("  | Performing Linear Search Hyper-parameter Optimisation For Remaining Features")
+    final_model = None
+    for parameter_key in hyperparam_grid.keys():
+        if parameter_key in processed_parameters:
+            continue
+
+        hpg_log_file = join(checkpoint_dir, f"{parameter_key}_grid.log")
+        current_parameter = hyperparam_grid[parameter_key]
+        unprocessed_parameters = {k: v[0] for k, v in hyperparam_grid.items() if k != parameter_key and k not in processed_parameters}
+        if len(current_parameter) < 2:
+            processed_parameters[parameter_key] = current_parameter[0].copy()
+            continue
+
+        if isfile(hpg_log_file):
+            hpg_logs = pd.read_csv(hpg_log_file, index_col=0, names=["vloss"])["vloss"].values
+            best_validation_loss = np.nanmin(hpg_logs)
+            last_grid_idx = hpg_logs.shape[0]
+        else:
+            best_validation_loss = 1_000_000
+            last_grid_idx = 0
+        print(f"  | Performing Hyper-parameter Optimisation for {parameter_key} (n={len(current_parameter)})")
+        current_grid = [processed_parameters | unprocessed_parameters | {parameter_key: v} for v in current_parameter]
+        hp, final_model = search_grid(current_grid, last_grid_idx, best_validation_loss, default_hyperparams, parameter_key)
+        if hp is not None:
+            processed_parameters[parameter_key] = hp[parameter_key].copy()
+        else:
+            processed_parameters[parameter_key] = hyperparam_grid[parameter_key][0]
+            print(f"  | Unable to find optimal value for model parameter '{parameter_key}', setting to default: {processed_parameters[parameter_key]}.")
+
+        with open(hyperparams_file, 'w') as f_file:
+            json.dump(processed_parameters, f_file)
+
+    return processed_parameters, final_model
+
+def plot_stats(cms, tloss, vloss, output_dir):
     ## Plotting confusion matrix
-    fig, axes = plt.subplots(ncols=len(cms), figsize=(16,9))
-    fig.suptitle("Behaviour Confusion Matrices")
+    cols = len(cms)
+    if tloss is not None and vloss is not None:
+        cols += 2
+
+    fig, axes = plt.subplots(ncols=cols, figsize=(16,9))
+    fig.suptitle("Model Performance")
     
     for i, k in enumerate(cms.keys()):
-        conf_mat = confusion_matrix(cms[k]["ACTUAL"], cms[k]["PREDICTION"])
-        conf_mat = ConfusionMatrixDisplay(conf_mat, display_labels=classes)
-        if type(axes) is np.ndarray:
-            conf_mat.plot(ax=axes[i])
-            axes[i].set_title(k)
-        else:
-            conf_mat.plot(ax=axes)
-            axes.set_title("Overall")
+        err = root_mean_squared_log_error(cms[k]["ACTUAL"], cms[k]["PREDICTION"])
+        axes[i].text(0, 0, f"{err}mm(log)", size="large")
+        axes[i].set_title(f"{k} Root Mean Squared Log Error")
 
-    fig.savefig(join(output_dir, f"ConfusionMatrix{'' if idx is None else f'-{idx}'}.png"))
-    plt.close(fig)
+    fig.savefig(join(output_dir, f"ModelErrors.png"))
 
-    if tloss is None or vloss is None:
-        return
-    
-    fig, axes = plt.subplots(ncols=2, figsize=(32,9))
-    fig.suptitle("Training Loss")
-    # tloss = tloss.groupby("Epoch")
-    batch_count = tloss["Batch"].unique().shape[0]
-    tloss["Label"] = tloss.apply(lambda row: row["Batch"]+(int(row["Epoch"][1:])*(batch_count*100)), axis=1).values
-    # for e, l in tloss:
-    #     batches.append(np.array([f"{e}_{b}" for b in l["Batch"].values.tolist()]))
-    #     losses.append(l["Loss"].values)
-    #     if batch_count == 0:
-    #         batch_count = l.shape[0]
-    # batches = np.concatenate(batches)
-    # losses = np.concatenate(losses)
-    # print(batches, losses)
-    axes[0].plot(tloss["Label"].values, tloss["Loss"].values)
-    axes[0].set_title(f"Training loss per 100 batches (n={batch_count} per epoch)")
-    axes[0].set_xlabel("Batch")
-    axes[0].set_ylabel("Loss")
+    if tloss is not None and vloss is not None:
+        # tloss = tloss.groupby("Epoch")
+        batch_count = tloss["Batch"].unique().shape[0]
+        tloss["Label"] = tloss.apply(lambda row: row["Batch"]+(int(row["Epoch"][1:])*(batch_count*100)), axis=1).values
+        # for e, l in tloss:
+        #     batches.append(np.array([f"{e}_{b}" for b in l["Batch"].values.tolist()]))
+        #     losses.append(l["Loss"].values)
+        #     if batch_count == 0:
+        #         batch_count = l.shape[0]
+        # batches = np.concatenate(batches)
+        # losses = np.concatenate(losses)
+        # print(batches, losses)
+        axes[cols-2].plot(tloss["Label"].values, tloss["Loss"].values)
+        axes[cols-2].set_title(f"Training loss per 100 batches (n={batch_count} per epoch)")
+        axes[cols-2].set_xlabel("Batch")
+        axes[cols-2].set_ylabel("Loss")
 
-    axes[1].plot(vloss["Epoch"].values, vloss["Loss"])
-    axes[1].set_title("Validation loss per Epoch")
-    axes[1].set_xlabel("Epoch")
-    axes[1].set_ylabel("Loss")
-    fig.savefig(join(output_dir, f"Losses{'' if idx is None else f'-{idx}'}.png"))
+        axes[cols-1].plot(vloss["Epoch"].values, vloss["Loss"])
+        axes[cols-1].set_title("Validation loss per Epoch")
+        axes[cols-1].set_xlabel("Epoch")
+        axes[cols-1].set_ylabel("Loss")
+    fig.savefig(join(output_dir, f"Losses.png"))
     plt.close(fig)
 
 def main():
@@ -716,24 +850,49 @@ def main():
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
     print(f"  | Using {len(input_features)} input features")
 
+    trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
+    gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
+
+    data_cache = OrderedDict()
+    for trial_key, (trial_file, trial_annotations) in PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file).items():
+        df = pd.read_csv(trial_file)
+        if df is None:
+            print(f"Unable to locate trial: {trial_key}")
+            continue
+        data_cache[trial_key] = df.copy(deep=True)
+
+    model = None
     if not skip_training and checkpoint_path is None:
-        hyperparams = hyperparam_grid_search(architecture, batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir)
+        hyperparams, model = hyperparam_grid_search(architecture, batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache)
     
     output_channels = hyperparams["output_channels"]
     output_length = hyperparams.get("output_length", -1)
 
     match architecture:
         case "LSTM":
-            model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
+            if model is None:
+                model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
             padding = True
-            nan_strategy = "SKIP"
+            nan_strategy = lambda df, trial_key: drop_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
         case "TCN":
-            model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["out_channels"], hyperparams["window_size"], hyperparams["predicted_frames"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
+            if model is None:
+                model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["out_channels"], hyperparams["window_size"], hyperparams["predicted_frames"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
             padding = False
-            nan_strategy = "FFILL"
+            nan_strategy = lambda df, trial_key: fill_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
     
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
-    dataset_builder = PointingDatasetBuilder(args.training_data_dir, args.annotations_file, lambda df: get_features(df, hyperparams["input_features"], output_features, nan_strategy, hyperparams.get("window_size", expected_sequence_length)), hyperparams.get("predicted_frames", -1), hyperparams.get("window_size", -1), hyperparams.get("window_overlap", 0), args.cache_limit)
+    dataset_builder = PointingDatasetBuilder(
+        args.training_data_dir, 
+        args.annotations_file, 
+        data_cache,
+        nan_strategy,
+        lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, expected_sequence_length if architecture == "LSTM" else None, log=(trial_extraction_log_file, trial_key)), 
+        hyperparams.get("predicted_frames", -1), 
+        hyperparams.get("window_size", -1), 
+        hyperparams.get("window_overlap", 0), 
+        args.cache_limit,
+        pointing_only=True
+    )
     if args.resample:
         dataset_builder = dataset_builder.resample(args.resample)
     dataset = dataset_builder.build()
@@ -784,12 +943,7 @@ def main():
     if checkpoint_path is not None:
         model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
 
-    if output_channels == 1:
-        # loss weighted based on distribution of frames for pointing vs non-pointing (majority of data is NULL and START phase)
-        loss = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32)), device='cuda')
-    else:
-        # loss weighted based on distribution of frames for each pointing phase (majority of data is NULL phase)
-        loss = torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array([0.4717283951, 1, 1.2], dtype=np.float32), device='cuda'))
+    loss = torch.nn.MSELoss(device='cuda')
     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
 
     epoch_count = 100
@@ -867,11 +1021,9 @@ def main():
     average_test_loss = running_tloss / (i+1)
     print(f"    | Loss - test: {average_test_loss:.6f}")
 
-    classes = ["NULL", "START", "HOLD"]
-    # batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
-    # validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
-    # plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval}, classes, batch_losses, validation_losses, output_dir, "by_getsure")
-    # plot_stats({"Overall": cm}, classes, None, None, output_dir, "overall")
+    batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
+    validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
+    plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, batch_losses, validation_losses, output_dir)
 
 if __name__ == '__main__':
     main()
