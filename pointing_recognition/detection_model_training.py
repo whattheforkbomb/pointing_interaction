@@ -475,7 +475,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                         dataset_args.training_data_dir, 
                         dataset_args.annotations_file, 
                         cache,
-                        lambda df, trial_key: drop_nan(df, hp["input_features"], output_features, log=(gap_filling_log_file, trial_key)) if nan_strategy == "LSTM" else fill_nan(df, hp["input_features"], output_features, log=(gap_filling_log_file, trial_key)),
+                        lambda df, trial_key: drop_nan(df, hp["input_features"], output_features, log=(gap_filling_log_file, trial_key)) if nan_strategy == "LSTM" else fill_nan(df, hp["input_features"], output_features, hp.get("window_size", None), log=(gap_filling_log_file, trial_key)),
                         lambda df, trial_key: get_features(df, hp["input_features"], output_features, expected_sequence_length if nan_strategy == "LSTM" else None, log=(feature_processing_log_file, trial_key)), 
                         hp.get("predicted_frames", -1), 
                         hp.get("window_size", -1), 
