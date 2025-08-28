@@ -1,4 +1,5 @@
 ## Util
+import traceback
 import sys
 import argparse
 import datetime
@@ -331,6 +332,8 @@ def drop_nan(df, in_features, out_features, log):
         # input_frame = pad(input_frame, 1, missing_features)
         save_logs(log, "ERROR", f"Features are missing: {missing_features}")
         return None
+
+    
     
     return df
 
@@ -749,7 +752,7 @@ def plot_stats(cms, classes, tloss, vloss, output_dir, idx=None):
     fig.savefig(join(output_dir, f"Losses{'' if idx is None else f'-{idx}'}.png"))
     plt.close(fig)
 
-def main():
+def process_args():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
     parser.add_argument("-d", "--training_data_dir",        type=Path,              help="Path to directory containing training data.")
     parser.add_argument("-a", "--annotations_file",         type=Path,              help="Path to file containing trial annotations")
@@ -770,7 +773,6 @@ def main():
 
     checkpoint_dir = None
     checkpoint_path = None
-    skip_training = args.eval_only
     if args.checkpoint:
         if args.checkpoint.name.endswith(".pt"):
             checkpoint_path = args.checkpoint
@@ -795,14 +797,6 @@ def main():
     # if empty_model_dir:
     #     rmdir(empty_model_dir)
 
-    if checkpoint_dir is not None:
-        args_file = join(checkpoint_dir, "args.txt")
-        args = parser.parse_args([f'@{args_file}'])
-        hyperparam_file = join(checkpoint_dir, "param.json")
-        if isfile(hyperparam_file):
-            with open(hyperparam_file, 'r') as hpf:
-                hyperparams = json.load(hpf)
-
     input_features = []
     if args.input_features and isfile(args.input_features):
         with open(args.input_features, 'r') as input_features_file:
@@ -818,11 +812,6 @@ def main():
         else:
             print("Unable to locate output features file")
 
-    if args.export_dir is None:
-        print("Export dir not given.")
-        parser.print_help()
-        exit(1)
-
     hyperparams = {
         "input_features": input_features,
         "output_channels": 3,
@@ -831,10 +820,21 @@ def main():
         "fcn_layers": 2,
         "fcn_width": 15,
     }
-    
-    expected_sequence_length = 450 // args.resample if args.resample else 450
+    if checkpoint_dir is not None:
+        args_file = join(checkpoint_dir, "args.txt")
+        args = parser.parse_args([f'@{args_file}'])
+        hyperparam_file = join(checkpoint_dir, "param.json")
+        if isfile(hyperparam_file):
+            with open(hyperparam_file, 'r') as hpf:
+                hyperparams = json.load(hpf)
+
+    if args.export_dir is None:
+        print("Export dir not given.")
+        parser.print_help()
+        exit(1)
+
     architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
-    batch_size = args.batch_size # This a meta param?
+    expected_sequence_length = 450 // args.resample if args.resample else 450
 
     if architecture == "TCN":
         if "Frame" in input_features:
@@ -848,12 +848,15 @@ def main():
         mkdir(checkpoint_dir)
         with open(join(checkpoint_dir, "args.txt"), "w") as args_file:
             args_file.write('\n'.join(sys.argv[1:]))
-    
+
+    return checkpoint_dir, args.resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, args.eval_only, checkpoint_path, args
+
+def main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args):
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
     print(f"  | Using {len(input_features)} input features")
 
-    trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
-    gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
+    trial_extraction_log_file = join(checkpoint_dir, "trial_extraction_logs.tsv")
+    gap_fill_log_file = join(checkpoint_dir, "gap_fill_logs.tsv")
 
     data_cache = OrderedDict()
     for trial_key, (trial_file, trial_annotations) in PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file).items():
@@ -865,7 +868,7 @@ def main():
 
     model = None
     if not skip_training and checkpoint_path is None:
-        hyperparams, model = hyperparam_grid_search(architecture, batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache)
+        hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache)
     
     output_channels = hyperparams["output_channels"]
     output_length = hyperparams.get("output_length", -1)
@@ -894,8 +897,8 @@ def main():
         hyperparams.get("window_overlap", 0), 
         args.cache_limit
     )
-    if args.resample:
-        dataset_builder = dataset_builder.resample(args.resample)
+    if resample:
+        dataset_builder = dataset_builder.resample(resample)
     dataset = dataset_builder.build()
 
     # nan_frame_count = 0
@@ -934,7 +937,7 @@ def main():
         # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
     ])
 
-    train_loader = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
+    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
     validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
     test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
 
@@ -1034,4 +1037,13 @@ def main():
     plot_stats({"Overall": cm}, classes, None, None, output_dir, "overall")
 
 if __name__ == '__main__':
-    main()
+    checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args = process_args()
+    try:
+        main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args)
+    except Exception as pkmn_ex:
+        trace_file = join(checkpoint_dir, "err.log")
+        print(f"Unexpected error encountered. Writing trace to: {trace_file}")
+        with open(trace_file, 'a') as err_file:
+            traceback.TracebackException.from_exception(pkmn_ex).print(file=err_file)
+            err_file.write("\n")
+        traceback.TracebackException.from_exception(pkmn_ex).print()

@@ -1,4 +1,5 @@
 ## Util
+import traceback
 import sys
 import argparse
 import datetime
@@ -594,7 +595,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
     default_hyperparams = {}
     
     
-    loss = torch.nn.MSELoss(device='cuda')
+    loss = torch.nn.MSELoss()
     default_hyperparams["output_channels"] = len(output_features)
     
     feature_size = len(input_features)
@@ -616,8 +617,8 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         hyperparam_grid = {
             # parameter - ((sample_ranges), num_samples)
             "input_features": input_feature_grid,
-            "window_overlap": sorted(prng.choice(np.arange(10 // dataset_args.resample if dataset_args.resample is not None else 20, 50 // dataset_args.resample if dataset_args.resample is not None else 100, dtype=int), size=8, replace=False).tolist(), reverse=True),
-            "window_size": sorted(prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 100, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(), reverse=True),
+            "window_overlap": [2,1],
+            "window_size": sorted(prng.choice(np.arange(np.max([2, 10 // (dataset_args.resample if dataset_args.resample is not None else 1)]), np.max([6, 20 // (dataset_args.resample if dataset_args.resample is not None else 1)]), dtype=int), size=16, replace=False).tolist(), reverse=True),
             "channel_base": sorted([2**x for x in range(6,9)], reverse=True),
             "kernel_size": sorted(prng.choice(np.arange(6, 24, dtype=int), size=4, replace=False).tolist(), reverse=True),
             "dilation_base": sorted(list(range(2,4)), reverse=True),
@@ -747,7 +748,7 @@ def plot_stats(cms, tloss, vloss, output_dir):
     fig.savefig(join(output_dir, f"Losses.png"))
     plt.close(fig)
 
-def main():
+def process_args():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
     parser.add_argument("-d", "--training_data_dir",        type=Path,              help="Path to directory containing training data.")
     parser.add_argument("-a", "--annotations_file",         type=Path,              help="Path to file containing trial annotations")
@@ -768,7 +769,6 @@ def main():
 
     checkpoint_dir = None
     checkpoint_path = None
-    skip_training = args.eval_only
     if args.checkpoint:
         if args.checkpoint.name.endswith(".pt"):
             checkpoint_path = args.checkpoint
@@ -793,14 +793,6 @@ def main():
     # if empty_model_dir:
     #     rmdir(empty_model_dir)
 
-    if checkpoint_dir is not None:
-        args_file = join(checkpoint_dir, "args.txt")
-        args = parser.parse_args([f'@{args_file}'])
-        hyperparam_file = join(checkpoint_dir, "param.json")
-        if isfile(hyperparam_file):
-            with open(hyperparam_file, 'r') as hpf:
-                hyperparams = json.load(hpf)
-
     input_features = []
     if args.input_features and isfile(args.input_features):
         with open(args.input_features, 'r') as input_features_file:
@@ -816,11 +808,6 @@ def main():
         else:
             print("Unable to locate output features file")
 
-    if args.export_dir is None:
-        print("Export dir not given.")
-        parser.print_help()
-        exit(1)
-
     hyperparams = {
         "input_features": input_features,
         "output_channels": 3,
@@ -829,10 +816,21 @@ def main():
         "fcn_layers": 2,
         "fcn_width": 15,
     }
-    
-    expected_sequence_length = 450 // args.resample if args.resample else 450
+    if checkpoint_dir is not None:
+        args_file = join(checkpoint_dir, "args.txt")
+        args = parser.parse_args([f'@{args_file}'])
+        hyperparam_file = join(checkpoint_dir, "param.json")
+        if isfile(hyperparam_file):
+            with open(hyperparam_file, 'r') as hpf:
+                hyperparams = json.load(hpf)
+
+    if args.export_dir is None:
+        print("Export dir not given.")
+        parser.print_help()
+        exit(1)
+
     architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
-    batch_size = args.batch_size # This a meta param?
+    expected_sequence_length = 450 // args.resample if args.resample else 450
 
     if architecture == "TCN":
         if "Frame" in input_features:
@@ -846,7 +844,10 @@ def main():
         mkdir(checkpoint_dir)
         with open(join(checkpoint_dir, "args.txt"), "w") as args_file:
             args_file.write('\n'.join(sys.argv[1:]))
-    
+
+    return checkpoint_dir, args.resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, args.eval_only, checkpoint_path, args
+
+def main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args):
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
     print(f"  | Using {len(input_features)} input features")
 
@@ -863,7 +864,7 @@ def main():
 
     model = None
     if not skip_training and checkpoint_path is None:
-        hyperparams, model = hyperparam_grid_search(architecture, batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache)
+        hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache)
     
     output_channels = hyperparams["output_channels"]
     output_length = hyperparams.get("output_length", -1)
@@ -893,8 +894,8 @@ def main():
         args.cache_limit,
         pointing_only=True
     )
-    if args.resample:
-        dataset_builder = dataset_builder.resample(args.resample)
+    if resample:
+        dataset_builder = dataset_builder.resample(resample)
     dataset = dataset_builder.build()
 
     # nan_frame_count = 0
@@ -933,7 +934,7 @@ def main():
         # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
     ])
 
-    train_loader = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
+    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
     validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
     test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
 
@@ -943,7 +944,7 @@ def main():
     if checkpoint_path is not None:
         model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
 
-    loss = torch.nn.MSELoss(device='cuda')
+    loss = torch.nn.MSELoss()
     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
 
     epoch_count = 100
@@ -1026,4 +1027,13 @@ def main():
     plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, batch_losses, validation_losses, output_dir)
 
 if __name__ == '__main__':
-    main()
+    checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args = process_args()
+    try:
+        main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args)
+    except Exception as pkmn_ex:
+        trace_file = join(checkpoint_dir, "err.log")
+        print(f"Unexpected error encountered. Writing trace to: {trace_file}")
+        with open(trace_file, 'a') as err_file:
+            traceback.TracebackException.from_exception(pkmn_ex).print(file=err_file)
+            err_file.write("\n")
+        traceback.TracebackException.from_exception(pkmn_ex).print()
