@@ -467,7 +467,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                     hp["predicted_frames"] = hp["window_size"] - hp["window_overlap"]
                 elif "predicted_frames" in hp:
                     del hp["predicted_frames"]
-                print(f"    | Hyper-Params: {hp}")
+                print(f"    | HyperParams-{hpg_idx}: {hp}")
                 different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
                 if len(different_params) > 0:
                     dataset = PointingDatasetBuilder(
