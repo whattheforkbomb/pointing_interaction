@@ -105,13 +105,10 @@ class PointingDataset(Dataset):
                     fold_field_key_indices = prng.choice(np.arange(len(field_keys)), np.min([fold_field_count, len(field_keys)]), replace=False).tolist()
                     prefixes = [] if field_idx == 0 else [v for _, v in fields[:field_idx]]
                     suffixes = [v for _, v in fields[field_idx+1:]] if field_idx < len(fields)-1 else []
-                    print(f"P: {prefixes}, S: {suffixes}, ")
-
+                    
                     for key_idx, field_key_index in enumerate(fold_field_key_indices):
                         field_key = remaining_fields[field_idx][1].pop(field_key_index-key_idx)
-                        merged_validation_field_keys = merged_validation_field_keys | set(["_".join(g) for g in itertools.product(*prefixes, [field_key], *suffixes)])
-                        print(f"new merged_validation_field_keys: {merged_validation_field_keys}")
-                        
+                        merged_validation_field_keys = merged_validation_field_keys | set(["_".join(g) for g in itertools.product(*prefixes, [field_key], *suffixes)])                        
                         if len(validation_field_keys) < field_idx+1:
                             validation_field_keys.append(set([field_key]))
                         else:
