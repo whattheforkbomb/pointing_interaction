@@ -49,68 +49,97 @@ class PointingDataset(Dataset):
                 strat.append(lfe(sample))
             return (strat, "_".join(strat))
         
-        prng = np.random.RandomState(628318)
-        
-        truncated_samples = {}
-        groups = {}
-        fields = []
-        for sample in range(len(self.data)):
-            field_keys, merged_field = get_leavepout_fields(self.data[sample][-1])
+        # go through all the samples, 
+        # actively retain any samples that match the provided truncate pattern, if provided
+        # track which groups samples belong to.
+        def group_samples():
+            truncated_samples = {}
+            remaining_samples = {}
+            fields = []
 
-            if truncate is not None and truncate[1](self.data[sample][-1]):
-                truncated_samples[merged_field] = truncated_samples.get(merged_field, []) + [sample]
-            else:
-                groups[merged_field] = groups.get(merged_field, []) + [sample]
+            for sample in range(len(self.data)):
+                field_keys, merged_field = get_leavepout_fields(self.data[sample][-1])
 
-            for i, field in enumerate(field_keys):
-                if len(fields) < i+1:
-                    fields.append([])
-                if field not in fields[i]:
-                    fields[i].append(field)
-        fields = [(len(f) // folds, f) for f in fields]
-        
-        # print("   | Getting LPOCV Folds\n      | {0}".format('\n      |'.join([f' P Groups To Leave-Out: {c}, Fields: [\n      |   {g}\n      | ]' for c, g in [(count, "\n      |   ".join(grp)) for count, grp in fields]])))
-        print("   | Getting LPOCV Folds")
-
-        if truncate is not None:
-            truncated_indices = []
-            for k in groups.keys():
-                if k not in truncated_samples:
-                    group_size = len(groups[k])
-                    truncated_samples[k] = prng.choice(groups[k], size=int(group_size*truncate[0]), replace=False)
+                if truncate is not None and truncate[1](self.data[sample][-1]):
+                    truncated_samples[merged_field] = truncated_samples.get(merged_field, []) + [sample]
                 else:
-                    group_size = len(groups[k])
+                    remaining_samples[merged_field] = remaining_samples.get(merged_field, []) + [sample]
+
+                for i, field in enumerate(field_keys):
+                    if len(fields) < i+1:
+                        fields.append([])
+                    if field not in fields[i]:
+                        fields[i].append(field)
+            fields = [(len(f) // folds, f) for f in fields]
+
+            return truncated_samples, remaining_samples, fields
+
+        def truncate_data(truncated_samples, remaining_samples, prng):
+            truncated_indices = []
+            for k in remaining_samples.keys():
+                if k not in truncated_samples:
+                    group_size = len(remaining_samples[k])
+                    truncated_samples[k] = prng.choice(remaining_samples[k], size=int(group_size*truncate[0]), replace=False)
+                else:
+                    group_size = len(remaining_samples[k])
                     presampled_count = len(truncated_samples[k])
                     target_size = int((group_size + presampled_count)*truncate[0])
                     truncated_samples[k] = np.array(truncated_samples[k])
                     if presampled_count < target_size:
-                        truncated_samples[k] = np.concatenate([truncated_samples[k], prng.choice(groups[k], size=target_size-presampled_count, replace=False)])
+                        truncated_samples[k] = np.concatenate([truncated_samples[k], prng.choice(remaining_samples[k], size=target_size-presampled_count, replace=False)])
                 truncated_indices.append(truncated_samples[k])
             truncated_indices = np.concatenate(truncated_indices)
             truncated_indices = np.unique(truncated_indices)
+            
+            return truncated_samples, truncated_indices
+        
+        def generate_folds(samples, sample_indices, fields):
+            train_validate_folds = []
+            remaining_fields = fields.copy() #[([f for f in group], subset_count) for subset_count, group in fields] # kinda pointless, just swapping it around...
+            for f_idx in range(folds):
+                # for current fold, identify field keys we want in the validation set
+                merged_validation_field_keys = set()
+                validation_field_keys = []
+                for field_idx in range(len(remaining_fields)):
+                    fold_field_count, field_keys = remaining_fields[field_idx]
+                    fold_field_key_indices = prng.choice(np.arange(len(field_keys)), np.min(fold_field_count, len(field_keys)), replace=False).to_list()
+                    prefixes = [] if field_idx == 0 else [v for _, v in fields[:field_idx]]
+                    suffixes = [v for _, v in fields[field_idx+1:]] if field_idx < len(fields)-1 else []
+
+                    for field_key_index in fold_field_key_indices:
+                        field_key = remaining_fields[field_idx][1].pop(field_key_index)
+                        merged_validation_field_keys = merged_validation_field_keys | set(["_".join(g) for g in itertools.product(*prefixes, field_key, *suffixes)])
+                        
+                        if len(validation_field_keys) < field_idx+1:
+                            validation_field_keys.append(set(field_key))
+                        else:
+                            validation_field_keys[field_idx].add(field_key)
+
+                validate = [indices for k, indices in samples.items() if k in merged_validation_field_keys]  
+                validate = np.concatenate(validate)
+                train = sample_indices[~np.isin(sample_indices, validate)]
+                train_validate_folds.append((train.copy(), validate.copy(), validation_field_keys))
+                print(f"    | LPOCV sizes - Train: {train.shape[0]}, Validate: {validate.shape[0]} ({(validate.shape[0] / sample_indices.shape[0])*100:.2f}%)")
+
+            return train_validate_folds
+
+        # sort the samples into groups, with some early truncation of samples if required.
+        samples, remaining_samples, fields = group_samples()
+        print(f"   | Getting LPOCV Folds: {fields}")
+        
+        prng = np.random.RandomState(628318)
+        
+        # If truncation required, try to balance groups with samples already collected.
+        if truncate is not None:
+            samples, sample_indices = truncate_data(samples, remaining_samples, prng)
+            print(f"    | LPOCV Truncated dataset size: {sample_indices.shape[0]} ({(sample_indices.shape[0] / len(self.data)*100):.2f}% of {len(self.data)})")
         else:
-            truncated_samples = groups
-            truncated_indices = np.arange(len(self.data))
-
-        train_validate_folds = []
-        remaining_fields = [[f for f in group] for _, group in fields]
-        for f_idx in range(folds):
-            validation_fields = []
-            val_groups = set()
-            for g_idx in range(len(remaining_fields)):
-                prefixes = [] if g_idx == 0 else [v for _, v in fields[:g_idx]]
-                suffixes = [v for _, v in fields[g_idx+1:]] if g_idx < len(fields)-1 else []
-                validation_fields.append([])
-                for _ in range(np.min([fields[g_idx][0], len(remaining_fields[g_idx])])):
-                    p_idx = prng.randint(0, len(remaining_fields[g_idx]))
-                    p = [remaining_fields[g_idx].pop(p_idx)]
-                    val_groups = val_groups | set(["_".join(g) for g in itertools.product(*prefixes, p, *suffixes)])
-                    validation_fields[g_idx].append(p)
-
-            validate = [indices for k, indices in truncated_samples.items() if k in val_groups]  
-            validate = np.concatenate(validate)
-            train = truncated_indices[~np.isin(truncated_indices, validate)]
-            train_validate_folds.append((train.copy(), validate.copy(), validation_fields))
+            samples = remaining_samples
+            sample_indices = np.arange(len(self.data))
+        
+        # group the samples into folds.
+        train_validate_folds = generate_folds(samples, sample_indices, fields)
+        
 
         return train_validate_folds
 

@@ -215,7 +215,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
 
     return np.mean(losses)
 
-def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, padding, epoch_count = 20, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 10):
+def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, padding, epoch_count = 20, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20):
     first_epoch_num = 0
     if last_checkpoint_path is not None:
         checkpoint_dir = dirname(last_checkpoint_path)
@@ -490,15 +490,19 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
 
                 # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
                 
-                print(f"    | Splitting Dataset (50:50) for Cross Validation.")
+                print(f"    | Splitting Dataset for Cross Validation.")
                 cv_folds = dataset.cv_split_dataset(
-                    2, 
+                    4, 
                     [
                         lambda a: a[PointingDatasetBuilder.PARTICIPANT],
                         lambda a: a[PointingDatasetBuilder.CLUSTER]
                     ], 
-                    (0.2, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] != "OUTSTRETCHED" and a[PointingDatasetBuilder.BEHAVIOUR_INFO][0] != "OCCLUDED")
+                    (0.4, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] != "OUTSTRETCHED" and a[PointingDatasetBuilder.BEHAVIOUR_INFO][0] != "OCCLUDED")
                 )
+
+                # We want 2 folds, but doing so will result in training set having about a third the size of the validation set, since removing multiple independent groups, e.g. participant and target.
+                # So we instead generate 4 folds, which should be more reasonable in terms of distribution, and then just run the first 2.
+                cv_folds = cv_folds[:2]
 
                 cv_loss = []
                 for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
@@ -509,7 +513,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                     train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
                     validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
 
-                    v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon, patience=5)
+                    v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon, patience=3)
                     cv_loss.append(v_loss)
                 avg_cv_loss = np.nanmean(cv_loss)
                 with open(join(checkpoint_dir, f"{grid_name}_grid.log"), 'a') as hpg_log:
@@ -664,18 +668,12 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         with open(hyperparams_file, 'w') as f_file:
             json.dump(processed_parameters, f_file)
 
-    # hyperparam_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product([optimal_input_features], *[v for k, v in hyperparam_grid.items() if k != "input_features"])]
-    # print(f"  | Performing Hyper-parameter Optimisation (n={len(hyperparam_grid)})")
-    # hp = search_grid(hyperparam_grid, last_grid_idx, best_validation_loss, default_hyperparams, "hyperparams")
-    # if hp is not None:
-    #     hyperparams = hp
-
     # Linear search
     print("  | Performing Linear Search Hyper-parameter Optimisation For Remaining Features")
     final_model = None
     for parameter_key in hyperparam_grid.keys():
         if parameter_key in processed_parameters:
-            print(f"  | {parameter_key} previously processed ({processed_parameters[parameter_key]}), skipping...")
+            print(f"  | {parameter_key} already processed ({processed_parameters[parameter_key]}), skipping...")
             continue
 
         hpg_log_file = join(checkpoint_dir, f"{parameter_key}_grid.log")
@@ -686,21 +684,24 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             print(f"    | {parameter_key} only has one option, skipping and defaulting to: {processed_parameters[parameter_key]}")
             continue
 
+        print(f"  | Performing Hyper-parameter Optimisation for {parameter_key} (n={len(current_parameter)})")
         if isfile(hpg_log_file):
             hpg_logs = pd.read_csv(hpg_log_file, index_col=0, names=["vloss"])["vloss"].values
             best_validation_loss = np.nanmin(hpg_logs)
             last_grid_idx = hpg_logs.shape[0]
+            print(f"    | {parameter_key} processing previously attempted ({last_grid_idx} interation/s)")
         else:
             best_validation_loss = 1_000_000
             last_grid_idx = 0
-        print(f"  | Performing Hyper-parameter Optimisation for {parameter_key} (n={len(current_parameter)})")
         current_grid = [processed_parameters | unprocessed_parameters | {parameter_key: v} for v in current_parameter]
-        if last_grid_idx == len(current_grid)-1:
-            with open(join(checkpoint_dir, f"{parameter_key}_grid.log"), 'r') as feature_best_file:
-                feature_best = json.load(feature_best_file)
-                processed_parameters[parameter_key] = feature_best[parameter_key]
-                print(f"  | {parameter_key} previously processed but not saved ({processed_parameters[parameter_key]}), skipping...")
-                continue
+        if last_grid_idx == len(current_grid):
+            optimal_feature_params = join(checkpoint_dir, f"{parameter_key}.json")
+            print(f"    | {parameter_key} previously processed but not saved. Fetching optimal value from: {optimal_feature_params}")
+            with open(optimal_feature_params, 'r') as optimal_feature_file:
+                optimal_feature_value = json.load(optimal_feature_file)
+                processed_parameters[parameter_key] = optimal_feature_value[parameter_key]
+                print(f"    | Setting {parameter_key} to loaded optimal value: {processed_parameters[parameter_key]}")
+            continue
 
         hp, final_model = search_grid(current_grid, last_grid_idx, best_validation_loss, default_hyperparams, parameter_key)
         if hp is not None:
