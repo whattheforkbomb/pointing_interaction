@@ -215,7 +215,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, che
 
     return np.mean(losses)
 
-def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, padding, epoch_count = 20, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20):
+def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, padding, epoch_count = 50, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20):
     first_epoch_num = 0
     if last_checkpoint_path is not None:
         checkpoint_dir = dirname(last_checkpoint_path)
@@ -468,6 +468,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 print(f"    | HyperParams-{hpg_idx}: {hp}")
                 different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
                 if len(different_params) > 0:
+                    resample = dataset_args.resample if dataset_args.resample else 1
                     dataset = PointingDatasetBuilder(
                         dataset_args.training_data_dir, 
                         dataset_args.annotations_file, 
@@ -477,13 +478,12 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                         hp.get("predicted_frames", -1), 
                         hp.get("window_size", -1), 
                         hp.get("window_overlap", 0), 
-                        dataset_args.cache_limit
+                        dataset_args.cache_limit,
+                        sample_rate=resample
                     )
-                    if dataset_args.resample:
-                        print(f"    | Resampling dataset by factor of: {dataset_args.resample}.")
-                        dataset = dataset.resample(dataset_args.resample)
                     print(f"    | Building Dataset with new parameters.")
-                    dataset = dataset.build()
+                    with Progress() as p_bar:
+                        dataset = dataset.build(progress_bar=p_bar)
                 else:
                     print(f"    | Reusing dataset as no relevant parameters adjusted.")
                 previous_hp = {**hp}
@@ -854,7 +854,7 @@ def process_args():
 
     if checkpoint_dir is None:
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        checkpoint_dir = join(args.export_dir, f'{timestamp}-{architecture}')
+        checkpoint_dir = join(args.export_dir, f'{timestamp}-{architecture}-Detection')
         mkdir(checkpoint_dir)
         with open(join(checkpoint_dir, "args.txt"), "w") as args_file:
             args_file.write('\n'.join(sys.argv[1:]))
@@ -869,12 +869,16 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     gap_fill_log_file = join(checkpoint_dir, "gap_fill_logs.tsv")
 
     data_cache = OrderedDict()
-    for trial_key, (trial_file, trial_annotations) in PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file).items():
-        df = pd.read_csv(trial_file)
-        if df is None:
-            print(f"Unable to locate trial: {trial_key}")
-            continue
-        data_cache[trial_key] = df.copy(deep=True)
+    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file)
+    with Progress() as p_bar:
+        c_task = p_bar.add_task(f"Initialising data cache", total=len(trials))
+        for trial_key, (trial_file, trial_annotations) in trials.items():
+            df = pd.read_csv(trial_file)
+            if df is None:
+                print(f"Unable to locate trial: {trial_key}")
+                continue
+            data_cache[trial_key] = df.copy(deep=True)
+            p_bar.advance(c_task)
 
     model = None
     if not skip_training and checkpoint_path is None:
@@ -896,6 +900,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
             nan_strategy = lambda df, trial_key: fill_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
     
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
+    resample = resample if resample else 1
     dataset_builder = PointingDatasetBuilder(
         args.training_data_dir, 
         args.annotations_file, 
@@ -905,11 +910,11 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
         hyperparams.get("predicted_frames", -1), 
         hyperparams.get("window_size", -1), 
         hyperparams.get("window_overlap", 0), 
-        args.cache_limit
+        args.cache_limit,
+        sample_rate=resample
     )
-    if resample:
-        dataset_builder = dataset_builder.resample(resample)
-    dataset = dataset_builder.build()
+    with Progress() as p_bar:
+        dataset = dataset_builder.build(progress_bar=p_bar)
 
     # nan_frame_count = 0
     # frame_count = 0

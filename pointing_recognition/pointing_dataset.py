@@ -96,30 +96,32 @@ class PointingDataset(Dataset):
         def generate_folds(samples, sample_indices, fields):
             train_validate_folds = []
             remaining_fields = fields.copy() #[([f for f in group], subset_count) for subset_count, group in fields] # kinda pointless, just swapping it around...
-            for f_idx in range(folds):
+            for fold_idx in range(folds):
                 # for current fold, identify field keys we want in the validation set
                 merged_validation_field_keys = set()
                 validation_field_keys = []
                 for field_idx in range(len(remaining_fields)):
                     fold_field_count, field_keys = remaining_fields[field_idx]
-                    fold_field_key_indices = prng.choice(np.arange(len(field_keys)), np.min(fold_field_count, len(field_keys)), replace=False).to_list()
+                    fold_field_key_indices = prng.choice(np.arange(len(field_keys)), np.min([fold_field_count, len(field_keys)]), replace=False).tolist()
                     prefixes = [] if field_idx == 0 else [v for _, v in fields[:field_idx]]
                     suffixes = [v for _, v in fields[field_idx+1:]] if field_idx < len(fields)-1 else []
+                    print(f"P: {prefixes}, S: {suffixes}, ")
 
-                    for field_key_index in fold_field_key_indices:
-                        field_key = remaining_fields[field_idx][1].pop(field_key_index)
-                        merged_validation_field_keys = merged_validation_field_keys | set(["_".join(g) for g in itertools.product(*prefixes, field_key, *suffixes)])
+                    for key_idx, field_key_index in enumerate(fold_field_key_indices):
+                        field_key = remaining_fields[field_idx][1].pop(field_key_index-key_idx)
+                        merged_validation_field_keys = merged_validation_field_keys | set(["_".join(g) for g in itertools.product(*prefixes, [field_key], *suffixes)])
+                        print(f"new merged_validation_field_keys: {merged_validation_field_keys}")
                         
                         if len(validation_field_keys) < field_idx+1:
                             validation_field_keys.append(set(field_key))
                         else:
                             validation_field_keys[field_idx].add(field_key)
 
-                validate = [indices for k, indices in samples.items() if k in merged_validation_field_keys]  
-                validate = np.concatenate(validate)
-                train = sample_indices[~np.isin(sample_indices, validate)]
-                train_validate_folds.append((train.copy(), validate.copy(), validation_field_keys))
-                print(f"    | LPOCV sizes - Train: {train.shape[0]}, Validate: {validate.shape[0]} ({(validate.shape[0] / sample_indices.shape[0])*100:.2f}%)")
+                validate_samples = [indices for k, indices in samples.items() if k in merged_validation_field_keys]  
+                validate_samples = np.concatenate(validate_samples)
+                train_samples = sample_indices[~np.isin(sample_indices, validate_samples)]
+                train_validate_folds.append((train_samples.copy(), validate_samples.copy(), validation_field_keys))
+                print(f"    | LPOCV sizes - Train: {train_samples.shape[0]}, Validate: {validate_samples.shape[0]} ({(validate_samples.shape[0] / sample_indices.shape[0])*100:.2f}%)")
 
             return train_validate_folds
 
@@ -140,7 +142,6 @@ class PointingDataset(Dataset):
         # group the samples into folds.
         train_validate_folds = generate_folds(samples, sample_indices, fields)
         
-
         return train_validate_folds
 
     def __len__(self):
@@ -218,7 +219,7 @@ class PointingDatasetBuilder():
         return trials
     
     @staticmethod
-    def get_sliding_window_indices(trials, window_size, window_overlap, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, cache = OrderedDict(), cache_limit: int = 0, pointing_only=False):
+    def get_sliding_window_indices(trials, window_size, window_overlap, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, cache = OrderedDict(), cache_limit: int = 0, pointing_only=False, progress=None):
         sliding_windows = []
         removed_windows = 0
         total_possible_windows = 0
@@ -240,6 +241,9 @@ class PointingDatasetBuilder():
                 (end < window[-1] and end > window[0]) or \
                 (start < window[0] and end > window[-1])
 
+        r_task = None
+        if progress is not None:
+            r_task = progress.add_task(f"Resampling Trials", total=len(trials))
         for trial_key, (trial_file, trial_annotations) in trials:
             if trial_key in cache:
                 df = cache[trial_key]
@@ -306,6 +310,9 @@ class PointingDatasetBuilder():
             # print(f"Adding {len(valid_windows)} windows for {trial_key}")
             sliding_windows.extend(valid_windows)
 
+            if progress is not None:
+                progress.advance(r_task)
+
         if removed_windows > 0:
             print(f"Have dropped {removed_windows} sliding windows from the possible {total_possible_windows} windows")
         if cache_limit != 0:
@@ -314,12 +321,12 @@ class PointingDatasetBuilder():
             return (sliding_windows, None)
     
     # ideally want to adjust the window_overlap if not outputting just the final frame
-    def __init__(self, dir: str, annotations_file: str, cache: OrderedDict, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024, pointing_only=False):
+    def __init__(self, dir: str, annotations_file: str, cache: OrderedDict, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024, pointing_only=False, sample_rate=1):
         super().__init__()
         self.feature_extractor = feature_extractor
         self.gap_filling = gap_filling
         self.predicted_frames = predicted_frames
-        self.sample_rates = set()
+        self.sample_rate = sample_rate
         self.windows = []
         self.feature_transformations = []
         self.window_size = window_size
@@ -329,30 +336,18 @@ class PointingDatasetBuilder():
         self.cache = cache
         self.pointing_only = pointing_only
         
-    def resample(self, sample_rate):
-        if sample_rate in self.sample_rates:
-            return self
-        self.sample_rates.add(sample_rate)
-        new_windows, new_cache = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, resample=sample_rate, feature_extractor = self.feature_extractor, cache=self.cache, cache_limit=self.cache_limit, pointing_only=self.pointing_only)
-        if new_cache is not None:
-            self.cache = new_cache
-        print(f"Generated {len(new_windows)} sliding windows for resample of {sample_rate}. First window frame count: {new_windows[0][2].shape}, step size = {new_windows[0][2][1]-new_windows[0][2][0]}\nFirst Window: {new_windows[0][2]}")
-        print(f"Second window frame count: {new_windows[1][2].shape}, step size = {new_windows[1][2][1]-new_windows[1][2][0]}\nSecond Window: {new_windows[1][2]}")
-        print(f"Window {sample_rate} frame count: {new_windows[sample_rate-1][2].shape}, step size = {new_windows[sample_rate-1][2][1]-new_windows[sample_rate-1][2][0]}\nWindow {sample_rate}: {new_windows[sample_rate-1][2]}")
-        print(f"Window {sample_rate+1} frame count: {new_windows[sample_rate][2].shape}, step size = {new_windows[sample_rate][2][1]-new_windows[sample_rate][2][0]}\nWindow {sample_rate}: {new_windows[sample_rate][2]}")
-        self.windows.extend(new_windows)
-        
-        return self
-
     def transform_output_features(self, transformation: Callable[[pd.Series], np.ndarray]):
         self.feature_transformations.append(transformation)
         return self
     
-    def build(self):
-        if len(self.windows) < 1:
-            print("No resampling given, manually calling")
-            self.windows, new_cache = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, feature_extractor=self.feature_extractor, cache=self.cache, cache_limit=self.cache_limit, pointing_only=self.pointing_only)
-            if new_cache is not None:
-                self.cache = new_cache
+    def build(self, progress_bar=None):
+        self.windows, new_cache = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate, feature_extractor=self.feature_extractor, cache=self.cache, cache_limit=self.cache_limit, pointing_only=self.pointing_only, progress=progress_bar)
+        if new_cache is not None:
+            self.cache = new_cache
+        
+        print(f"Generated {len(self.windows)} sliding windows for resample of {self.sample_rate}. First window frame count: {self.windows[0][2].shape}, step size = {self.windows[0][2][1]-self.windows[0][2][0]}\nFirst Window: {self.windows[0][2]}")
+        print(f"Second window frame count: {self.windows[1][2].shape}, step size = {self.windows[1][2][1]-self.windows[1][2][0]}\nSecond Window: {self.windows[1][2]}")
+        print(f"Window {self.sample_rate} frame count: {self.windows[self.sample_rate-1][2].shape}, step size = {self.windows[self.sample_rate-1][2][1]-self.windows[self.sample_rate-1][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate-1][2]}")
+        print(f"Window {self.sample_rate+1} frame count: {self.windows[self.sample_rate][2].shape}, step size = {self.windows[self.sample_rate][2][1]-self.windows[self.sample_rate][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate][2]}")
 
         return PointingDataset(self.windows, self.gap_filling, self.feature_extractor, self.window_overlap, self.predicted_frames, self.cache_limit, loaded_data_frames=self.cache)
