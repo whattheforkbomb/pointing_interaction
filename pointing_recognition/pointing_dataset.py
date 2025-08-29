@@ -95,7 +95,7 @@ class PointingDataset(Dataset):
         
         def generate_folds(samples, sample_indices, fields):
             train_validate_folds = []
-            remaining_fields = fields.copy() #[([f for f in group], subset_count) for subset_count, group in fields] # kinda pointless, just swapping it around...
+            remaining_fields = [(subset_count, [f for f in group]) for subset_count, group in fields] # Deep copy
             for fold_idx in range(folds):
                 # for current fold, identify field keys we want in the validation set
                 merged_validation_field_keys = set()
@@ -113,7 +113,7 @@ class PointingDataset(Dataset):
                         print(f"new merged_validation_field_keys: {merged_validation_field_keys}")
                         
                         if len(validation_field_keys) < field_idx+1:
-                            validation_field_keys.append(set(field_key))
+                            validation_field_keys.append(set([field_key]))
                         else:
                             validation_field_keys[field_idx].add(field_key)
 
@@ -243,7 +243,7 @@ class PointingDatasetBuilder():
 
         r_task = None
         if progress is not None:
-            r_task = progress.add_task(f"Resampling Trials", total=len(trials))
+            r_task = progress.add_task(f"Creating Sample Windows From Trials", total=len(trials))
         for trial_key, (trial_file, trial_annotations) in trials:
             if trial_key in cache:
                 df = cache[trial_key]
@@ -253,6 +253,8 @@ class PointingDatasetBuilder():
                 df = pd.read_csv(trial_file)
                 if df is None:
                     print(f"Unable to locate trial: {trial_key}")
+                    if progress is not None:
+                        progress.advance(r_task)
                     continue
             
                 if cache_limit != 0:
@@ -264,6 +266,8 @@ class PointingDatasetBuilder():
                 df = gap_filling(df, trial_key)
                 if df is None:
                     print(f"Failed to gap_fill {trial_key}")
+                    if progress is not None:
+                        progress.advance(r_task)
                     continue
                 new_cache[trial_key] = df
             
@@ -290,6 +294,8 @@ class PointingDatasetBuilder():
                         sliding_windows.extend([(trial_key, trial_file, sample_range, trial_annotations)])
                 else:
                     removed_windows += 1
+                if progress is not None:
+                    progress.advance(r_task)
                 continue
 
             windows = []
