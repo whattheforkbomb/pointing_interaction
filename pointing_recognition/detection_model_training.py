@@ -333,8 +333,6 @@ def drop_nan(df, in_features, out_features, log):
         save_logs(log, "ERROR", f"Features are missing: {missing_features}")
         return None
 
-    
-    
     return df
 
 def fill_nan(df, in_features, out_features, expected_sequence_length, log):
@@ -575,8 +573,8 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                             p_bar.advance(t_task)
                         plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval}, classes, None, None, model_tuning_dir, grid_name)
                     hyperparams = {k: v for k, v in hp.items()}
-                    hyperparam_file = join(checkpoint_dir, f"{grid_name}.json")
-                    with open(hyperparam_file, 'w') as hpf:
+                    feature_file = join(checkpoint_dir, f"{grid_name}.json")
+                    with open(feature_file, 'w') as hpf:
                         json.dump(hyperparams, hpf)
             # except Exception as e:
             #     print(f"    | Failed to process current hyperparameters due to {e}")
@@ -593,7 +591,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         default_hyperparams["output_channels"] = 3
     else:
         # loss weighted based on distribution of frames for pointing vs non-pointing (majority of data is NULL and START phase)
-        loss = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32)), device='cuda')
+        loss = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32), device='cuda'))
         default_hyperparams["output_channels"] = len(output_features)
     
     feature_size = len(input_features)
@@ -660,6 +658,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
     if isfile(hyperparams_file):
         with open(hyperparams_file, 'r') as f_file:
             processed_parameters = json.load(f_file)
+        print(f"  | Previous Processed Parameters Loaded: {processed_parameters}")
     else:
         processed_parameters = { "input_features": optimal_input_features }
         with open(hyperparams_file, 'w') as f_file:
@@ -676,6 +675,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
     final_model = None
     for parameter_key in hyperparam_grid.keys():
         if parameter_key in processed_parameters:
+            print(f"  | {parameter_key} previously processed ({processed_parameters[parameter_key]}), skipping...")
             continue
 
         hpg_log_file = join(checkpoint_dir, f"{parameter_key}_grid.log")
@@ -683,6 +683,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         unprocessed_parameters = {k: v[0] for k, v in hyperparam_grid.items() if k != parameter_key and k not in processed_parameters}
         if len(current_parameter) < 2:
             processed_parameters[parameter_key] = current_parameter[0].copy()
+            print(f"    | {parameter_key} only has one option, skipping and defaulting to: {processed_parameters[parameter_key]}")
             continue
 
         if isfile(hpg_log_file):
@@ -694,12 +695,19 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             last_grid_idx = 0
         print(f"  | Performing Hyper-parameter Optimisation for {parameter_key} (n={len(current_parameter)})")
         current_grid = [processed_parameters | unprocessed_parameters | {parameter_key: v} for v in current_parameter]
+        if last_grid_idx == len(current_grid)-1:
+            with open(join(checkpoint_dir, f"{parameter_key}_grid.log"), 'r') as feature_best_file:
+                feature_best = json.load(feature_best_file)
+                processed_parameters[parameter_key] = feature_best[parameter_key]
+                print(f"  | {parameter_key} previously processed but not saved ({processed_parameters[parameter_key]}), skipping...")
+                continue
+
         hp, final_model = search_grid(current_grid, last_grid_idx, best_validation_loss, default_hyperparams, parameter_key)
         if hp is not None:
-            processed_parameters[parameter_key] = hp[parameter_key].copy()
+            processed_parameters[parameter_key] = hp[parameter_key]
         else:
             processed_parameters[parameter_key] = hyperparam_grid[parameter_key][0]
-            print(f"  | Unable to find optimal value for model parameter '{parameter_key}', setting to default: {processed_parameters[parameter_key]}.")
+            print(f"    | Unable to find optimal value for model parameter '{parameter_key}', setting to default: {processed_parameters[parameter_key]}.")
 
         with open(hyperparams_file, 'w') as f_file:
             json.dump(processed_parameters, f_file)
@@ -797,6 +805,14 @@ def process_args():
     # if empty_model_dir:
     #     rmdir(empty_model_dir)
 
+    if checkpoint_dir is not None:
+        args_file = join(checkpoint_dir, "args.txt")
+        args = parser.parse_args([f'@{args_file}'])
+        hyperparam_file = join(checkpoint_dir, "param.json")
+        if isfile(hyperparam_file):
+            with open(hyperparam_file, 'r') as hpf:
+                hyperparams = json.load(hpf)
+
     input_features = []
     if args.input_features and isfile(args.input_features):
         with open(args.input_features, 'r') as input_features_file:
@@ -820,13 +836,6 @@ def process_args():
         "fcn_layers": 2,
         "fcn_width": 15,
     }
-    if checkpoint_dir is not None:
-        args_file = join(checkpoint_dir, "args.txt")
-        args = parser.parse_args([f'@{args_file}'])
-        hyperparam_file = join(checkpoint_dir, "param.json")
-        if isfile(hyperparam_file):
-            with open(hyperparam_file, 'r') as hpf:
-                hyperparams = json.load(hpf)
 
     if args.export_dir is None:
         print("Export dir not given.")
@@ -949,7 +958,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
 
     if output_channels == 1:
         # loss weighted based on distribution of frames for pointing vs non-pointing (majority of data is NULL and START phase)
-        loss = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32)), device='cuda')
+        loss = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32), device='cuda'))
     else:
         # loss weighted based on distribution of frames for each pointing phase (majority of data is NULL phase)
         loss = torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array([0.4717283951, 1, 1.2], dtype=np.float32), device='cuda'))
@@ -1043,7 +1052,8 @@ if __name__ == '__main__':
     except Exception as pkmn_ex:
         trace_file = join(checkpoint_dir, "err.log")
         print(f"Unexpected error encountered. Writing trace to: {trace_file}")
+        tb = traceback.format_exception(pkmn_ex)
         with open(trace_file, 'a') as err_file:
-            traceback.TracebackException.from_exception(pkmn_ex).print(file=err_file)
+            err_file.writelines(tb)
             err_file.write("\n")
-        traceback.TracebackException.from_exception(pkmn_ex).print()
+        print('\n'.join(tb))
