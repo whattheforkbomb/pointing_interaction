@@ -490,28 +490,25 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
 
                 # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
                 
-                print(f"    | Splitting Dataset for Cross Validation.")
-                cv_folds = dataset.cv_split_dataset(
-                    4, 
-                    [
-                        lambda a: a[PointingDatasetBuilder.PARTICIPANT],
-                        lambda a: a[PointingDatasetBuilder.CLUSTER]
-                    ], 
+                print(f"    | Splitting Dataset for 2-Fold Cross Validation.")
+                cv_folds = dataset.train_test_split(
+                    0.8,
+                     [
+                        lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
+                        lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],
+                        # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
+                    ],
                     (0.4, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] != "OUTSTRETCHED" and a[PointingDatasetBuilder.BEHAVIOUR_INFO][0] != "OCCLUDED")
                 )
 
-                # We want 2 folds, but doing so will result in training set having about a third the size of the validation set, since removing multiple independent groups, e.g. participant and target.
-                # So we instead generate 4 folds, which should be more reasonable in terms of distribution, and then just run the first 2.
-                cv_folds = cv_folds[:2]
-
                 cv_loss = []
-                for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
-                    print(f"    |\n    | Leave P Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})\n      | {fields}")
+                for i, (train_indices, validate_indices) in enumerate(cv_folds):
+                    print(f"    |\n    | K-Fold Cross Validation - Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})")
 
                     model = make_model(hp)
                     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-                    train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
-                    validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
+                    train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), num_workers=4)
+                    validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), num_workers=4)
 
                     v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon, patience=3)
                     cv_loss.append(v_loss)
@@ -785,6 +782,7 @@ def process_args():
     if args.checkpoint:
         if args.checkpoint.name.endswith(".pt"):
             checkpoint_path = args.checkpoint
+            checkpoint_dir = dirname(checkpoint_path)
         else:
             checkpoint_dir = args.checkpoint
     elif args.resume:
@@ -869,16 +867,6 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     gap_fill_log_file = join(checkpoint_dir, "gap_fill_logs.tsv")
 
     data_cache = OrderedDict()
-    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file)
-    with Progress() as p_bar:
-        c_task = p_bar.add_task(f"Initialising data cache", total=len(trials))
-        for trial_key, (trial_file, trial_annotations) in trials.items():
-            df = pd.read_csv(trial_file)
-            if df is None:
-                print(f"Unable to locate trial: {trial_key}")
-                continue
-            data_cache[trial_key] = df.copy(deep=True)
-            p_bar.advance(c_task)
 
     model = None
     if not skip_training and checkpoint_path is None:
@@ -946,15 +934,15 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     # print(f"Missing Data Analysis | Padded Trials: {padded_trials} ({padded_trials/len(dataset):.5f}%), NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%, NaN Frame Percentage by Feature:\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
     # exit()
 
-    train_indices, validation_indices, test_indices = dataset.tvt_split_dataset(0.8, 0.8, [
+    train_indices, validation_indices, test_indices = dataset.train_validate_test_split(0.8, 0.8, [
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],
         # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
     ])
 
-    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
-    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
-    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
+    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), num_workers=4)# [0:50]))
+    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices), num_workers=4)# [0:50]))
+    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices), num_workers=4)#[0:50]))
 
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
