@@ -491,6 +491,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
                 
                 print(f"    | Splitting Dataset for 2-Fold Cross Validation.")
+                fold_count = 2
                 cv_folds = dataset.train_test_split(
                     0.8,
                      [
@@ -498,12 +499,13 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],
                         # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
                     ],
+                    fold_count,
                     (0.4, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] != "OUTSTRETCHED" and a[PointingDatasetBuilder.BEHAVIOUR_INFO][0] != "OCCLUDED")
                 )
 
                 cv_loss = []
                 for i, (train_indices, validate_indices) in enumerate(cv_folds):
-                    print(f"    |\n    | K-Fold Cross Validation - Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})")
+                    print(f"    |\n    | K-Fold Cross Validation - Fold {i+1} / {fold_count} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})")
 
                     model = make_model(hp)
                     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
@@ -543,10 +545,12 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                         t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(validate_dataset))
 
                         for i, tdata in enumerate(validate_dataset):
+                            # get input and labels
                             tinputs, tlabels, tseq_lengths, annotations = tdata
                             tinputs = tinputs.to("cuda:0")
                             tlabels = tlabels.to("cuda:0")
 
+                            # execute model
                             if padding:
                                 toutputs = model(tinputs, tseq_lengths)
                                 toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
@@ -559,6 +563,8 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                                 tlabels = tlabels.view(-1)
                                 toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
                                 tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
+
+                            # group model predicitions
                             match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:
                                 case "OUTSTRETCHED":
                                     outstretched_eval["ACTUAL"].extend(tlabels_list)
@@ -571,8 +577,9 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                                     hipfire_eval["PREDICTION"].extend(toutputs_list)
                             cm["ACTUAL"].extend(tlabels_list)
                             cm["PREDICTION"].extend(toutputs_list)
+
                             p_bar.advance(t_task)
-                        plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval}, classes, None, None, model_tuning_dir, grid_name)
+                        plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, classes, None, None, model_tuning_dir, grid_name)
                     hyperparams = {k: v for k, v in hp.items()}
                     feature_file = join(checkpoint_dir, f"{grid_name}.json")
                     with open(feature_file, 'w') as hpf:
@@ -718,14 +725,22 @@ def plot_stats(cms, classes, tloss, vloss, output_dir, idx=None):
     fig.suptitle("Behaviour Confusion Matrices")
     
     for i, k in enumerate(cms.keys()):
-        conf_mat = confusion_matrix(cms[k]["ACTUAL"], cms[k]["PREDICTION"])
-        conf_mat = ConfusionMatrixDisplay(conf_mat, display_labels=classes)
         if type(axes) is np.ndarray:
-            conf_mat.plot(ax=axes[i])
-            axes[i].set_title(k)
+            ax = axes[i]
+            ax.set_title(k)
+        else: 
+            ax = axes
+            ax.set_title("Overall")
+
+        predicitions_present = len(cms[k]["ACTUAL"]) > 0 and len(cms[k]["PREDICTION"]) > 0
+        if predicitions_present:
+            conf_mat = confusion_matrix(cms[k]["ACTUAL"], cms[k]["PREDICTION"])
+            conf_mat = ConfusionMatrixDisplay(conf_mat, display_labels=classes)
+        
+            conf_mat.plot(ax=ax)
         else:
-            conf_mat.plot(ax=axes)
-            axes.set_title("Overall")
+            ax.text(0, 0, "N/A")
+
 
     fig.savefig(join(output_dir, f"ConfusionMatrix{'' if idx is None else f'-{idx}'}.png"))
     plt.close(fig)

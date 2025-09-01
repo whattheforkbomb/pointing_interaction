@@ -45,7 +45,7 @@ class PointingDataset(Dataset):
             dataset_size = data_indices.shape[0]
             truncated_indices = np.zeros_like(data_indices, dtype=np.bool)
             for sample_idx in range(data_indices.shape[0]):
-                truncated_indices = truncation[1](self.data[sample_idx])
+                truncated_indices = truncation[1](self.data[sample_idx][-1])
             
             truncated_size = np.sum(truncated_indices)
             expected_truncated_size = int(dataset_size * truncation[0])
@@ -74,7 +74,7 @@ class PointingDataset(Dataset):
     # want to split data to ensure equal ratio of given class between train and test sets.
     def train_test_split(self, train_ratio, stratification_field_extractors, folds=1, truncation=None):
         sample_indices = np.arange(len(self.data))
-        train_test_generator = self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, truncation=truncation, sample_indices=sample_indices)
+        train_test_generator = self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, folds=folds, truncation=truncation, sample_indices=sample_indices)
 
         return train_test_generator
 
@@ -512,6 +512,7 @@ class PointingDatasetBuilder():
     def build(self, progress_bar=None, workers=8):
         self.windows = PointingDatasetBuilder.parallel_sliding_window_generation(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate, feature_extractor=self.feature_extractor, trial_cache=self.cache, cache_limit=self.cache_limit, pointing_only=self.pointing_only, progress=progress_bar, workers=workers)
         
+        print(f"cache initialised: {len(self.cache)}")
         print(f"Generated {len(self.windows)} sliding windows for resample of {self.sample_rate}. First window frame count: {self.windows[0][2].shape}, step size = {self.windows[0][2][1]-self.windows[0][2][0]}\nFirst Window: {self.windows[0][2]}")
         print(f"Second window frame count: {self.windows[1][2].shape}, step size = {self.windows[1][2][1]-self.windows[1][2][0]}\nSecond Window: {self.windows[1][2]}")
         print(f"Window {self.sample_rate} frame count: {self.windows[self.sample_rate-1][2].shape}, step size = {self.windows[self.sample_rate-1][2][1]-self.windows[self.sample_rate-1][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate-1][2]}")
