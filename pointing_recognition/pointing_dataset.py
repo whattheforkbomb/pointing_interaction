@@ -45,7 +45,7 @@ class PointingDataset(Dataset):
             dataset_size = data_indices.shape[0]
             truncated_indices = np.zeros_like(data_indices, dtype=np.bool)
             for sample_idx in range(data_indices.shape[0]):
-                truncated_indices = truncation[1](self.data[sample_idx][-1])
+                truncated_indices[sample_idx] = truncation[1](self.data[sample_idx][-1])
             
             truncated_size = np.sum(truncated_indices)
             expected_truncated_size = int(dataset_size * truncation[0])
@@ -73,16 +73,14 @@ class PointingDataset(Dataset):
 
     # want to split data to ensure equal ratio of given class between train and test sets.
     def train_test_split(self, train_ratio, stratification_field_extractors, folds=1, truncation=None):
-        sample_indices = np.arange(len(self.data))
-        train_test_generator = self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, folds=folds, truncation=truncation, sample_indices=sample_indices)
+        train_test_generator = self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, folds=folds, truncation=truncation)
 
         return train_test_generator
 
     def train_validate_test_split(self, train_ratio, validation_ratio, stratification_field_extractors, folds=2, truncation=None):
-        sample_indices = np.arange(len(self.data))
-        train_indices, test_indices = next(self.stratified_ratio_dataset_split(sample_indices, train_ratio, stratification_field_extractors, truncation=truncation, sample_indices=sample_indices))
+        train_indices, test_indices = next(self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, truncation=truncation))
 
-        train_validate_generator = self.stratified_ratio_dataset_split(train_indices, validation_ratio, stratification_field_extractors, folds, truncation, sample_indices=sample_indices)
+        train_validate_generator = self.stratified_ratio_dataset_split(validation_ratio, stratification_field_extractors, folds, truncation, sample_indices=train_indices)
 
         return (train_validate_generator, test_indices)
     
