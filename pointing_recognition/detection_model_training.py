@@ -301,7 +301,7 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
             min_loss = last_vloss[min_loss]
             loss_diff = max_loss - min_loss
             if loss_diff < epsilon:
-                print(f"    | Early Exit, None of the last 5 runs have improved on the best loss by more than {epsilon} (Max: {max_loss:.4f}, Min: {min_loss:.4f}, Diff: {loss_diff}).")
+                print(f"    | Early Exit, None of the last {patience} runs have improved on the best loss by more than {epsilon} (Max: {max_loss:.4f}, Min: {min_loss:.4f}, Diff: {loss_diff}).")
                 break
 
     return best_vloss, checkpoint_dir
@@ -432,7 +432,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
-def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, epsilon=5e-3):
+def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, epsilon=5e-3, patience=5):
     # ensure meta-param gridsearch is consistent between runs if using randomly sampled data
     prng = np.random.RandomState(314159)
     model_tuning_dir = join(checkpoint_dir, "Tuning")
@@ -509,10 +509,10 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
 
                     model = make_model(hp)
                     optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-                    train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), num_workers=4)
-                    validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), num_workers=4)
+                    train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
+                    validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
 
-                    v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon, patience=3)
+                    v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon, patience=patience)
                     cv_loss.append(v_loss)
                 avg_cv_loss = np.nanmean(cv_loss)
                 with open(join(checkpoint_dir, f"{grid_name}_grid.log"), 'a') as hpg_log:
@@ -885,7 +885,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
 
     model = None
     if not skip_training and checkpoint_path is None:
-        hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache)
+        hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache, patience=3 if architecture == "TCN" else 5)
     
     output_channels = hyperparams["output_channels"]
     output_length = hyperparams.get("output_length", -1)
@@ -955,9 +955,9 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
         # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
     ])
 
-    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), num_workers=4)# [0:50]))
-    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices), num_workers=4)# [0:50]))
-    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices), num_workers=4)#[0:50]))
+    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
+    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
+    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
 
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
