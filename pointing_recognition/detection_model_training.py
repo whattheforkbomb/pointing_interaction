@@ -458,8 +458,9 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         optimal_model = None
         previous_hp = {}
         dataset = None
-        for hpg_idx, hp in enumerate(grid[last_grid_idx:]):
+        for enumeration_idx, hp in enumerate(grid[last_grid_idx:]):
             # try:
+                hpg_idx = enumeration_idx + last_grid_idx
                 hp = hp | default_hyperparams
                 if "predict_last_frame" in hp and hp["predict_last_frame"]:
                     hp["predicted_frames"] = hp["window_size"] - hp["window_overlap"]
@@ -590,7 +591,6 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
 
     # meta_params
     epoch_count = 10
-    hyperparams = {}
     default_hyperparams = {}
     
     if "POINTING_PHASE" in output_features:
@@ -658,10 +658,11 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
 
     # We want to process the input features first with the simplest model before proceeding to refine a more complicated model.
     feature_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product(hyperparam_grid["input_features"], *[[v[-1]] for k, v in hyperparam_grid.items() if k != "input_features"])]
-    print(f"  | Performing Feature Optimisation (n={len(feature_grid)})")
-    oif, _ = search_grid(feature_grid, last_grid_idx, best_validation_loss, default_hyperparams, "features")
-    if oif is not None:
-        optimal_input_features = oif["input_features"]
+    print(f"  | Performing Feature Optimisation (n={len(feature_grid)}, starting from idx: {last_grid_idx})")
+    if last_grid_idx < len(feature_grid):
+        oif, _ = search_grid(feature_grid, last_grid_idx, best_validation_loss, default_hyperparams, "features")
+        if oif is not None:
+            optimal_input_features = oif["input_features"]
 
     if isfile(hyperparams_file):
         with open(hyperparams_file, 'r') as f_file:
@@ -807,14 +808,14 @@ def process_args():
             parser.print_help()
             exit()
         checkpoint_dir = join(args.export_dir, last_trained_model_dir[0])
+        print(f"Resuming training for: {checkpoint_dir}")
 
         checkpoint_path = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]), reverse=True)
         if len(checkpoint_path) < 1:
-            print("No prior checkpoint exists, will create new dir for output.")
-            # empty_model_dir = last_trained_model_dir
             checkpoint_path = None
         else:
             checkpoint_path = join(checkpoint_dir, checkpoint_path[0])
+            print(f"Prior checkpoint exists: {checkpoint_path}")
 
     # if empty_model_dir:
     #     rmdir(empty_model_dir)
@@ -832,15 +833,16 @@ def process_args():
         with open(args.input_features, 'r') as input_features_file:
             for line in input_features_file:
                 input_features.append(line.rstrip("\n"))
+    else:
+        print(f"Unable to locate input features file at: {args.input_features}")
 
     output_features = []
-    if args.output_features :
-        if isfile(args.output_features):
+    if args.output_features and isfile(args.output_features):
             with open(args.output_features, 'r') as output_features_file:
                 for line in output_features_file:
                         output_features.append(line.rstrip("\n"))
-        else:
-            print("Unable to locate output features file")
+    else:
+        print(f"Unable to locate output features file at: {args.output_features}")
 
     hyperparams = {
         "input_features": input_features,
