@@ -581,7 +581,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
 
                             p_bar.advance(t_task)
                         plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, classes, None, None, model_tuning_dir, grid_name)
-                    hyperparams = {k: v for k, v in hp.items()}
+                    hyperparams = { k: v for k, v in hp.items() }
                     feature_file = join(checkpoint_dir, f"{grid_name}.json")
                     with open(feature_file, 'w') as hpf:
                         json.dump(hyperparams, hpf)
@@ -669,7 +669,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             processed_parameters = json.load(f_file)
         print(f"  | Previous Processed Parameters Loaded: {processed_parameters}")
     else:
-        processed_parameters = { "input_features": optimal_input_features }
+        processed_parameters = { "input_features": optimal_input_features } | default_hyperparams
         with open(hyperparams_file, 'w') as f_file:
             json.dump(processed_parameters, f_file)
 
@@ -888,9 +888,6 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     model = None
     if not skip_training and checkpoint_path is None:
         hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache, patience=3 if architecture == "TCN" else 5)
-    
-    output_channels = hyperparams["output_channels"]
-    output_length = hyperparams.get("output_length", -1)
 
     match architecture:
         case "LSTM":
@@ -951,12 +948,12 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     # print(f"Missing Data Analysis | Padded Trials: {padded_trials} ({padded_trials/len(dataset):.5f}%), NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%, NaN Frame Percentage by Feature:\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
     # exit()
 
-    train_indices, validation_indices, test_indices = dataset.train_validate_test_split(0.8, 0.8, [
+    train_validate_indices_gen, test_indices = dataset.train_validate_test_split(0.8, 0.8, [
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],
         # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
-    ])
-
+    ], folds = 1)
+    train_indices, validation_indices = next(train_validate_indices_gen)
     train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
     validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
     test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
@@ -967,7 +964,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     if checkpoint_path is not None:
         model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
 
-    if output_channels == 1:
+    if hyperparams["out_channels"] == 1:
         # loss weighted based on distribution of frames for pointing vs non-pointing (majority of data is NULL and START phase)
         loss = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32), device='cuda'))
     else:
