@@ -796,6 +796,7 @@ def process_args():
     checkpoint_dir = None
     checkpoint_path = None
     if args.checkpoint:
+        print(f"Checkpoint Provided: {args.checkpoint}")
         if args.checkpoint.name.endswith(".pt"):
             checkpoint_path = args.checkpoint
             checkpoint_dir = dirname(checkpoint_path)
@@ -820,6 +821,15 @@ def process_args():
     # if empty_model_dir:
     #     rmdir(empty_model_dir)
 
+    hyperparams = {
+        "input_features": input_features,
+        "output_channels": 3,
+        "hidden_size": 16,
+        "lstm_layers": 16,
+        "fcn_layers": 2,
+        "fcn_width": 15,
+    }
+
     if checkpoint_dir is not None:
         args_file = join(checkpoint_dir, "args.txt")
         args = parser.parse_args([f'@{args_file}'])
@@ -827,6 +837,8 @@ def process_args():
         if isfile(hyperparam_file):
             with open(hyperparam_file, 'r') as hpf:
                 hyperparams = json.load(hpf)
+                print(f"Loaded current best hyperparameters from: {hyperparam_file}\n{hyperparams}")
+
 
     input_features = []
     if args.input_features and isfile(args.input_features):
@@ -844,14 +856,7 @@ def process_args():
     else:
         print(f"Unable to locate output features file at: {args.output_features}")
 
-    hyperparams = {
-        "input_features": input_features,
-        "output_channels": 3,
-        "hidden_size": 16,
-        "lstm_layers": 16,
-        "fcn_layers": 2,
-        "fcn_width": 15,
-    }
+    
 
     if args.export_dir is None:
         print("Export dir not given.")
