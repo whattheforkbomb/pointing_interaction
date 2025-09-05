@@ -432,7 +432,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
-def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, epsilon=5e-3, patience=5):
+def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_feature_lists, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, epsilon=5e-3, patience=5):
     # ensure meta-param gridsearch is consistent between runs if using randomly sampled data
     prng = np.random.RandomState(314159)
     model_tuning_dir = join(checkpoint_dir, "Tuning")
@@ -442,7 +442,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
     gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs.tsv")
     dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames", "window_overlap"])
 
-    def get_feature_subsets(subset_lengths, samples):
+    def get_feature_subsets(input_features, subset_lengths, samples):
         grid = []
         for s in subset_lengths:
             if s < len(input_features):
@@ -602,13 +602,11 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         loss = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32), device='cuda'))
         default_hyperparams["output_channels"] = len(output_features)
     
-    feature_size = len(input_features)
-    input_feature_grid = get_feature_subsets([feature_size, *prng.choice(np.arange(feature_size//2, feature_size-2), size=6, replace=False).tolist()], 4)
     if model_arch == "LSTM":
         ## LSTM
         hyperparam_grid = {
             # parameter - ((sample_ranges), num_samples)
-            "input_features": input_feature_grid,
+            "input_features": [],
             "hidden_size": sorted(prng.choice(np.arange(8, 64, dtype=int), size=8, replace=False).tolist(), reverse=True),
             "lstm_layers": sorted(prng.choice(np.arange(2, 16, dtype=int), size=8, replace=False).tolist(), reverse=True),
             "fcn_layers": sorted(prng.choice(np.arange(2, 8, dtype=int), size=4, replace=False).tolist(), reverse=True),
@@ -620,7 +618,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         ## TCN
         hyperparam_grid = {
             # parameter - ((sample_ranges), num_samples)
-            "input_features": input_feature_grid,
+            "input_features": [],
             "window_overlap": sorted(prng.choice(np.arange(10 // dataset_args.resample if dataset_args.resample is not None else 20, 50 // dataset_args.resample if dataset_args.resample is not None else 100, dtype=int), size=8, replace=False).tolist(), reverse=True),
             "window_size": sorted(prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 100, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(), reverse=True),
             "channel_base": sorted([2**x for x in range(6,9)], reverse=True),
@@ -636,9 +634,11 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
     best_validation_loss = 1_000_000
     last_grid_idx=0
     features_file = join(checkpoint_dir, "features.json")
+    feature_lists_file = join(checkpoint_dir, "feature_lists.json")
     hyperparams_file = join(checkpoint_dir, "hyperparams.json")
     hpg_file = join(checkpoint_dir, "hyperparam_grid.json")
     fg_log_file = join(checkpoint_dir, "features_grid.log")
+    flg_log_file = join(checkpoint_dir, "feature_lists_grid.log")
     
     if isfile(hpg_file):
         hyperparam_grid = {}
@@ -648,6 +648,26 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         with open(hpg_file, 'w') as hpg_json:
             json.dump(hyperparam_grid, hpg_json, cls=json_serialize)
 
+    # We first want to identify which subset of features is best (e.g. joints only, jointless, finger-less, all data)
+    if len(input_feature_lists) > 0:
+        if isfile(flg_log_file):
+            flg_logs = pd.read_csv(flg_log_file, index_col=0, names=["vloss"])["vloss"].values
+            best_validation_loss = np.nanmin(fg_logs)
+            last_grid_idx = flg_logs.shape[0]
+            if isfile(feature_lists_file):
+                with open(feature_lists_file) as f_file:
+                    input_features = json.load(f_file)["input_features"]
+        feature_list_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product(input_feature_lists, *[[v[-1]] for k, v in hyperparam_grid.items() if k != "input_features"])]
+        print(f"  | Performing Feature Optimisation (n={len(feature_list_grid)}, starting from idx: {last_grid_idx})")
+        if last_grid_idx < len(feature_list_grid):
+            oif, _ = search_grid(feature_list_grid, last_grid_idx, best_validation_loss, default_hyperparams, "feature_lists")
+            if oif is not None:
+                input_features = oif["input_features"]
+        
+    feature_size = len(input_features)
+    input_feature_grid = get_feature_subsets([feature_size, *prng.choice(np.arange(feature_size//2, feature_size-2), size=6, replace=False).tolist()], 4)
+
+    # We want to process the input features first with the simplest model before proceeding to refine a more complicated model.
     if isfile(fg_log_file):
         fg_logs = pd.read_csv(fg_log_file, index_col=0, names=["vloss"])["vloss"].values
         best_validation_loss = np.nanmin(fg_logs)
@@ -656,8 +676,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
             with open(features_file) as f_file:
                 optimal_input_features = json.load(f_file)["input_features"]
 
-    # We want to process the input features first with the simplest model before proceeding to refine a more complicated model.
-    feature_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product(hyperparam_grid["input_features"], *[[v[-1]] for k, v in hyperparam_grid.items() if k != "input_features"])]
+    feature_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product(input_feature_grid, *[[v[-1]] for k, v in hyperparam_grid.items() if k != "input_features"])]
     print(f"  | Performing Feature Optimisation (n={len(feature_grid)}, starting from idx: {last_grid_idx})")
     if last_grid_idx < len(feature_grid):
         oif, _ = search_grid(feature_grid, last_grid_idx, best_validation_loss, default_hyperparams, "features")
@@ -832,12 +851,27 @@ def process_args():
                 hyperparams = json.load(hpf)
                 print(f"Loaded current best hyperparameters from: {hyperparam_file}\n{hyperparams}")
 
+    architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
 
+    input_feature_lists = []
     input_features = []
-    if args.input_features and isfile(args.input_features):
-        with open(args.input_features, 'r') as input_features_file:
-            for line in input_features_file:
-                input_features.append(line.rstrip("\n"))
+    if args.input_features:
+        if isfile(args.input_features):
+            with open(args.input_features, 'r') as input_features_file:
+                for line in input_features_file:
+                    input_features.append(line.rstrip("\n"))
+        elif isdir(args.input_features):
+            input_feature_list_files = [
+                join(args.input_features, input_feature_file) for input_feature_file in listdir(args.input_features) if input_feature_file.endswith("input.txt") and isfile(join(args.input_features, input_feature_file))
+            ]
+            print(f"Provided directory of feature lists, loading the following {len(input_feature_list_files)} files: {input_feature_list_files}")
+            for ifl in input_feature_list_files:
+                input_features = []
+                with open(ifl, 'r') as input_features_file:
+                    for line in input_features_file:
+                        if architecture == "LSTM" or (line not in set("Frame", "Time")):
+                            input_features.append(line.rstrip("\n"))
+                input_feature_lists = input_features
     else:
         print(f"Unable to locate input features file at: {args.input_features}")
 
@@ -864,15 +898,8 @@ def process_args():
         parser.print_help()
         exit(1)
 
-    architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
+    
     expected_sequence_length = 450 // args.resample if args.resample else 450
-
-    if architecture == "TCN":
-        if "Frame" in input_features:
-            input_features.remove("Frame")
-        if "Time" in input_features:
-            input_features.remove("Time")
-
     if checkpoint_dir is None:
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         checkpoint_dir = join(args.export_dir, f'{timestamp}-{architecture}-Detection')
@@ -880,9 +907,9 @@ def process_args():
         with open(join(checkpoint_dir, "args.txt"), "w") as args_file:
             args_file.write('\n'.join(sys.argv[1:]))
 
-    return checkpoint_dir, args.resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, args.eval_only, checkpoint_path, args
+    return checkpoint_dir, args.resample, architecture, expected_sequence_length, input_feature_lists, input_features, output_features, hyperparams, args.eval_only, checkpoint_path, args
 
-def main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args):
+def main(checkpoint_dir, resample, architecture, expected_sequence_length, input_feature_lists, input_features, output_features, hyperparams, skip_training, checkpoint_path, args):
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
     print(f"  | Using {len(input_features)} input features")
 
@@ -893,7 +920,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
 
     model = None
     if not skip_training and checkpoint_path is None:
-        hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache, patience=3 if architecture == "TCN" else 5)
+        hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_feature_lists, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache, patience=3 if architecture == "TCN" else 5)
         print("  | Finished Hyper-param search.")
 
     match architecture:
@@ -904,7 +931,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
             nan_strategy = lambda df, trial_key: drop_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
         case "TCN":
             if model is None:
-                model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["out_channels"], hyperparams["window_size"], hyperparams["predicted_frames"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
+                model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["output_channels"], hyperparams["window_size"], hyperparams["predicted_frames"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
             padding = False
             nan_strategy = lambda df, trial_key: fill_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
     
@@ -971,7 +998,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     if checkpoint_path is not None:
         model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
 
-    if hyperparams["out_channels"] == 1:
+    if hyperparams["output_channels"] == 1:
         # loss weighted based on distribution of frames for pointing vs non-pointing (majority of data is NULL and START phase)
         loss = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32), device='cuda'))
     else:
@@ -1061,9 +1088,9 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     plot_stats({"Overall": cm}, classes, None, None, output_dir, "overall")
 
 if __name__ == '__main__':
-    checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args = process_args()
+    checkpoint_dir, resample, architecture, expected_sequence_length, input_feature_lists, input_features, output_features, hyperparams, skip_training, checkpoint_path, args = process_args()
     try:
-        main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args)
+        main(checkpoint_dir, resample, architecture, expected_sequence_length, input_feature_lists, input_features, output_features, hyperparams, skip_training, checkpoint_path, args)
     except Exception as pkmn_ex:
         trace_file = join(checkpoint_dir, "err.log")
         print(f"Unexpected error encountered. Writing trace to: {trace_file}")
