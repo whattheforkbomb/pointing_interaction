@@ -923,7 +923,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
         hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_feature_lists, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache, patience=3 if architecture == "TCN" else 5)
         print("  | Finished Hyper-param search.")
 
-    print(f"  | Using {len(hyperparams["input_features"])} input features")
+    print(f"  | Using {len(hyperparams['input_features'])} input features")
 
     match architecture:
         case "LSTM":
