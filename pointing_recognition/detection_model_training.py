@@ -821,19 +821,12 @@ def process_args():
     # if empty_model_dir:
     #     rmdir(empty_model_dir)
 
-    hyperparams = {
-        "input_features": input_features,
-        "output_channels": 3,
-        "hidden_size": 16,
-        "lstm_layers": 16,
-        "fcn_layers": 2,
-        "fcn_width": 15,
-    }
+    hyperparams = None
 
     if checkpoint_dir is not None:
         args_file = join(checkpoint_dir, "args.txt")
         args = parser.parse_args([f'@{args_file}'])
-        hyperparam_file = join(checkpoint_dir, "param.json")
+        hyperparam_file = join(checkpoint_dir, "hyperparams.json")
         if isfile(hyperparam_file):
             with open(hyperparam_file, 'r') as hpf:
                 hyperparams = json.load(hpf)
@@ -856,7 +849,15 @@ def process_args():
     else:
         print(f"Unable to locate output features file at: {args.output_features}")
 
-    
+    if hyperparams is None:
+        hyperparams = {
+            "input_features": input_features,
+            "output_channels": 3,
+            "hidden_size": 16,
+            "lstm_layers": 16,
+            "fcn_layers": 2,
+            "fcn_width": 15,
+        }
 
     if args.export_dir is None:
         print("Export dir not given.")
@@ -893,6 +894,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     model = None
     if not skip_training and checkpoint_path is None:
         hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache, patience=3 if architecture == "TCN" else 5)
+        print("  | Finished Hyper-param search.")
 
     match architecture:
         case "LSTM":
