@@ -870,7 +870,7 @@ def process_args():
                 input_features = []
                 with open(ifl, 'r') as input_features_file:
                     for line in input_features_file:
-                        if architecture == "LSTM" or (line not in set("Frame", "Time")):
+                        if architecture == "LSTM" or (line not in ["Frame", "Time"]):
                             input_features.append(line.rstrip("\n"))
                 input_feature_lists.append(input_features.copy())
     else:
