@@ -300,7 +300,7 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
                 max_loss = last_vloss[min_loss]
             min_loss = last_vloss[min_loss]
             loss_diff = max_loss - min_loss
-            if loss_diff < epsilon:
+            if epsilon is not None and loss_diff < epsilon:
                 print(f"    | Early Exit, None of the last {patience} runs have improved on the best loss by more than {epsilon} (Max: {max_loss:.4f}, Min: {min_loss:.4f}, Diff: {loss_diff}).")
                 break
 
@@ -653,7 +653,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         print(f"  | Multiple Feature Lists Provided: {len(input_feature_lists)}, with lengths: {[len(i) for i in input_feature_lists]}")
         if isfile(flg_log_file):
             flg_logs = pd.read_csv(flg_log_file, index_col=0, names=["vloss"])["vloss"].values
-            best_validation_loss = np.nanmin(fg_logs)
+            best_validation_loss = np.nanmin(flg_logs)
             last_grid_idx = flg_logs.shape[0]
             if isfile(feature_lists_file):
                 with open(feature_lists_file) as f_file:
@@ -666,8 +666,13 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 input_features = oif["input_features"]
         
     feature_size = len(input_features)
-    input_feature_grid = get_feature_subsets([feature_size, *prng.choice(np.arange(feature_size//2, feature_size-2), size=6, replace=False).tolist()], 4)
+    input_feature_grid = get_feature_subsets(
+        input_features, 
+        [feature_size, *prng.choice(np.arange(feature_size//2, feature_size-2), size=6, replace=False).tolist()], 
+        4
+    )
 
+    last_grid_idx=0
     # We want to process the input features first with the simplest model before proceeding to refine a more complicated model.
     if isfile(fg_log_file):
         fg_logs = pd.read_csv(fg_log_file, index_col=0, names=["vloss"])["vloss"].values
@@ -693,6 +698,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         with open(hyperparams_file, 'w') as f_file:
             json.dump(processed_parameters, f_file)
 
+    last_grid_idx=0
     # Linear search
     print("  | Performing Linear Search Hyper-parameter Optimisation For Remaining Features")
     final_model = None
@@ -705,7 +711,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         current_parameter = hyperparam_grid[parameter_key]
         unprocessed_parameters = {k: v[0] for k, v in hyperparam_grid.items() if k != parameter_key and k not in processed_parameters}
         if len(current_parameter) < 2:
-            processed_parameters[parameter_key] = current_parameter[0].copy()
+            processed_parameters[parameter_key] = current_parameter[0]
             print(f"    | {parameter_key} only has one option, skipping and defaulting to: {processed_parameters[parameter_key]}")
             continue
 
@@ -927,13 +933,15 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
 
     match architecture:
         case "LSTM":
+            predicted_frames = -1
             if model is None:
                 model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
             padding = True
             nan_strategy = lambda df, trial_key: drop_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
         case "TCN":
+            predicted_frames = hyperparams.get("predicted_frames", hyperparams.get("window_size", -1) - hyperparams.get("window_overlap", 0))
             if model is None:
-                model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["output_channels"], hyperparams["window_size"], hyperparams["predicted_frames"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
+                model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["output_channels"], hyperparams["window_size"], predicted_frames, hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
             padding = False
             nan_strategy = lambda df, trial_key: fill_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
     
@@ -945,7 +953,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
         data_cache,
         nan_strategy,
         lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, expected_sequence_length if architecture == "LSTM" else None, log=(trial_extraction_log_file, trial_key)), 
-        hyperparams.get("predicted_frames", -1), 
+        predicted_frames, 
         hyperparams.get("window_size", -1), 
         hyperparams.get("window_overlap", 0), 
         args.cache_limit,
