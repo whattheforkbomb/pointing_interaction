@@ -9,12 +9,16 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from collections import OrderedDict
 
+# Parallel Processing
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from queue import Queue
+
 ## ML
 import torch
 from torch.utils.data import Dataset
 from torchvision.transforms import Compose, ToTensor
 # from torch.utils 
-from sklearn.model_selection import StratifiedShuffleSplit, LeavePGroupsOut
+from sklearn.model_selection import StratifiedShuffleSplit
 
 class PointingDataset(Dataset):
     def __init__(self, data: list, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame | None], feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray] | None], window_overlap: int, predicted_frames: int = -1, cache_limit: int = 1024, loaded_data_frames = OrderedDict()):
@@ -26,92 +30,158 @@ class PointingDataset(Dataset):
         self.predicted_frames = predicted_frames
         self.cache_limit = cache_limit
 
-    # want to split data to ensure equal ratio of given class between train and test sets.
-    def tvt_split_dataset(self, train_ratio, validation_ratio, stratification_field_extractors):
+    def stratified_ratio_dataset_split(self, ratio, stratification_field_extractors, folds=1, truncation=None, sample_indices=None):
         def get_stratification_fields(sample):
             strat = []
             for sfe in stratification_field_extractors:
                 strat.append(sfe(sample))
             return "_".join(strat)
         
-        stratified_train_test_split = StratifiedShuffleSplit(1, train_size=train_ratio, random_state=31415926)
-        train, test = next(stratified_train_test_split.split(np.zeros(len(self.data)), np.array([get_stratification_fields(sample[-1]) for sample in self.data])))
+        def map_fields(mapping, train_test_indices):
+            for train_indices, test_indices in train_test_indices:
+                yield mapping[train_indices],  mapping[test_indices]
 
-        stratified_train_validation_split = StratifiedShuffleSplit(1, train_size=validation_ratio, random_state=31415926)
-        train, validate = next(stratified_train_validation_split.split(np.zeros(len(train)), np.array([get_stratification_fields(self.data[i][-1]) for i in train])))
-
-        return (train, validate, test)
-    
-    def cv_split_dataset(self, folds, lpocv_field_extractors, truncate=None):
-        def get_leavepout_fields(sample):
-            strat = []
-            for lfe in lpocv_field_extractors:
-                strat.append(lfe(sample))
-            return (strat, "_".join(strat))
-        
-        prng = np.random.RandomState(628318)
-        
-        truncated_samples = {}
-        groups = {}
-        fields = []
-        for sample in range(len(self.data)):
-            field_keys, merged_field = get_leavepout_fields(self.data[sample][-1])
-
-            if truncate is not None and truncate[1](self.data[sample][-1]):
-                    truncated_samples[merged_field] = truncated_samples.get(merged_field, []) + [sample]
+        def truncate_data(prng: np.random.RandomState, data_indices):
+            dataset_size = data_indices.shape[0]
+            truncated_indices = np.zeros_like(data_indices, dtype=np.bool)
+            for sample_idx in range(data_indices.shape[0]):
+                truncated_indices[sample_idx] = truncation[1](self.data[sample_idx][-1])
+            
+            truncated_size = np.sum(truncated_indices)
+            expected_truncated_size = int(dataset_size * truncation[0])
+            if truncated_size < expected_truncated_size:
+                additional_samples = prng.choice(data_indices[~truncated_indices], expected_truncated_size - truncated_size, replace=False)
+                for idx in additional_samples:
+                    truncated_indices[idx] = True
+                truncated_size = np.sum(truncated_indices)
+                print(f"    | Dataset truncated to {truncated_size} ({(truncated_size/dataset_size)*100:.2f}%) samples.")
             else:
-                groups[merged_field] = groups.get(merged_field, []) + [sample]
+                print(f"    | Minimum required samples ({truncated_size}) exceeds expected truncated sample count ({expected_truncated_size}), skipping additional truncation...")
 
-            for i, field in enumerate(field_keys):
-                if len(fields) < i+1:
-                    fields.append([])
-                if field not in fields[i]:
-                    fields[i].append(field)
-        fields = [(len(f) // folds, f) for f in fields]
+            return data_indices[truncated_indices]
         
-        print("   | Getting LPOCV Folds\n      | {0}".format('\n      |'.join([f' P Groups To Leave-Out: {c}, Fields: [\n      |   {g}\n      | ]' for c, g in [(count, "\n      |   ".join(grp)) for count, grp in fields]])))
+        random_state_seed = 628318
+        prng = np.random.RandomState(random_state_seed)
+        if sample_indices is None:
+            sample_indices = np.arange(len(self.data))
+        if truncation is not None:
+            sample_indices = truncate_data(prng, sample_indices)
+        stratified_train_validation_split = StratifiedShuffleSplit(folds, train_size=ratio, random_state=random_state_seed)
+        train_test_generator = map_fields(sample_indices, stratified_train_validation_split.split(sample_indices, np.array([get_stratification_fields(self.data[i][-1]) for i in sample_indices])))
 
-        if truncate is not None:
-            truncated_indices = []
-            for k in groups.keys():
-                if k not in truncated_samples:
-                    group_size = len(groups[k])
-                    truncated_samples[k] = prng.choice(groups[k], size=int(group_size*truncate[0]), replace=False)
-                else:
-                    group_size = len(groups[k])
-                    presampled_count = len(truncated_samples[k])
-                    target_size = int((group_size + presampled_count)*truncate[0])
-                    truncated_samples[k] = np.array(truncated_samples[k])
-                    if presampled_count < target_size:
-                        truncated_samples[k] = np.concatenate([truncated_samples[k], prng.choice(groups[k], size=target_size-presampled_count, replace=False)])
-                truncated_indices.append(truncated_samples[k])
-            truncated_indices = np.concatenate(truncated_indices)
-            truncated_indices = np.unique(truncated_indices)
-        else:
-            truncated_samples = groups
-            truncated_indices = np.arange(len(self.data))
+        return train_test_generator
 
-        train_validate_folds = []
-        remaining_fields = [[f for f in group] for _, group in fields]
-        for f_idx in range(folds):
-            validation_fields = []
-            val_groups = set()
-            for g_idx in range(len(remaining_fields)):
-                prefixes = [] if g_idx == 0 else [v for _, v in fields[:g_idx]]
-                suffixes = [v for _, v in fields[g_idx+1:]] if g_idx < len(fields)-1 else []
-                validation_fields.append([])
-                for _ in range(np.min([fields[g_idx][0], len(remaining_fields[g_idx])])):
-                    p_idx = prng.randint(0, len(remaining_fields[g_idx]))
-                    p = [remaining_fields[g_idx].pop(p_idx)]
-                    val_groups = val_groups | set(["_".join(g) for g in itertools.product(*prefixes, p, *suffixes)])
-                    validation_fields[g_idx].append(p)
+    # want to split data to ensure equal ratio of given class between train and test sets.
+    def train_test_split(self, train_ratio, stratification_field_extractors, folds=1, truncation=None):
+        train_test_generator = self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, folds=folds, truncation=truncation)
 
-            validate = [indices for k, indices in truncated_samples.items() if k in val_groups]  
-            validate = np.concatenate(validate)
-            train = truncated_indices[~np.isin(truncated_indices, validate)]
-            train_validate_folds.append((train.copy(), validate.copy(), validation_fields))
+        return train_test_generator
 
-        return train_validate_folds
+    def train_validate_test_split(self, train_ratio, validation_ratio, stratification_field_extractors, folds=2, truncation=None):
+        train_indices, test_indices = next(self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, truncation=truncation))
+
+        train_validate_generator = self.stratified_ratio_dataset_split(validation_ratio, stratification_field_extractors, folds, truncation, sample_indices=train_indices)
+
+        return (train_validate_generator, test_indices)
+    
+    # def cv_split_dataset(self, folds, lpocv_field_extractors, truncate=None):
+    #     def get_leavepout_fields(sample):
+    #         strat = []
+    #         for lfe in lpocv_field_extractors:
+    #             strat.append(lfe(sample))
+    #         return (strat, "_".join(strat))
+        
+    #     # go through all the samples, 
+    #     # actively retain any samples that match the provided truncate pattern, if provided
+    #     # track which groups samples belong to.
+    #     def group_samples():
+    #         truncated_samples = {}
+    #         remaining_samples = {}
+    #         fields = []
+
+    #         for sample in range(len(self.data)):
+    #             field_keys, merged_field = get_leavepout_fields(self.data[sample][-1])
+
+    #             if truncate is not None and truncate[1](self.data[sample][-1]):
+    #                 truncated_samples[merged_field] = truncated_samples.get(merged_field, []) + [sample]
+    #             else:
+    #                 remaining_samples[merged_field] = remaining_samples.get(merged_field, []) + [sample]
+
+    #             for i, field in enumerate(field_keys):
+    #                 if len(fields) < i+1:
+    #                     fields.append([])
+    #                 if field not in fields[i]:
+    #                     fields[i].append(field)
+    #         fields = [(len(f) // folds, f) for f in fields]
+
+    #         return truncated_samples, remaining_samples, fields
+
+    #     def truncate_data(truncated_samples, remaining_samples, prng):
+    #         truncated_indices = []
+    #         for k in remaining_samples.keys():
+    #             if k not in truncated_samples:
+    #                 group_size = len(remaining_samples[k])
+    #                 truncated_samples[k] = prng.choice(remaining_samples[k], size=int(group_size*truncate[0]), replace=False)
+    #             else:
+    #                 group_size = len(remaining_samples[k])
+    #                 presampled_count = len(truncated_samples[k])
+    #                 target_size = int((group_size + presampled_count)*truncate[0])
+    #                 truncated_samples[k] = np.array(truncated_samples[k])
+    #                 if presampled_count < target_size:
+    #                     truncated_samples[k] = np.concatenate([truncated_samples[k], prng.choice(remaining_samples[k], size=target_size-presampled_count, replace=False)])
+    #             truncated_indices.append(truncated_samples[k])
+    #         truncated_indices = np.concatenate(truncated_indices)
+    #         truncated_indices = np.unique(truncated_indices)
+            
+    #         return truncated_samples, truncated_indices
+        
+    #     def generate_folds(samples, sample_indices, fields):
+    #         train_validate_folds = []
+    #         remaining_fields = [(subset_count, [f for f in group]) for subset_count, group in fields] # Deep copy
+    #         for fold_idx in range(folds):
+    #             # for current fold, identify field keys we want in the validation set
+    #             merged_validation_field_keys = set()
+    #             validation_field_keys = []
+    #             for field_idx in range(len(remaining_fields)):
+    #                 fold_field_count, field_keys = remaining_fields[field_idx]
+    #                 fold_field_key_indices = prng.choice(np.arange(len(field_keys)), np.min([fold_field_count, len(field_keys)]), replace=False).tolist()
+    #                 prefixes = [] if field_idx == 0 else [v for _, v in fields[:field_idx]]
+    #                 suffixes = [v for _, v in fields[field_idx+1:]] if field_idx < len(fields)-1 else []
+
+    #                 for key_idx, field_key_index in enumerate(fold_field_key_indices):
+    #                     field_key = remaining_fields[field_idx][1].pop(field_key_index-key_idx)
+    #                     merged_validation_field_keys = merged_validation_field_keys | set(["_".join(g) for g in itertools.product(*prefixes, [field_key], *suffixes)])                        
+    #                     if len(validation_field_keys) < field_idx+1:
+    #                         validation_field_keys.append(set([field_key]))
+    #                     else:
+    #                         validation_field_keys[field_idx].add(field_key)
+
+    #             validate_samples = [indices for k, indices in samples.items() if k in merged_validation_field_keys]  
+    #             validate_samples = np.concatenate(validate_samples)
+    #             train_samples = sample_indices[~np.isin(sample_indices, validate_samples)]
+    #             train_validate_folds.append((train_samples.copy(), validate_samples.copy(), validation_field_keys))
+    #             print(f"    | LPOCV sizes - Train: {train_samples.shape[0]}, Validate: {validate_samples.shape[0]} ({(validate_samples.shape[0] / sample_indices.shape[0])*100:.2f}%)")
+
+    #         return train_validate_folds
+
+    #     # sort the samples into groups, with some early truncation of samples if required.
+    #     samples, remaining_samples, fields = group_samples()
+    #     print(f"   | Getting LPOCV Folds: {fields}")
+        
+    #     prng = np.random.RandomState(628318)
+        
+    #     # If truncation required, try to balance groups with samples already collected.
+    #     if truncate is not None:
+    #         samples, sample_indices = truncate_data(samples, remaining_samples, prng)
+    #         print(f"    | LPOCV Truncated dataset size: {sample_indices.shape[0]} ({(sample_indices.shape[0] / len(self.data)*100):.2f}% of {len(self.data)})")
+    #     else:
+    #         samples = remaining_samples
+    #         sample_indices = np.arange(len(self.data))
+        
+    #     # group the samples into folds.
+    #     train_validate_folds = generate_folds(samples, sample_indices, fields)
+        
+    #     return train_validate_folds
 
     def __len__(self):
         # need to return the length of the dataset
@@ -188,43 +258,209 @@ class PointingDatasetBuilder():
         return trials
     
     @staticmethod
-    def get_sliding_window_indices(trials, window_size, window_overlap, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, cache = OrderedDict(), cache_limit: int = 0):
-        sliding_windows = []
-        removed_windows = 0
-        total_possible_windows = 0
-        for trial_key, (trial_file, trial_annotations) in trials:
-            if trial_key in cache:
-                df = cache[trial_key]
-            else:
-                df = pd.read_csv(trial_file)
-                df = gap_filling(df, trial_key)
+    def parallel_sliding_window_generation(trials, window_size, window_overlap, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, pointing_only=False, progress=None, workers=16):
+        def skip_null_only_windows(window, start=None, end=None):
+            # return the full window if no annotations exist for a gesture (e.g. explicit null gesture or non-pointing gesture recorded.)
+            if start is None or end is None:
+                return True
+            
+            # if pointing_only:
+            #     return (start < window[-1] and start > window[0]) or \
+            #         (end < window[-1] and end > window[0]) or \
+            #         (start < window[0] and end > window[-1])
+
+            # Keep window if the start or end exist within the window, or they exist either side of the window (e.g. the entire window contains a gesture)
+            return (start < window[-1] and start > window[0]) or \
+                (end < window[-1] and end > window[0]) or \
+                (start < window[0] and end > window[-1])
+        
+        def get_sliding_window_indices(trial, cache, cache_provided, completion_queue):
+            trial_key, (trial_file, trial_annotations) = trial
+            sliding_windows = None
+            removed_windows = 0
+            msg = []
+            raw_df = None
+
+            if cache_provided:
+                if trial_key in cache:
+                    raw_df = cache[trial_key]
+                else:
+                    msg.append(f"Cache Provided, but unable to locate trial: {trial_key}")
+                
+            if raw_df is None:
+                raw_df = pd.read_csv(trial_file)
+                if raw_df is None:
+                    msg.append(f"Unable to locate trial: {trial_key}")
+                    completion_queue.put((sliding_windows, removed_windows, trial_key, raw_df, msg))
+                    return
+            
+            if gap_filling is not None:
+                df = gap_filling(raw_df, trial_key)
                 if df is None:
-                    continue
-                if cache_limit != 0:
-                    cache[trial_key] = df
-                    if cache_limit > 0 and len(cache) > cache_limit:
-                        cache.popitem(False)
-            length = trial_annotations[PointingDatasetBuilder.FRAME_COUNT] #if predicted_frames < 0 else trial_annotations[PointingDatasetBuilder.FRAME_COUNT] + window_size - predicted_frames
-            # need to check that hold phase is present in resampled windows, so want to adjust based on hold duration and first frame
+                    msg.append(f"Failed to gap_fill {trial_key}")
+                    completion_queue.put((sliding_windows, removed_windows, trial_key, raw_df, msg))
+                    return
+            else:
+                df = raw_df
 
             first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_POINTING_FRAME]
             hold_phase = trial_annotations[PointingDatasetBuilder.HOLD_FRAMES]
             last_pointing_frame = trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME]
+
+            if pointing_only:
+                length = last_pointing_frame - first_pointing_frame
+            else:
+                length = trial_annotations[PointingDatasetBuilder.FRAME_COUNT] #if predicted_frames < 0 else trial_annotations[PointingDatasetBuilder.FRAME_COUNT] + window_size - predicted_frames
+                # need to check that hold phase is present in resampled windows, so want to adjust based on hold duration and first frame
             
             # make sure that we adjust the start of the sliding windows to ensure that at least one window contains hold_phase frames
-            if hold_phase < resample:
-                pass
+            # if hold_phase < resample:
+            #     pass
+            
+            sample_range = np.arange(length)+first_pointing_frame if pointing_only else np.arange(length)
+
+            if window_size == -1 and resample == 1:
+                if feature_extractor(df[first_pointing_frame:last_pointing_frame] if pointing_only else df, trial_key)[0] is not None:
+                    sliding_windows = [(trial_key, trial_file, sample_range, trial_annotations)]
+                else:
+                    removed_windows = 1
+                completion_queue.put((sliding_windows, removed_windows, trial_key, raw_df, msg))
+                return
+
+            sliding_windows = []
+            all_possible_sliding_windows = sliding_window_view(sample_range, window_size*resample if window_size > 0 else length)
+            for i in range(resample):
+                step = 1 if window_size == -1 else (window_size*resample)-(window_overlap*resample)
+                sw = all_possible_sliding_windows[::step, i::resample]
+                for j in range(sw.shape[0]):
+                    sliding_windows.append(sw[j])
+                # print(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
+            # windows = np.concatenate(windows, axis=0)
+            
+            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in sliding_windows if skip_null_only_windows(w, first_pointing_frame, last_pointing_frame) and feature_extractor(df.loc[w,:], trial_key)[0] is not None]
+
+            removed_windows = len(sliding_windows) - len(valid_windows)
+            completion_queue.put((valid_windows, removed_windows, trial_key, raw_df, msg))
+
+        completion_queue = Queue()
+        generated_windows = []
+        removed_windows = 0
+        total_possible_windows = 0
+        cache_provided = len(trial_cache) > 0
+
+        # Process the DataFrame in parallel using 16 threads
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [
+                executor.submit(get_sliding_window_indices, trial, trial_cache, cache_provided, completion_queue)
+                for trial in trials
+            ]
+            # Monitor completion
+            r_task = progress.add_task(f"Creating Sample Windows From Trials", total=len(trials))
+            for future in as_completed(futures):
+                while not completion_queue.empty():
+                    windows, removed_count, trial_key, trial, message = completion_queue.get()
+                    if windows is not None:
+                        generated_windows.extend(windows)
+                    removed_windows += removed_count
+                    
+                    if len(message) > 0:
+                        print("\n".join(message))
+
+                    if trial_key not in trial_cache:
+                        if trial is not None and cache_limit != 0:
+                            trial_cache[trial_key] = trial
+                            if cache_limit > 0 and len(trial_cache) > cache_limit:
+                                trial_cache.popitem(False)
+                    progress.update(r_task, advance=1)
+
+        total_possible_windows = len(generated_windows) + removed_windows
+        if removed_windows > 0:
+            print(f"Have dropped {removed_windows} sliding windows from the possible {total_possible_windows} windows")
+        return generated_windows
+
+
+    @staticmethod
+    def get_sliding_window_indices(trials, window_size, window_overlap, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, cache = OrderedDict(), cache_limit: int = 0, pointing_only=False, progress=None):
+        sliding_windows = []
+        removed_windows = 0
+        total_possible_windows = 0
+        cache_provided = len(cache) > 0
+        new_cache = OrderedDict()
+
+        def skip_null_only_windows(window, start=None, end=None):
+            # return the full window if no annotations exist for a gesture (e.g. explicit null gesture or non-pointing gesture recorded.)
+            if start is None or end is None:
+                return True
+            
+            # if pointing_only:
+            #     return (start < window[-1] and start > window[0]) or \
+            #         (end < window[-1] and end > window[0]) or \
+            #         (start < window[0] and end > window[-1])
+
+            # Keep window if the start or end exist within the window, or they exist either side of the window (e.g. the entire window contains a gesture)
+            return (start < window[-1] and start > window[0]) or \
+                (end < window[-1] and end > window[0]) or \
+                (start < window[0] and end > window[-1])
+
+        r_task = None
+        if progress is not None:
+            r_task = progress.add_task(f"Creating Sample Windows From Trials", total=len(trials))
+        for trial_key, (trial_file, trial_annotations) in trials:
+            if trial_key in cache:
+                df = cache[trial_key]
+            else:
+                if cache_provided:
+                    print(f"Cache Provided, but unable to locate trial: {trial_key}")
+                df = pd.read_csv(trial_file)
+                if df is None:
+                    print(f"Unable to locate trial: {trial_key}")
+                    if progress is not None:
+                        progress.advance(r_task)
+                    continue
+            
+                if cache_limit != 0:
+                    cache[trial_key] = df
+                    if cache_limit > 0 and len(cache) > cache_limit:
+                        cache.popitem(False)
+            
+            if gap_filling is not None:
+                df = gap_filling(df, trial_key)
+                if df is None:
+                    print(f"Failed to gap_fill {trial_key}")
+                    if progress is not None:
+                        progress.advance(r_task)
+                    continue
+                new_cache[trial_key] = df
+            
+
+            first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_POINTING_FRAME]
+            hold_phase = trial_annotations[PointingDatasetBuilder.HOLD_FRAMES]
+            last_pointing_frame = trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME]
+
+            if pointing_only:
+                length = last_pointing_frame - first_pointing_frame
+            else:
+                length = trial_annotations[PointingDatasetBuilder.FRAME_COUNT] #if predicted_frames < 0 else trial_annotations[PointingDatasetBuilder.FRAME_COUNT] + window_size - predicted_frames
+                # need to check that hold phase is present in resampled windows, so want to adjust based on hold duration and first frame
+            
+            # make sure that we adjust the start of the sliding windows to ensure that at least one window contains hold_phase frames
+            # if hold_phase < resample:
+            #     pass
+            
+            sample_range = np.arange(length)+first_pointing_frame if pointing_only else np.arange(length)
 
             if window_size == -1 and resample == 1:
                 total_possible_windows += 1
-                if feature_extractor(df, trial_key)[0] is not None:
-                    sliding_windows.extend([(trial_key, trial_file, np.arange(length), trial_annotations)])
+                if feature_extractor(df[first_pointing_frame:last_pointing_frame] if pointing_only else df, trial_key)[0] is not None:
+                        sliding_windows.extend([(trial_key, trial_file, sample_range, trial_annotations)])
                 else:
                     removed_windows += 1
+                if progress is not None:
+                    progress.advance(r_task)
                 continue
 
             windows = []
-            all_possible_sliding_windows = sliding_window_view(np.arange(length), window_size*resample if window_size > 0 else length)
+            all_possible_sliding_windows = sliding_window_view(sample_range, window_size*resample if window_size > 0 else length)
             for i in range(resample):
                 step = 1 if window_size == -1 else (window_size*resample)-(window_overlap*resample)
                 sw = all_possible_sliding_windows[::step, i::resample]
@@ -234,23 +470,30 @@ class PointingDatasetBuilder():
                 # print(all_possible_sliding_windows[::(window_size*resample)-(window_overlap*resample), i::resample])
             # windows = np.concatenate(windows, axis=0)
             
-            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if first_pointing_frame < w[-1] and last_pointing_frame > w[0] if feature_extractor(df.loc[w,:], trial_key)[0] is not None]
+            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if skip_null_only_windows(w, first_pointing_frame, last_pointing_frame) and feature_extractor(df.loc[w,:], trial_key)[0] is not None]
+
             removed_windows += len(windows) - len(valid_windows)
+
+            # print(f"Adding {len(valid_windows)} windows for {trial_key}")
             sliding_windows.extend(valid_windows)
+
+            if progress is not None:
+                progress.advance(r_task)
+
         if removed_windows > 0:
             print(f"Have dropped {removed_windows} sliding windows from the possible {total_possible_windows} windows")
         if cache_limit != 0:
-            return (sliding_windows, cache)
+            return (sliding_windows, new_cache)
         else:
             return (sliding_windows, None)
     
     # ideally want to adjust the window_overlap if not outputting just the final frame
-    def __init__(self, dir: str, annotations_file: str, cache: OrderedDict, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024):
+    def __init__(self, dir: str, annotations_file: str, cache: OrderedDict, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024, pointing_only=False, sample_rate=1):
         super().__init__()
         self.feature_extractor = feature_extractor
         self.gap_filling = gap_filling
         self.predicted_frames = predicted_frames
-        self.sample_rates = set()
+        self.sample_rate = sample_rate
         self.windows = []
         self.feature_transformations = []
         self.window_size = window_size
@@ -258,27 +501,19 @@ class PointingDatasetBuilder():
         self.trials = PointingDatasetBuilder.__fetchtrials__(dir, annotations_file)
         self.cache_limit = cache_limit
         self.cache = cache
+        self.pointing_only = pointing_only
         
-    def resample(self, sample_rate):
-        if sample_rate in self.sample_rates:
-            return self
-        self.sample_rates.add(sample_rate)
-        new_windows, _ = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, resample=sample_rate, feature_extractor = self.feature_extractor, cache=self.cache, cache_limit=self.cache_limit)
-        print(f"Generated {len(new_windows)} sliding windows for resample of {sample_rate}. First window frame count: {new_windows[0][2].shape}, step size = {new_windows[0][2][1]-new_windows[0][2][0]}\nFirst Window: {new_windows[0][2]}")
-        print(f"Second window frame count: {new_windows[1][2].shape}, step size = {new_windows[1][2][1]-new_windows[1][2][0]}\nSecond Window: {new_windows[1][2]}")
-        print(f"Window {sample_rate} frame count: {new_windows[sample_rate-1][2].shape}, step size = {new_windows[sample_rate-1][2][1]-new_windows[sample_rate-1][2][0]}\nWindow {sample_rate}: {new_windows[sample_rate-1][2]}")
-        print(f"Window {sample_rate+1} frame count: {new_windows[sample_rate][2].shape}, step size = {new_windows[sample_rate][2][1]-new_windows[sample_rate][2][0]}\nWindow {sample_rate}: {new_windows[sample_rate][2]}")
-        self.windows.extend(new_windows)
-        
-        return self
-
     def transform_output_features(self, transformation: Callable[[pd.Series], np.ndarray]):
         self.feature_transformations.append(transformation)
         return self
     
-    def build(self):
-        if len(self.windows) < 1:
-            print("No resampling given, manually calling")
-            self.windows, _ = PointingDatasetBuilder.get_sliding_window_indices(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, feature_extractor=self.feature_extractor, cache=self.cache, cache_limit=self.cache_limit)
+    def build(self, progress_bar=None, workers=8):
+        self.windows = PointingDatasetBuilder.parallel_sliding_window_generation(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate, feature_extractor=self.feature_extractor, trial_cache=self.cache, cache_limit=self.cache_limit, pointing_only=self.pointing_only, progress=progress_bar, workers=workers)
         
+        print(f"cache initialised: {len(self.cache)}")
+        print(f"Generated {len(self.windows)} sliding windows for resample of {self.sample_rate}. First window frame count: {self.windows[0][2].shape}, step size = {self.windows[0][2][1]-self.windows[0][2][0]}\nFirst Window: {self.windows[0][2]}")
+        print(f"Second window frame count: {self.windows[1][2].shape}, step size = {self.windows[1][2][1]-self.windows[1][2][0]}\nSecond Window: {self.windows[1][2]}")
+        print(f"Window {self.sample_rate} frame count: {self.windows[self.sample_rate-1][2].shape}, step size = {self.windows[self.sample_rate-1][2][1]-self.windows[self.sample_rate-1][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate-1][2]}")
+        print(f"Window {self.sample_rate+1} frame count: {self.windows[self.sample_rate][2].shape}, step size = {self.windows[self.sample_rate][2][1]-self.windows[self.sample_rate][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate][2]}")
+
         return PointingDataset(self.windows, self.gap_filling, self.feature_extractor, self.window_overlap, self.predicted_frames, self.cache_limit, loaded_data_frames=self.cache)
