@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from itertools import product
-from pointing_dataset import PointingDataset, PointingDatasetBuilder
+from PhD.pointing_interaction.freepoint.ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 
 ## Torch ML
 ### Model

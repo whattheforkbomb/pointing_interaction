@@ -285,7 +285,7 @@ class TrialMetadata():
         "SUB_TARGET_ROW",
         "SUB_TARGET_COL"
     ]
-    METADATA_COLS = TRIAL_COLS + BEHAVIOUR_COLS + POINTING_PHASE_COLS + TARGET_COLS        
+    METADATA_COLS = TRIAL_COLS + BEHAVIOUR_COLS + POINTING_PHASE_COLS + TARGET_COLS
 
     def __init__(self, metadata_row):
         # Trial_meta
