@@ -20,7 +20,8 @@ from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from itertools import product
-from PhD.pointing_interaction.freepoint.ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
+from freepoint.ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
+
 
 ## Torch ML
 ### Model
@@ -45,6 +46,8 @@ class json_serialize(json.JSONEncoder):
             return obj.tolist()
         return json.JSONEncoder.default(self, obj)
     
+
+
 class LSTMPointingClassifier(nn.Module):
    def __init__(self, input_size, output_channels, device, hidden_size, lstm_layers, fcn_layers, fcn_width, dropout=0.2):
         super().__init__()
@@ -619,7 +622,6 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         hyperparam_grid = {
             # parameter - ((sample_ranges), num_samples)
             "input_features": [],
-            "window_overlap": sorted(prng.choice(np.arange(10 // dataset_args.resample if dataset_args.resample is not None else 20, 50 // dataset_args.resample if dataset_args.resample is not None else 100, dtype=int), size=8, replace=False).tolist(), reverse=True),
             "window_size": sorted(prng.choice(np.arange((50 // dataset_args.resample) if dataset_args.resample is not None else 100, (450 / dataset_args.resample) // 2 if dataset_args.resample is not None else 225, dtype=int), size=16, replace=False).tolist(), reverse=True),
             "channel_base": sorted([2**x for x in range(6,9)], reverse=True),
             "kernel_size": sorted(prng.choice(np.arange(6, 24, dtype=int), size=4, replace=False).tolist(), reverse=True),

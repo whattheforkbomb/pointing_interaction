@@ -20,7 +20,7 @@ from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from itertools import product
-from pointing_dataset import PointingDataset, PointingDatasetBuilder
+from freepoint.ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 
 ## Torch ML
 ### Model
@@ -35,7 +35,6 @@ from torch.utils.data import DataLoader
 ### Training
 import torch.optim as optim
 
-
 class json_serialize(json.JSONEncoder):
     def default(self, obj):
         if isinstance(obj, np.integer):
@@ -46,6 +45,234 @@ class json_serialize(json.JSONEncoder):
             return obj.tolist()
         return json.JSONEncoder.default(self, obj)
     
+# Output Options:
+#   Regression:
+#     1. 1D vector representing Yaw and Pitch of predicted ray.
+#       - How to also output confidence in result? Can we have confidence value for each vector component?
+#   Classification:
+#     1. 2D Matrix where rows and columns represent yaw and pitch, respectively.
+#       - Value in cell represents confidence in that value being the pointing pose
+#       - Hopefully this will be better for cases where pose alone could be 2 different vectors (e.g. where 2 participants may adopt a similar pose while pointing in sufficiently different directions).
+#       - Matrix size defines resolution, how much do we need? Do we want more resolution for a specific region?
+#       - Our data only covers pointing within small a given FoV, cells for outside this will be useless...
+#       - Could possibly do this with pointing detection, e.g. if a value above 0.7 is seen, then also assume pointing being performed?
+#     2. Predict the ray that best approximates the pointing pose; EFRC, IFRC, HFRC, FRC.
+#       - Generally head rooted is always best, but only compared to other rays, some poses observed were unsuitable for any ray.
+#       - Not worth looking at, as why would we bother using ML to pick a ray, other than maybe speed?
+#
+# Input Length:
+#   - Do we train with the start phase, or just the hold-phase?
+#   - Do we define length based on average (+s.d.) number of frames until minimum error to target? Then pad frames not yet received?
+#   - Do we encode the gesture in an ongoing manner and train model on just that?
+#
+# Input features:
+#   - Should only care about the pointing hand and upper body, no need to include non-pointing hand or legs.
+#   - Should we include whether the hand is dominant or not?
+#   - 
+#
+# Models:
+#   Transformer:
+#       Fixed length input, using attention heads, encoders and decoders (convert any )
+
+def main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args):
+    print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
+    print(f"  | Using {len(input_features)} input features")
+
+    trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
+    gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
+
+    data_cache = OrderedDict()
+    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file)
+    with Progress() as p_bar:
+        c_task = p_bar.add_task(f"Initialising data cache", total=len(trials))
+        for trial_key, (trial_file, trial_annotations) in trials.items():
+            df = pd.read_csv(trial_file)
+            if df is None:
+                print(f"Unable to locate trial: {trial_key}")
+                continue
+            data_cache[trial_key] = df.copy(deep=True)
+            p_bar.advance(c_task)
+
+    model = None
+    if not skip_training and checkpoint_path is None:
+        hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache)
+    
+    output_channels = hyperparams["output_channels"]
+    output_length = hyperparams.get("output_length", -1)
+
+    match architecture:
+        case "LSTM":
+            if model is None:
+                model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
+            padding = True
+            nan_strategy = lambda df, trial_key: drop_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
+        case "TCN":
+            if model is None:
+                model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["out_channels"], hyperparams["window_size"], hyperparams["predicted_frames"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
+            padding = False
+            nan_strategy = lambda df, trial_key: fill_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
+    
+    # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
+    resample = resample if resample else 1
+    dataset_builder = PointingDatasetBuilder(
+        args.training_data_dir, 
+        args.annotations_file, 
+        data_cache,
+        nan_strategy,
+        lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, expected_sequence_length if architecture == "LSTM" else None, log=(trial_extraction_log_file, trial_key)), 
+        hyperparams.get("predicted_frames", -1), 
+        hyperparams.get("window_size", -1), 
+        hyperparams.get("window_overlap", 0), 
+        args.cache_limit,
+        pointing_only=True,
+        sample_rate=resample
+    )
+    with Progress() as p_bar:
+        dataset = dataset_builder.build(progress_bar=p_bar)
+
+    # nan_frame_count = 0
+    # frame_count = 0
+    # padded_trials = 0
+    # nan_feature_counts = {}
+    # with Progress() as p_bar:
+    #     c_task = p_bar.add_task(f"Checking Dataset data dropout", total=len(dataset))
+    #     for i in range(len(dataset)):
+    #         td, tlabels, seq_length, annotations = dataset[i]
+    #         features = input_features
+    #         nan_cells = np.isnan(td)
+    #         nan_frames = np.any(nan_cells, axis = 0)
+    #         if seq_length != td.shape[0]:
+    #             print(f"Trial sequence length shorter than expected length, padded with {td.shape[0] - seq_length} frames.")
+    #             padded_trials += 1
+    #         if np.any(nan_frames):
+    #             nan_frame_count += np.sum(nan_frames)
+    #             frame_count += td.shape[0]
+    #             for fidx, feature in enumerate(features):
+    #                 if np.any(nan_cells[:, fidx]):
+    #                     nf = nan_feature_counts.get(feature, (0,0))
+    #                     new_tot = nf[1] + td.shape[0]
+    #                     avg = ((nf[0]*nf[1]) + np.sum(nan_cells[:, fidx])) / new_tot
+    #                     nan_feature_counts[feature] = (avg, new_tot)
+    #         p_bar.update(c_task, advance=1)
+    
+    # if frame_count == 0:
+    #     frame_count = 1
+    # print(f"Missing Data Analysis | Padded Trials: {padded_trials} ({padded_trials/len(dataset):.5f}%), NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%, NaN Frame Percentage by Feature:\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
+    # exit()
+
+    train_indices, validation_indices, test_indices = dataset.tvt_split_dataset(0.8, 0.8, [
+        lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
+        lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],
+        # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
+    ])
+
+    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
+    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
+    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
+
+    print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])))
+    # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
+
+    if checkpoint_path is not None:
+        model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
+
+    loss = torch.nn.MSELoss()
+    optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
+
+    epoch_count = 100
+
+    if not skip_training:
+        _, output_dir = train_model(model, (train_loader, validation_loader), loss, optimiser, checkpoint_dir, padding, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir)
+    else:
+        output_dir = dirname(checkpoint_path)
+        print("  | Skipping model training")
+
+    hipfire_eval = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
+    proximal_eval = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
+    outstretched_eval = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
+    
+    cm = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
+
+    model.eval()
+    average_test_loss = 1_000_000
+    running_tloss = 0
+    with torch.no_grad(), Progress() as p_bar:
+        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
+
+        for i, tdata in enumerate(test_loader):
+            tinputs, tlabels, tseq_lengths, annotations = tdata
+            tinputs = tinputs.to("cuda:0")
+            tlabels = tlabels.to("cuda:0")
+
+            if padding:
+                toutputs = model(tinputs, tseq_lengths)
+            else:
+                toutputs = model(tinputs)
+
+            # excluding padded frames from loss calc if needed (derived from copilot generated code) and deriving labels for behaviour confusion matrices
+            if padding:
+                toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
+                tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
+                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=1).numpy().tolist()
+                tlabels_list = tlabels.to("cpu").numpy().tolist()
+            else:
+                tlabels = tlabels.view(-1)
+                toutputs = toutputs.view(-1, toutputs.size(-1))
+                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
+                tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
+            tloss = loss(toutputs, tlabels)
+            running_tloss += tloss
+            
+            match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:
+                case "OUTSTRETCHED":
+                    outstretched_eval["ACTUAL"].extend(tlabels_list)
+                    outstretched_eval["PREDICTION"].extend(toutputs_list)
+                case "PROXIMAL":
+                    proximal_eval["ACTUAL"].extend(tlabels_list)
+                    proximal_eval["PREDICTION"].extend(toutputs_list)
+                case "HIP-FIRE":
+                    hipfire_eval["ACTUAL"].extend(tlabels_list)
+                    hipfire_eval["PREDICTION"].extend(toutputs_list)
+            cm["ACTUAL"].extend(tlabels_list)
+            cm["PREDICTION"].extend(toutputs_list)
+
+            running_tloss += tloss
+            p_bar.advance(t_task, advance=1)
+
+    average_test_loss = running_tloss / (i+1)
+    print(f"    | Loss - test: {average_test_loss:.6f}")
+
+    batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
+    validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
+    plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, batch_losses, validation_losses, output_dir)
+
+if __name__ == '__main__':
+    checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args = process_args()
+    try:
+        main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args)
+    except Exception as pkmn_ex:
+        trace_file = join(checkpoint_dir, "err.log")
+        print(f"Unexpected error encountered. Writing trace to: {trace_file}")
+        tb = traceback.format_exception(pkmn_ex)
+        with open(trace_file, 'a') as err_file:
+            err_file.writelines(tb)
+            err_file.write("\n")
+        print('\n'.join(tb))
+
+############# OLD #################################
+
 class LSTMPointingClassifier(nn.Module):
    def __init__(self, input_size, output_channels, device, hidden_size, lstm_layers, fcn_layers, fcn_width, dropout=0.2):
         super().__init__()
@@ -863,199 +1090,3 @@ def process_args():
 
     return checkpoint_dir, args.resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, args.eval_only, checkpoint_path, args
 
-def main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args):
-    print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
-    print(f"  | Using {len(input_features)} input features")
-
-    trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
-    gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
-
-    data_cache = OrderedDict()
-    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file)
-    with Progress() as p_bar:
-        c_task = p_bar.add_task(f"Initialising data cache", total=len(trials))
-        for trial_key, (trial_file, trial_annotations) in trials.items():
-            df = pd.read_csv(trial_file)
-            if df is None:
-                print(f"Unable to locate trial: {trial_key}")
-                continue
-            data_cache[trial_key] = df.copy(deep=True)
-            p_bar.advance(c_task)
-
-    model = None
-    if not skip_training and checkpoint_path is None:
-        hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache)
-    
-    output_channels = hyperparams["output_channels"]
-    output_length = hyperparams.get("output_length", -1)
-
-    match architecture:
-        case "LSTM":
-            if model is None:
-                model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
-            padding = True
-            nan_strategy = lambda df, trial_key: drop_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
-        case "TCN":
-            if model is None:
-                model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["out_channels"], hyperparams["window_size"], hyperparams["predicted_frames"], hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
-            padding = False
-            nan_strategy = lambda df, trial_key: fill_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
-    
-    # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
-    resample = resample if resample else 1
-    dataset_builder = PointingDatasetBuilder(
-        args.training_data_dir, 
-        args.annotations_file, 
-        data_cache,
-        nan_strategy,
-        lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, expected_sequence_length if architecture == "LSTM" else None, log=(trial_extraction_log_file, trial_key)), 
-        hyperparams.get("predicted_frames", -1), 
-        hyperparams.get("window_size", -1), 
-        hyperparams.get("window_overlap", 0), 
-        args.cache_limit,
-        pointing_only=True,
-        sample_rate=resample
-    )
-    with Progress() as p_bar:
-        dataset = dataset_builder.build(progress_bar=p_bar)
-
-    # nan_frame_count = 0
-    # frame_count = 0
-    # padded_trials = 0
-    # nan_feature_counts = {}
-    # with Progress() as p_bar:
-    #     c_task = p_bar.add_task(f"Checking Dataset data dropout", total=len(dataset))
-    #     for i in range(len(dataset)):
-    #         td, tlabels, seq_length, annotations = dataset[i]
-    #         features = input_features
-    #         nan_cells = np.isnan(td)
-    #         nan_frames = np.any(nan_cells, axis = 0)
-    #         if seq_length != td.shape[0]:
-    #             print(f"Trial sequence length shorter than expected length, padded with {td.shape[0] - seq_length} frames.")
-    #             padded_trials += 1
-    #         if np.any(nan_frames):
-    #             nan_frame_count += np.sum(nan_frames)
-    #             frame_count += td.shape[0]
-    #             for fidx, feature in enumerate(features):
-    #                 if np.any(nan_cells[:, fidx]):
-    #                     nf = nan_feature_counts.get(feature, (0,0))
-    #                     new_tot = nf[1] + td.shape[0]
-    #                     avg = ((nf[0]*nf[1]) + np.sum(nan_cells[:, fidx])) / new_tot
-    #                     nan_feature_counts[feature] = (avg, new_tot)
-    #         p_bar.update(c_task, advance=1)
-    
-    # if frame_count == 0:
-    #     frame_count = 1
-    # print(f"Missing Data Analysis | Padded Trials: {padded_trials} ({padded_trials/len(dataset):.5f}%), NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%, NaN Frame Percentage by Feature:\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
-    # exit()
-
-    train_indices, validation_indices, test_indices = dataset.tvt_split_dataset(0.8, 0.8, [
-        lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
-        lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],
-        # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
-    ])
-
-    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
-    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
-    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
-
-    print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])))
-    # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
-
-    if checkpoint_path is not None:
-        model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
-
-    loss = torch.nn.MSELoss()
-    optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-
-    epoch_count = 100
-
-    if not skip_training:
-        _, output_dir = train_model(model, (train_loader, validation_loader), loss, optimiser, checkpoint_dir, padding, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir)
-    else:
-        output_dir = dirname(checkpoint_path)
-        print("  | Skipping model training")
-
-    hipfire_eval = {
-        "PREDICTION": [],
-        "ACTUAL": []
-    }
-    proximal_eval = {
-        "PREDICTION": [],
-        "ACTUAL": []
-    }
-    outstretched_eval = {
-        "PREDICTION": [],
-        "ACTUAL": []
-    }
-    
-    cm = {
-        "PREDICTION": [],
-        "ACTUAL": []
-    }
-
-    model.eval()
-    average_test_loss = 1_000_000
-    running_tloss = 0
-    with torch.no_grad(), Progress() as p_bar:
-        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
-
-        for i, tdata in enumerate(test_loader):
-            tinputs, tlabels, tseq_lengths, annotations = tdata
-            tinputs = tinputs.to("cuda:0")
-            tlabels = tlabels.to("cuda:0")
-
-            if padding:
-                toutputs = model(tinputs, tseq_lengths)
-            else:
-                toutputs = model(tinputs)
-
-            # excluding padded frames from loss calc if needed (derived from copilot generated code) and deriving labels for behaviour confusion matrices
-            if padding:
-                toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
-                tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
-                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=1).numpy().tolist()
-                tlabels_list = tlabels.to("cpu").numpy().tolist()
-            else:
-                tlabels = tlabels.view(-1)
-                toutputs = toutputs.view(-1, toutputs.size(-1))
-                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
-                tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
-            tloss = loss(toutputs, tlabels)
-            running_tloss += tloss
-            
-            match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:
-                case "OUTSTRETCHED":
-                    outstretched_eval["ACTUAL"].extend(tlabels_list)
-                    outstretched_eval["PREDICTION"].extend(toutputs_list)
-                case "PROXIMAL":
-                    proximal_eval["ACTUAL"].extend(tlabels_list)
-                    proximal_eval["PREDICTION"].extend(toutputs_list)
-                case "HIP-FIRE":
-                    hipfire_eval["ACTUAL"].extend(tlabels_list)
-                    hipfire_eval["PREDICTION"].extend(toutputs_list)
-            cm["ACTUAL"].extend(tlabels_list)
-            cm["PREDICTION"].extend(toutputs_list)
-
-            running_tloss += tloss
-            p_bar.advance(t_task, advance=1)
-
-    average_test_loss = running_tloss / (i+1)
-    print(f"    | Loss - test: {average_test_loss:.6f}")
-
-    batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
-    validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
-    plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, batch_losses, validation_losses, output_dir)
-
-if __name__ == '__main__':
-    checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args = process_args()
-    try:
-        main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args)
-    except Exception as pkmn_ex:
-        trace_file = join(checkpoint_dir, "err.log")
-        print(f"Unexpected error encountered. Writing trace to: {trace_file}")
-        tb = traceback.format_exception(pkmn_ex)
-        with open(trace_file, 'a') as err_file:
-            err_file.writelines(tb)
-            err_file.write("\n")
-        print('\n'.join(tb))
