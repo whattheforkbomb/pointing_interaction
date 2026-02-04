@@ -68,6 +68,7 @@ conditions = [
     ("CASUAL", "DISTRACTED")
 ]
 data_dir = None
+output_dir = None
 metadata_path = None
 TRIAL_RECORDINGS_DIR = "AGGREGATED"
 AUGMENTED_TRIAL_DIR = "AUGMENTED"
@@ -76,6 +77,7 @@ NULL = "NULL"
 console = Console()
 parser = ArgumentParser(description="Aggregate Data From QTM, Theia, and Target Controller")
 parser.add_argument("-d", "--dir", type=Path, nargs="?", default=None)
+parser.add_argument("-o", "--output", type=Path, nargs="?", default=None)
 parser.add_argument("-m", "--meta", type=Path, nargs="?", default=None)
 parser.add_argument("-f", "--force", type=str, nargs="*", default=None)
 
@@ -83,7 +85,6 @@ parser.add_argument("-f", "--force", type=str, nargs="*", default=None)
 ## Logic
 def get_vector_orientation(v0, inverse = False, normalise=False, account_for_roll=True):
     v0_norm = v0 / np.linalg.norm(v0, axis=1, keepdims=True) if normalise else v0
-    # print(v0_norm[:, 1])
     if account_for_roll:
         yaw = np.rad2deg(np.arctan2(v0_norm[:,1], v0_norm[:,0]))
     else:
@@ -402,9 +403,6 @@ class TrialAugmenter():
         return trial_recording
     
     def get_augmented_trial(self, trial_metadata):
-        # participant_path = self.get_participant_dir(trial_metadata)
-        # if participant_path is None:
-        #     return None
         augmented_trial_path = join(
             self.data_dir, # participant_path, 
             AUGMENTED_TRIAL_DIR, 
@@ -419,9 +417,6 @@ class TrialAugmenter():
         return augmented_trial
     
     def save_augmented_trial(self, augmented_trial, trial_metadata):
-        # participant_path = self.get_participant_dir(trial_metadata)
-        # if participant_path is None:
-        #     return False
         augmented_trial_path = join(
             self.data_dir, # participant_path, 
             AUGMENTED_TRIAL_DIR
@@ -474,24 +469,24 @@ class TrialAugmenter():
             saved = self.save_augmented_trial(augmented_trial, trial_metadata)
             if not saved:
                 console.print(f"[red]Unable to successfully save augmented trial data: {trial_metadata.participant} - {trial_metadata.augmented_fname}")
-        return (trial_metadata.augmented_fname, trial_metadata.trial_annotations | {"Total Frames": augmented_trial.shape[0]}) # ?
+        return (trial_metadata.augmented_fname, trial_metadata.trial_annotations | {"Total Frames": augmented_trial.shape[0]})
     
     def __init__(self, data_dir, augmentation_keys = [], force_augmentation = []):
         self.data_dir = data_dir
         self.augmentations = [
             ("TARGET", TrialAugmenter.target_augmentation),
-            ("TRANSLATE", TrialAugmenter.torso_origin_positions),
-            ("JOINTS", TrialAugmenter.joint_features),
-            ("HFRC", TrialAugmenter.hfrc),
-            ("EFRC-C", TrialAugmenter.efrc),
-            ("IFRC", TrialAugmenter.ifrc),
-            ("FRC", TrialAugmenter.frc),
-            ("ALIGNMENT", TrialAugmenter.ray_alignment),
-            ("TORSO_RAY", TrialAugmenter.optimal_torso_ray),
-            ("HEAD_RAY", TrialAugmenter.optimal_head_ray),
-            ("HAND_RAY", TrialAugmenter.optimal_hand_ray),
-            ("FINGER_RAY", TrialAugmenter.optimal_finger_ray),
-            ("ANGLE_NORM", TrialAugmenter.normalise_angles),
+            # ("TRANSLATE", TrialAugmenter.torso_origin_positions),
+            # ("JOINTS", TrialAugmenter.joint_features),
+            # ("HFRC", TrialAugmenter.hfrc),
+            # ("EFRC-C", TrialAugmenter.efrc),
+            # ("IFRC", TrialAugmenter.ifrc),
+            # ("FRC", TrialAugmenter.frc),
+            # ("ALIGNMENT", TrialAugmenter.ray_alignment),
+            # ("TORSO_RAY", TrialAugmenter.optimal_torso_ray),
+            # ("HEAD_RAY", TrialAugmenter.optimal_head_ray),
+            # ("HAND_RAY", TrialAugmenter.optimal_hand_ray),
+            # ("FINGER_RAY", TrialAugmenter.optimal_finger_ray),
+            # ("ANGLE_NORM", TrialAugmenter.normalise_angles),
             ("POINTING", TrialAugmenter.pointing_labelling),
             ("BEHAVIOURS", TrialAugmenter.behaviour_labelling),
             # ("BEST_RAY", TrialAugmenter.best_ray),
@@ -1173,7 +1168,6 @@ class TrialAugmenter():
             corners[:, 3:6] = top_right
             corners[:, 6:9] = bottom_left
             corners[:, 9:12] = bottom_right
-            # return (top_left, top_right, bottom_left, bottom_right)
 
         def get_subtarget(subtarget, id, x, y, z, roll, pitch, yaw):
             origin = np.array([x, y, z])
@@ -1233,8 +1227,6 @@ class TrialAugmenter():
                         val = overrides[field][0] if field in overrides else target[field]
 
                         # Not strictly necessary, but would rather have yaw be continuous regarding the angle about the user.
-                        #   In the old version yaw was negative (-180 -> -90) to the left, and positive (180 -> 90) on the right.
-                        #   This change will keep the positive values, and 180 as ahead of the user, but change the left hand side to continue ascending (180 -> 270)
                         if field == "YAW" and val < 0: 
                             val = 360+val
                         vals[:, i] = val
@@ -1246,11 +1238,9 @@ class TrialAugmenter():
                     target_df = pd.DataFrame(vals, index=augmented_trial.index.copy(), columns = [f"{field_prefix}_CENTRE {field}" for field in fields])
                     target_dfs.append(target_df) 
                     target_centre = target_df.loc[0, [f"{field_prefix}_CENTRE {f}" for f in fields]].tolist()
-                    # print(target_centre)
                     corners = np.zeros((target_df.shape[0], 12))
                     get_corners(corners, *target_centre)
                     corner_cols = [f"{field_prefix}_{c} {f}" for c in ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"] for f in ["X", "Y", "Z"]]
-                    # print(corner_cols)
                     target_dfs.append(pd.DataFrame(corners, index = augmented_trial.index.copy(), columns = corner_cols))
                     if corner_cols[0] in augmented_trial:
                         augmented_trial.drop(corner_cols, axis=1, inplace=True)
@@ -1288,6 +1278,16 @@ while not dir_contains_participants:
             dir_valid = True
 
     data_dir = args.dir
+    
+    if args.output is not None:
+        if isdir(args.output):
+            output_dir = args.output
+        else:
+            print(f"Provided output dir ({args.output}) is not valid. Defaulting to data dir: {data_dir}")
+    
+    if output_dir is None:
+        output_dir = data_dir
+
 
     participants = [d for d in listdir(data_dir) if isdir(join(data_dir, d)) and participant_regex.search(d)]
 
@@ -1363,12 +1363,10 @@ with ThreadPoolExecutor(max_workers=16) as executor:
                     console.print(f"[red]{message}[/red]")
                 else:
                     dataset_annotations[trial_key] = trial_annotations
-                # else:
-                #     console.print(f"[green]{message}[/green]")
                 idx += 1
                 if idx % 135 == 0:
-                    with open(join(data_dir, "Annotations.json"), 'w') as dataset_annotations_file:
+                    with open(join(output_dir, "Annotations.json"), 'w') as dataset_annotations_file:
                         json.dump(dataset_annotations, dataset_annotations_file)
                 p_bar.update(c_task, advance=1)
-    with open(join(data_dir, "Annotations.json"), 'w') as dataset_annotations_file:
+    with open(join(output_dir, "Annotations.json"), 'w') as dataset_annotations_file:
         json.dump(dataset_annotations, dataset_annotations_file)
