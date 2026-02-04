@@ -74,11 +74,6 @@ AUGMENTED_TRIAL_DIR = "AUGMENTED"
 NULL = "NULL"
 
 console = Console()
-parser = ArgumentParser(description="Aggregate Data From QTM, Theia, and Target Controller")
-parser.add_argument("-d", "--dir", type=Path, nargs="?", default=None)
-parser.add_argument("-m", "--meta", type=Path, nargs="?", default=None)
-parser.add_argument("-f", "--force", type=str, nargs="*", default=None)
-
 
 ## Logic
 def get_vector_orientation(v0, inverse = False, normalise=False, account_for_roll=True):
@@ -389,11 +384,14 @@ class TrialAugmenter():
             return None
         trial_recording_path = join(
             participant_path, 
+            f"{trial_metadata.recording_fname}"
+        ) if study_level_aggregation else join(
+            participant_path, 
             TRIAL_RECORDINGS_DIR, 
             f"{trial_metadata.recording_fname}"
         )
         if not isfile(trial_recording_path):
-            console.print(f"[red]Trial recording not found: {trial_metadata.participant} - {trial_metadata.recording_fname}[/red]")
+            console.print(f"[red]Trial recording not found: {trial_metadata.participant} - {trial_metadata.recording_fname} - {trial_recording_path}[/red]")
             return None
         
         trial_recording = pd.read_csv(trial_recording_path, index_col=0)
@@ -462,10 +460,10 @@ class TrialAugmenter():
         
         # Process augmentations
         for k, augmentation in self.augmentations:
-            augmented_trial, err = augmentation(augmented_trial, trial, trial_metadata, self.force_augmentation is not None and (len(self.force_augmentation) < 1 or k in self.force_augmentation))
+            augmented_trial, err = augmentation(augmented_trial, trial, trial_metadata, self.force_augmentation is not None and (len(self.force_augmentation) < 1 or k in self.force_augmentation), self.study_level_aggregation)
             errors += err
         old_cols = set(augmented_trial.columns.tolist())
-        augmented_trial, err = TrialAugmenter.remove_unused(augmented_trial, trial, trial_metadata, True)
+        augmented_trial, err = TrialAugmenter.remove_unused(augmented_trial, trial, trial_metadata, True, self.study_level_aggregation)
         new_cols = set(augmented_trial.columns.tolist())
         errors += err
 
@@ -476,8 +474,9 @@ class TrialAugmenter():
                 console.print(f"[red]Unable to successfully save augmented trial data: {trial_metadata.participant} - {trial_metadata.augmented_fname}")
         return (trial_metadata.augmented_fname, trial_metadata.trial_annotations | {"Total Frames": augmented_trial.shape[0]}) # ?
     
-    def __init__(self, data_dir, augmentation_keys = [], force_augmentation = []):
+    def __init__(self, data_dir, augmentation_keys = [], force_augmentation = [], study_level_aggregation = False):
         self.data_dir = data_dir
+        self.study_level_aggregation = study_level_aggregation
         self.augmentations = [
             ("TARGET", TrialAugmenter.target_augmentation),
             ("TRANSLATE", TrialAugmenter.torso_origin_positions),
@@ -494,6 +493,8 @@ class TrialAugmenter():
             ("ANGLE_NORM", TrialAugmenter.normalise_angles),
             ("POINTING", TrialAugmenter.pointing_labelling),
             ("BEHAVIOURS", TrialAugmenter.behaviour_labelling),
+            # ("ABSOLUTE_MOTION", ),
+            # ("RELATIVE_MOTION", ),
             # ("BEST_RAY", TrialAugmenter.best_ray),
             # ("FIXATIONS", TrialAugmenter.fixations), # label each frame's fixation (if present) and the median position of the fixation with error to target (maybe label saccades?)
         ]
@@ -504,7 +505,7 @@ class TrialAugmenter():
                 if augmentation not in augmentation_keys:
                     del self.augmentations[augmentation]
 
-    def torso_origin_positions(augmented_trial, recording, metadata, force_augmentation):
+    def torso_origin_positions(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         axis_labels = ["X", "Y", "Z"]
         features = [augmented_trial]
         left_forearm = np.zeros(augmented_trial.shape[0])
@@ -638,7 +639,7 @@ class TrialAugmenter():
 
         return (features, [])
 
-    def joint_features(augmented_trial, recording, metadata, force_augmentation):
+    def joint_features(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         def get_joint_plane_distance(out, joint_frame, joint_0, joint_1, transpose, axis=0, normalised_to = None):
             dist_vec = np.zeros((joint_frame.shape[0], 3))
             could_compute = get_vector(dist_vec, joint_frame, joint_0, joint_1, transpose)
@@ -794,7 +795,7 @@ class TrialAugmenter():
 
         return (pd.concat(features, axis=1), [])
     
-    def ray_alignment(augmented_trial, recording, metadata, force_augmentation):
+    def ray_alignment(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         axis_labels = ["X", "Y", "Z"]
         joint_angle_labels = ["YAW", "PITCH", "VECTOR_COSINE"]
         pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
@@ -830,7 +831,7 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), [])
 
-    def behaviour_labelling(augmented_trial, recording, metadata, force_augmentation):
+    def behaviour_labelling(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         behaviour_df = pd.DataFrame(index=augmented_trial.index.copy())
         for behaviour_key, behaviour in [("GESTURE_ORIENTATION", metadata.orientation), ("ARM_POSE", metadata.pose), ("FINGER_INCORPORATION", metadata.finger), ("HAND", metadata.hand), ("IS_DOMINANT_HAND", metadata.is_dominant_hand)]:
             if behaviour_key not in augmented_trial or force_augmentation:
@@ -842,7 +843,7 @@ class TrialAugmenter():
         
         return (pd.concat([augmented_trial, behaviour_df], axis=1), [])
 
-    def pointing_labelling(augmented_trial, recording, metadata, force_augmentation):
+    def pointing_labelling(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         pointing_phase_df = pd.DataFrame(index=augmented_trial.index.copy())
         pointing_phases = pd.Series(data=["NULL" for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=str)
         for phase_key, region in [("START_PHASE", metadata.pointing_start), ("HOLD_PHASE", metadata.pointing_hold), ("END_PHASE", metadata.pointing_end)]:
@@ -859,7 +860,7 @@ class TrialAugmenter():
                 augmented_trial.drop("POINTING_PHASE", axis=1, inplace=True)
         return (pd.concat([augmented_trial, pointing_phase_df], axis=1), [])
 
-    def hfrc(augmented_trial, recording, metadata, force_augmentation):
+    def hfrc(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "HFRC"
         ray_origin = "HEAD"
@@ -881,7 +882,7 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
 
-    def efrc(augmented_trial, recording, metadata, force_augmentation):
+    def efrc(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "EFRC"
         ray_origin = "CYCLOPS"
@@ -903,7 +904,7 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
 
-    def ifrc(augmented_trial, recording, metadata, force_augmentation):
+    def ifrc(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "IFRC"
         ray_origin = f"ON_HAND_INDEX_BASE"
@@ -925,7 +926,7 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
 
-    def frc(augmented_trial, recording, metadata, force_augmentation):
+    def frc(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "FRC"
         ray_origin = f"ON_HAND_ELBOW"
@@ -947,7 +948,7 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
 
-    def optimal_torso_ray(augmented_trial, recording, metadata, force_augmentation):
+    def optimal_torso_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_TORSO"
         ray_direction = "SUBTARGET"
@@ -972,7 +973,7 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
     
-    def optimal_head_ray(augmented_trial, recording, metadata, force_augmentation):
+    def optimal_head_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_HEAD"
         ray_origin = "HEAD"
@@ -997,7 +998,7 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
     
-    def optimal_hand_ray(augmented_trial, recording, metadata, force_augmentation):
+    def optimal_hand_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_HAND"
         ray_origin = f"ON_HAND_HAND"
@@ -1022,7 +1023,7 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
     
-    def optimal_finger_ray(augmented_trial, recording, metadata, force_augmentation):
+    def optimal_finger_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_FINGER"
         ray_origin = f"ON_HAND_INDEX_TIP"
@@ -1047,14 +1048,14 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
 
-    def best_ray(augmented_trial, recording, metadata, force_augmentation):
+    def best_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         # TODO:
         #   - For each cast ray, determine which is best
         #       - Split by origin (head or arm)
         #       - Get overall best
         return (augmented_trial, [])
     
-    def normalise_angles(augmented_trial, recording, metadata, force_augmentation):
+    def normalise_angles(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         for angle_label in augmented_trial.columns.tolist():
             if angle_label.endswith(("YAW", "PITCH", "COSINE")) and not angle_label.startswith("RAW"):
                 angle = augmented_trial.loc[:, angle_label].to_numpy()
@@ -1069,7 +1070,7 @@ class TrialAugmenter():
                 
         return (augmented_trial, [])
 
-    def remove_unused(augmented_trial, recording, metadata, force_augmentation):
+    def remove_unused(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         axis_labels = ["X", "Y", "Z"]
         cols_to_drop = []
 
@@ -1146,7 +1147,7 @@ class TrialAugmenter():
         augmented_trial.drop([c for c in cols_to_drop if c in augmented_trial], axis=1, inplace=True)
         return (augmented_trial, [])
     
-    def target_augmentation(augmented_trial, recording, metadata, force_augmentation):#
+    def target_augmentation(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):#
         length = 190
         led_separation = 85
         def rotate_about_point(c_x, c_y, c_z, origin, yaw, pitch, roll):
@@ -1191,6 +1192,9 @@ class TrialAugmenter():
             console.print(f"[red]{err}[/red]")
             return (augmented_trial, [err])
         trial_targets_path = join(
+            participant_path[0], 
+            f"{metadata.targets_fname}"
+        ) if study_level_aggregation else join(
             participant_path[0], 
             TRIAL_RECORDINGS_DIR, 
             f"{metadata.targets_fname}"
@@ -1266,12 +1270,20 @@ class TrialAugmenter():
 
 
 ## Program Start
+parser = ArgumentParser(description="Aggregate Data From QTM, Theia, and Target Controller")
+parser.add_argument("-d", "--dir", type=Path, nargs="?", default=None)
+parser.add_argument("-m", "--meta", type=Path, nargs="?", default=None)
+parser.add_argument("-f", "--force", type=str, nargs="*", default=None)
+parser.add_argument("-s", "--aggregation", action='store_const', const=True, default=False)
+
 args = parser.parse_args()
 force_augmentation = args.force
 # if force_augmentation is not None and len(force_augmentation) < 1:
 #     force_augmentation = True
 dir_provided = args.dir is not None
 meta_provided = args.meta is not None
+
+study_level_aggregation = args.aggregation
 
 dir_valid = False
 dir_contains_participants = False
@@ -1323,7 +1335,7 @@ while not meta_valid:
 
 ## Run augmentation
 meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadata.METADATA_COLS)
-augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation)
+augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation, study_level_aggregation=study_level_aggregation)
 
 ## Test solo
 # test_row = TrialMetadata(meta_df.loc[0,:])
