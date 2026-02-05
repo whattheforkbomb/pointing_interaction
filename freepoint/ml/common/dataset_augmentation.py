@@ -30,7 +30,8 @@
 # Input
 from argparse import ArgumentParser
 from pathlib import Path
-from os.path import isfile, isdir, join
+import traceback
+from os.path import isfile, isdir, join, dirname
 from os import listdir, environ, getcwd, makedirs
 import re
 
@@ -305,6 +306,8 @@ class TrialMetadata():
         self.pose = metadata_row["ARM_POSE_CLASS"]
         self.finger = metadata_row["FINGER_INCORPORATION_CLASS"]
         self.hand = metadata_row["HAND"]
+        if np.isnan(self.hand):
+            self.hand = None
         self.non_pointing_hand = "LEFT" if metadata_row["HAND"] == "RIGHT" else ("RIGHT" if metadata_row["HAND"] == "LEFT" else "UNKNOWN")
         self.side_key = ("l", "LH_L") if self.hand == "LEFT" else ("r", "RH_R")
         self.is_dominant_hand = metadata_row["IS_DOMINANT_HAND"]
@@ -420,20 +423,15 @@ class TrialAugmenter():
         return augmented_trial
     
     def save_augmented_trial(self, augmented_trial, trial_metadata):
-        augmented_trial_path = join(
-            self.data_dir, # participant_path, 
-            AUGMENTED_TRIAL_DIR
-        )
-        
-        if not isdir(augmented_trial_path):
+        if not isdir(self.output_dir):
             try:
-                makedirs(augmented_trial_path)
+                makedirs(self.output_dir)
             except Exception as ex:
                 console.print_exception(ex)
                 return False
 
         augmented_trial_path = join(
-            augmented_trial_path, 
+            self.output_dir, 
             f"{trial_metadata.augmented_fname}"
         )
         augmented_trial.to_csv(augmented_trial_path, index=True)
@@ -513,23 +511,22 @@ class TrialAugmenter():
         # do we just want speed, or velocity in x, y, and z coords? could alternatively do magnitude and provide a yaw and pitch?
         features = [augmented_trial]
         joints = [
-            *[f"{side}_{marker}" for side in ["ON_HAND", "OFF_HAND"] for marker in ["INDEX_TIP", "INDEX_BASE", "PINKY_BASE", "HAND", "ELBOW", "SHOULDER"]], # Hands
+            *[f"{side}_{marker}" for side in ["RIGHT", "LEFT"] for marker in ["INDEX_TIP", "INDEX_BASE", "PINKY_BASE", "HAND", "ELBOW", "SHOULDER"]], # Hands
             *["HEAD", "PELVIS", "CHIN"]  # Body
         ]
 
         for joint in joints:
             joint_labels = [f"{joint} {axis}" for axis in AXIS_LABELS]
-            joint_pos = augmented_trial.loc[:, joint_labels]
+            joint_pos = augmented_trial.loc[:, joint_labels].values
             joint_motion = np.zeros((augmented_trial.shape[0], 8))
-            joint_motion[1:, 0:3] = (joint_pos[1:, :] - joint_pos[:-1, :]) / (1/100.) # adjust to per second
-            joint_motion[0, 0:3] = joint_pos[1, :] - joint_pos[0, :]
-            joint_motion[:, 3] = np.linalg.norm(joint_motion[:, 0:3], axis=1) # get magnitude
-            joint_acceleration = np.zeros((augmented_trial.shape[0], 4))
-            joint_acceleration[1:, 4:] = joint_motion[1:, 0:4] - joint_pos[:-1, 0:4]
-            joint_acceleration[0, 4:] = joint_motion[1, 0:4] - joint_motion[0, 0:4]
+            joint_motion[1:, :3] = (joint_pos[1:, :] - joint_pos[:-1, :]) / (1/100.) # adjust to per second
+            joint_motion[0, :3] = joint_pos[1, :] - joint_pos[0, :]
+            joint_motion[:, 3] = np.linalg.norm(joint_motion[:, :3], axis=1) # get magnitude
+            joint_motion[1:, 4:] = joint_motion[1:, :4] - joint_motion[:-1, :4]
+            joint_motion[0, 4:] = joint_motion[1, :4] - joint_motion[0, :4]
             features.append(pd.DataFrame(joint_motion, columns=[
                 *[f"{j}_VELOCITY" for j in joint_labels],
-                f"{joint}_VELOCITY_MAGNITUDE"
+                f"{joint}_VELOCITY_MAGNITUDE",
                 *[f"{j}_ACCELERATION" for j in joint_labels],
                 f"{joint}_ACCELERATION_MAGNITUDE"
             ]))
@@ -540,9 +537,32 @@ class TrialAugmenter():
     # While the previous function looks at motion of joints compared to origin, this looks at motion of joints relative to each other (e.g. how fast is one joint approaching or leaving another?)
     def relative_motion(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         # Will require having motion in each coordinate axis to get relative motion...
-        pass
+        features = [augmented_trial]
+        joint_pairs = [
+            *[f"{side}_{marker}" for side in ["RIGHT", "LEFT"] for marker in ["INDEX_TIP", "INDEX_BASE", "PINKY_BASE", "HAND", "ELBOW", "SHOULDER"]], # Hands
+            *["HEAD", "PELVIS", "CHIN"]  # Body
+        ]
+
+        # for joint1, joint2 in joint_pairs:
+        #     joint_labels = [f"{joint} {axis}" for axis in AXIS_LABELS]
+        #     joint_pos = augmented_trial.loc[:, joint_labels]
+        #     joint_motion = np.zeros((augmented_trial.shape[0], 8))
+        #     joint_motion[1:, 0:3] = (joint_pos[1:, :] - joint_pos[:-1, :]) / (1/100.) # adjust to per second
+        #     joint_motion[0, 0:3] = joint_pos[1, :] - joint_pos[0, :]
+        #     joint_motion[:, 3] = np.linalg.norm(joint_motion[:, 0:3], axis=1) # get magnitude
+        #     joint_acceleration = np.zeros((augmented_trial.shape[0], 4))
+        #     joint_acceleration[1:, 4:] = joint_motion[1:, 0:4] - joint_pos[:-1, 0:4]
+        #     joint_acceleration[0, 4:] = joint_motion[1, 0:4] - joint_motion[0, 0:4]
+        #     features.append(pd.DataFrame(joint_motion, columns=[
+        #         *[f"{j}_VELOCITY" for j in joint_labels],
+        #         f"{joint}_VELOCITY_MAGNITUDE"
+        #         *[f"{j}_ACCELERATION" for j in joint_labels],
+        #         f"{joint}_ACCELERATION_MAGNITUDE"
+        #     ]))
+
         # features to add, errors
-        # return (, [])
+        # return (pd.concat(features, axis=1), [])
+        return (augmented_trial, [])
 
     ## Normalise data to coordinate system derived from participant body landmarks.
     def torso_origin_positions(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
@@ -554,40 +574,26 @@ class TrialAugmenter():
         right_found = get_joint_joint_distance(right_forearm, augmented_trial, "r_larm", "r_hand")
         axis_labels = ["X", "Y", "Z"]
 
-        if "POINTING_FOREARM_LENGTH" not in augmented_trial or "NON_POINTING_FOREARM_LENGTH" not in augmented_trial or force_augmentation:
-            if metadata.hand == "RIGHT":
-                pointing_forearm = right_forearm
-                non_pointing_forearm = left_forearm
-            else: 
-                pointing_forearm = left_forearm
-                non_pointing_forearm = right_forearm
-            features.append(pd.DataFrame({"POINTING_FOREARM_LENGTH": pointing_forearm, "NON_POINTING_FOREARM_LENGTH": non_pointing_forearm}, index=augmented_trial.index.copy()))
-            if "POINTING_FOREARM_LENGTH" in augmented_trial:
-                augmented_trial.drop(["POINTING_FOREARM_LENGTH"], axis=1, inplace=True)
-            if "NON_POINTING_FOREARM_LENGTH" in augmented_trial:
-                augmented_trial.drop(["NON_POINTING_FOREARM_LENGTH"], axis=1, inplace=True)
-        else:
-            pointing_forearm = augmented_trial["POINTING_FOREARM_LENGTH"].values
-            non_pointing_forearm = augmented_trial["NON_POINTING_FOREARM_LENGTH"].values
-        
-        position_scaler = pointing_forearm * 6.6
-
-        if metadata.hand == "RIGHT":
-            invert_transverse = False
-            left_side_key = "OFF_HAND"
-            right_side_key = "ON_HAND"
-        else:
-            invert_transverse = True
-            left_side_key = "ON_HAND"
-            right_side_key = "OFF_HAND"
-
-        mean_forearm = np.nanmean(np.column_stack((pointing_forearm, non_pointing_forearm)), axis=1)
         if "MEAN_FOREARM_LENGTH" not in augmented_trial or force_augmentation:
-            features.append(pd.DataFrame(mean_forearm, index=augmented_trial.index.copy(), columns=["MEAN_FOREARM_LENGTH"]))
+            mean_forearm = np.nanmean(np.column_stack((right_forearm, left_forearm)), axis=1)
+            features.append(pd.DataFrame(mean_forearm, columns = ["MEAN_FOREARM_LENGTH"], index=augmented_trial.index.copy()))
             if "MEAN_FOREARM_LENGTH" in augmented_trial:
                 augmented_trial.drop(["MEAN_FOREARM_LENGTH"], axis=1, inplace=True)
         else:
             mean_forearm = augmented_trial["MEAN_FOREARM_LENGTH"].values
+        
+        position_scaler = mean_forearm * 6.6
+
+        # if metadata.hand == "RIGHT":
+        # TODO: Invert Data and rerun augmentations
+        invert_transverse = False
+        left_side_key = "LEFT"
+        right_side_key = "RIGHT"
+        # else:
+        #     invert_transverse = True
+        #     left_side_key = "DOMINANT_HAND"
+        #     right_side_key = "NONDOMINANT_HAND"
+
         trial_median_forearm_length = np.nanmedian(mean_forearm)
         
         # Define useful Axes
@@ -728,12 +734,12 @@ class TrialAugmenter():
 
         features = [augmented_trial]
 
-        if metadata.hand == "RIGHT":
-            left_side_key = "OFF_HAND"
-            right_side_key = "ON_HAND"
-        else:
-            left_side_key = "ON_HAND"
-            right_side_key = "OFF_HAND"
+        # if metadata.hand == "RIGHT":
+        left_side_key = "LEFT"
+        right_side_key = "RIGHT"
+        # else:
+        #     left_side_key = "DOMINANT_HAND"
+        #     right_side_key = "NONDOMINANT_HAND"
 
         # TODO: load if already generated and not overwriting? Do we need to save these for later use, not currently stored?
         left_forearm_axis = get_body_derived_axis_vectors(augmented_trial, ("l_larm", "LH_LWristIn", "LH_LWristOut"), ("LH_LWristIn", "LH_LWristOut"))
@@ -842,6 +848,9 @@ class TrialAugmenter():
         pointing_frame = augmented_trial.loc[pointing_region]
         features = [augmented_trial]
 
+        if metadata.hand is None: # no pointing hand, no rays to calc
+            return (augmented_trial, [])
+
         for label_0, label_1 in [
             ("HFRC", "IFRC"),
             ("HFRC", "HEAD"),
@@ -904,7 +913,11 @@ class TrialAugmenter():
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "HFRC"
         ray_origin = "HEAD"
-        ray_direction = f"ON_HAND_INDEX_TIP"
+        if metadata.hand is None:
+            # skip, as no HFRC, as no pointing
+            return (augmented_trial, [])
+        
+        ray_direction = f"{metadata.hand}_INDEX_TIP"
         features = [augmented_trial]
         errors = []
 
@@ -926,7 +939,11 @@ class TrialAugmenter():
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "EFRC"
         ray_origin = "CYCLOPS"
-        ray_direction = f"ON_HAND_INDEX_TIP"
+        if metadata.hand is None:
+            # skip, as no HFRC, as no pointing
+            return (augmented_trial, [])
+        
+        ray_direction = f"{metadata.hand}_INDEX_TIP"
         features = [augmented_trial]
         errors = []
         
@@ -947,8 +964,12 @@ class TrialAugmenter():
     def ifrc(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "IFRC"
-        ray_origin = f"ON_HAND_INDEX_BASE"
-        ray_direction = f"ON_HAND_INDEX_TIP"
+        if metadata.hand is None:
+            # skip, as no HFRC, as no pointing
+            return (augmented_trial, [])
+        
+        ray_origin = f"{metadata.hand}_INDEX_BASE"
+        ray_direction = f"{metadata.hand}_INDEX_TIP"
         features = [augmented_trial]
         errors = []
         
@@ -969,8 +990,12 @@ class TrialAugmenter():
     def frc(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "FRC"
-        ray_origin = f"ON_HAND_ELBOW"
-        ray_direction = f"ON_HAND_HAND"
+        if metadata.hand is None:
+            # skip, as no HFRC, as no pointing
+            return (augmented_trial, [])
+        
+        ray_origin = f"{metadata.hand}_ELBOW"
+        ray_direction = f"{metadata.hand}_HAND"
         features = [augmented_trial]
         errors = []
         
@@ -1041,7 +1066,10 @@ class TrialAugmenter():
     def optimal_hand_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_HAND"
-        ray_origin = f"ON_HAND_HAND"
+        if metadata.hand is None:
+            # skip, as no HFRC, as no pointing
+            return (augmented_trial, [])
+        ray_origin = f"{metadata.hand}_HAND"
         ray_direction = "SUBTARGET"
         features = [augmented_trial]
         errors = []
@@ -1066,7 +1094,10 @@ class TrialAugmenter():
     def optimal_finger_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_FINGER"
-        ray_origin = f"ON_HAND_INDEX_TIP"
+        if metadata.hand is None:
+            # skip, as no HFRC, as no pointing
+            return (augmented_trial, [])
+        ray_origin = f"{metadata.hand}_INDEX_TIP"
         ray_direction = "SUBTARGET"
         features = [augmented_trial]
         errors = []
@@ -1239,7 +1270,7 @@ class TrialAugmenter():
             f"{metadata.targets_fname}"
         )
         if not isfile(trial_targets_path):
-            err = f"Trial targets not found: {metadata.participant} - {metadata.targets_fname}"
+            err = f"Trial targets not found: {metadata.participant} - {trial_targets_path}"
             console.print(f"[red]{err}[/red]")
             return (augmented_trial, [err])
 
@@ -1344,7 +1375,7 @@ while not dir_contains_participants:
             print(f"Provided output dir ({args.output}) is not valid. Defaulting to data dir: {data_dir}")
     
     if output_dir is None:
-        output_dir = data_dir
+        output_dir = join(data_dir, AUGMENTED_TRIAL_DIR)
 
 
     participants = [d for d in listdir(data_dir) if isdir(join(data_dir, d)) and participant_regex.search(d)]
@@ -1396,7 +1427,7 @@ def process_row(row, augmenter, queue):
         trial_key, trial_annotations = augmenter.augment(TrialMetadata(row))
         queue.put((trial_key, trial_annotations, f"Completed trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}"))
     except Exception as e:
-        queue.put((None, None, f"Error processing trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}: {e}"))
+        queue.put((None, None, f"Error processing trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}: {str(traceback.format_exception(e))}"))
 
 # Initialize the queue
 completion_queue = Queue()

@@ -63,27 +63,27 @@ CONDITIONS = [
     ("CASUAL", "DISTRACTED")
 ]
 LANDMARK_NAMES = [
-    "ON_HAND_INDEX_TIP",
-    "ON_HAND_INDEX_BASE",
-    "ON_HAND_HAND",
-    "ON_HAND_ELBOW",
-    "ON_HAND_SHOULDER",
-    "OFF_HAND_INDEX_TIP",
-    "OFF_HAND_INDEX_BASE",
-    "OFF_HAND_HAND",
-    "OFF_HAND_ELBOW",
-    "OFF_HAND_SHOULDER",
+    "RIGHT_INDEX_TIP",
+    "RIGHT_INDEX_BASE",
+    "RIGHT_HAND",
+    "RIGHT_ELBOW",
+    "RIGHT_SHOULDER",
+    "LEFT_INDEX_TIP",
+    "LEFT_INDEX_BASE",
+    "LEFT_HAND",
+    "LEFT_ELBOW",
+    "LEFT_SHOULDER",
     "HEAD",
     "CYCLOPS",
     None
-    # "ON_HAND_toes",
-    # "ON_HAND_foot",
-    # "ON_HAND_shank",
-    # "ON_HAND_thigh",
-    # "OFF_HAND_toes",
-    # "OFF_HAND_foot",
-    # "OFF_HAND_shank",
-    # "OFF_HAND_thigh",
+    # "RIGHT_toes",
+    # "RIGHT_foot",
+    # "RIGHT_shank",
+    # "RIGHT_thigh",
+    # "LEFT_toes",
+    # "LEFT_foot",
+    # "LEFT_shank",
+    # "LEFT_thigh",
     # "pelvis"
 ]
 TARGET_NAMES = [
@@ -105,14 +105,14 @@ TARGET_NAMES = [
 ]
 RAY_CONFIG = {              
 #    Name              Origin                    Direction               Colour
-    "HFRC":           ("HEAD",                  "ON_HAND_INDEX_TIP",    (0, 0, 1, 1)),
-    "EFRC":           ("CYCLOPS",               "ON_HAND_INDEX_TIP",    (1, 0, 1, 1)),
-    "IFRC":           ("ON_HAND_INDEX_BASE",    "ON_HAND_INDEX_TIP",    (1, 0, 0, 1)),
-    "FRC":            ("ON_HAND_ELBOW",         "ON_HAND_HAND",         (1, 1, 0, 1)),
+    "HFRC":           ("HEAD",                  "RIGHT_INDEX_TIP",    (0, 0, 1, 1)),
+    "EFRC":           ("CYCLOPS",               "RIGHT_INDEX_TIP",    (1, 0, 1, 1)),
+    "IFRC":           ("RIGHT_INDEX_BASE",    "RIGHT_INDEX_TIP",    (1, 0, 0, 1)),
+    "FRC":            ("RIGHT_ELBOW",         "RIGHT_HAND",         (1, 1, 0, 1)),
     "OPTIMAL_TORSO":  (None,                    "SUBTARGET",            (0, 1, 0, 1)),
     "OPTIMAL_HEAD":   ("HEAD",                  "SUBTARGET",            (0.5, 1, 0, 1)),
-    "OPTIMAL_HAND":   ("ON_HAND_HAND",          "SUBTARGET",            (0, 1, 0.5, 1)),
-    "OPTIMAL_FINGER": ("ON_HAND_INDEX_TIP",     "SUBTARGET",            (1, 0.5, 0, 1)),
+    "OPTIMAL_HAND":   ("RIGHT_HAND",          "SUBTARGET",            (0, 1, 0.5, 1)),
+    "OPTIMAL_FINGER": ("RIGHT_INDEX_TIP",     "SUBTARGET",            (1, 0.5, 0, 1)),
 }
 
 ## Profiling
@@ -404,9 +404,9 @@ class MocapVisualiser(QtWidgets.QWidget):
         right_ray_layout.addWidget(QtWidgets.QLabel("OffHand Side:"))
         for ray in RAY_CONFIG.keys():
             lbl = QtWidgets.QLabel()
-            if "ON_HAND" in ray:
+            if "RIGHT" in ray:
                 left_ray_layout.addWidget(lbl)
-            elif "OFF_HAND" in ray:
+            elif "LEFT" in ray:
                 right_ray_layout.addWidget(lbl)
             else:
                 other_ray_layout.addWidget(lbl)
@@ -567,7 +567,7 @@ class MocapVisualiser(QtWidgets.QWidget):
                 yaw = row.get(f"{name} ERROR_YAW", np.nan)
                 pitch = row.get(f"{name} ERROR_PITCH", np.nan)
                 ray_label = self.ray_info[name]
-                if "ON_HAND" in name or "OFF_HAND" in name:
+                if "RIGHT" in name or "LEFT" in name:
                     ray_label.setText(f"{name[name.index('_')+1:]}: {err:.3f} ({yaw:.3f}, {pitch:.3f})")
                 else:
                     ray_label.setText(f"{name}: {err:.3f} ({yaw:.3f}, {pitch:.3f})")
