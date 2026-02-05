@@ -73,6 +73,7 @@ metadata_path = None
 TRIAL_RECORDINGS_DIR = "AGGREGATED"
 AUGMENTED_TRIAL_DIR = "AUGMENTED"
 NULL = "NULL"
+AXIS_LABELS = ["X", "Y", "Z"]
 
 console = Console()
 parser = ArgumentParser(description="Aggregate Data From QTM, Theia, and Target Controller")
@@ -126,8 +127,8 @@ def get_vector(out, data_frame, point_0, point_1, transpose = None, invert_about
             out[:, 0:3] = np.array([np.nan, np.nan, np.nan])
             print(f"Unable to locate: {point_label}")
             return False
-    p0 = data_frame[[f"{point_0} {axis}" for axis in ["X", "Y", "Z"]]].values if point_0 is not None else np.zeros((data_frame.shape[0], 3))
-    p1 = data_frame[[f"{point_1} {axis}" for axis in ["X", "Y", "Z"]]].values if point_1 is not None else np.zeros((data_frame.shape[0], 3))
+    p0 = data_frame[[f"{point_0} {axis}" for axis in AXIS_LABELS]].values if point_0 is not None else np.zeros((data_frame.shape[0], 3))
+    p1 = data_frame[[f"{point_1} {axis}" for axis in AXIS_LABELS]].values if point_1 is not None else np.zeros((data_frame.shape[0], 3))
     
     if transpose is not None:
         p0 = np.einsum('nij,nj->ni', transpose, p0)
@@ -144,8 +145,8 @@ def get_midpoint(out, data_frame, point_0, point_1):
             out[:, 0:5] = np.array([np.nan, np.nan, np.nan, np.nan, np.nan])
             return False
         
-    p0 = data_frame[[f"{point_0} {axis}" for axis in ["X", "Y", "Z"]]].values
-    p1 = data_frame[[f"{point_1} {axis}" for axis in ["X", "Y", "Z"]]].values
+    p0 = data_frame[[f"{point_0} {axis}" for axis in AXIS_LABELS]].values
+    p1 = data_frame[[f"{point_1} {axis}" for axis in AXIS_LABELS]].values
     out[:, 0] = (p0[0] + p1[0]) / 2
     out[:, 1] = (p0[1] + p1[1]) / 2
     out[:, 2] = (p0[2] + p1[2]) / 2
@@ -167,8 +168,8 @@ def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
     return stacked_rot_mats
 
 def get_joint_joint_distance(out, joint_frame, joint_0, joint_1, normalised_to = None):
-    p0_labels = [f"{joint_0} {axis}" for axis in ["X", "Y", "Z"]] if joint_0 is not None else []
-    p1_labels = [f"{joint_1} {axis}" for axis in ["X", "Y", "Z"]] if joint_1 is not None else []
+    p0_labels = [f"{joint_0} {axis}" for axis in AXIS_LABELS] if joint_0 is not None else []
+    p1_labels = [f"{joint_1} {axis}" for axis in AXIS_LABELS] if joint_1 is not None else []
     for joint_label in set(p0_labels) | set(p1_labels):
         if joint_label not in joint_frame:
             out[:] = np.nan
@@ -191,9 +192,9 @@ def get_plane_normal(out, joint_frame, origin, joint_0, joint_1):
             return False
     yaw = np.nan
     pitch = np.nan
-    p0 = joint_frame[[f"{origin} {axis}" for axis in ["X", "Y", "Z"]]].values
-    v1 = joint_frame[[f"{joint_0} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
-    v2 = joint_frame[[f"{joint_1} {axis}" for axis in ["X", "Y", "Z"]]].values - p0
+    p0 = joint_frame[[f"{origin} {axis}" for axis in AXIS_LABELS]].values
+    v1 = joint_frame[[f"{joint_0} {axis}" for axis in AXIS_LABELS]].values - p0
+    v2 = joint_frame[[f"{joint_1} {axis}" for axis in AXIS_LABELS]].values - p0
     normal = np.cross(v1, v2)
     normal = normal / np.linalg.norm(normal, axis=1, keepdims=True)
     yaw, pitch = get_vector_orientation(normal)
@@ -492,8 +493,8 @@ class TrialAugmenter():
             ("ANGLE_NORM", TrialAugmenter.normalise_angles),
             ("POINTING", TrialAugmenter.pointing_labelling),
             ("BEHAVIOURS", TrialAugmenter.behaviour_labelling),
-            # ("ABSOLUTE_MOTION", ),
-            # ("RELATIVE_MOTION", ),
+            ("ABSOLUTE_MOTION", TrialAugmenter.absolute_motion),
+            ("RELATIVE_MOTION", TrialAugmenter.relative_motion),
             # ("BEST_RAY", TrialAugmenter.best_ray),
             # ("FIXATIONS", TrialAugmenter.fixations), # label each frame's fixation (if present) and the median position of the fixation with error to target (maybe label saccades?)
         ]
@@ -504,6 +505,46 @@ class TrialAugmenter():
                 if augmentation not in augmentation_keys:
                     del self.augmentations[augmentation]
 
+    ## Motion
+    # for simpler classifiers, we may want to use motion features, as these might better describe the transitions of states, rather than just pose. Likely we would want both, as pose is also important for detecting pointing specifically, compared to other gestures, but positional data alone may be lacking as people with different proportions may result in different data for the 'same' pose, but equally could also have different velocities...
+
+    # Get the velocity, acceleration, and jerk? of joints, relative to coordinate system and origin (e.g. given data normalised to participant, how fast are they moving)
+    def absolute_motion(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+        # do we just want speed, or velocity in x, y, and z coords? could alternatively do magnitude and provide a yaw and pitch?
+        features = [augmented_trial]
+        joints = [
+            *[f"{side}_{marker}" for side in ["ON_HAND", "OFF_HAND"] for marker in ["INDEX_TIP", "INDEX_BASE", "PINKY_BASE", "HAND", "ELBOW", "SHOULDER"]], # Hands
+            *["HEAD", "PELVIS", "CHIN"]  # Body
+        ]
+
+        for joint in joints:
+            joint_labels = [f"{joint} {axis}" for axis in AXIS_LABELS]
+            joint_pos = augmented_trial.loc[:, joint_labels]
+            joint_motion = np.zeros((augmented_trial.shape[0], 8))
+            joint_motion[1:, 0:3] = (joint_pos[1:, :] - joint_pos[:-1, :]) / (1/100.) # adjust to per second
+            joint_motion[0, 0:3] = joint_pos[1, :] - joint_pos[0, :]
+            joint_motion[:, 3] = np.linalg.norm(joint_motion[:, 0:3], axis=1) # get magnitude
+            joint_acceleration = np.zeros((augmented_trial.shape[0], 4))
+            joint_acceleration[1:, 4:] = joint_motion[1:, 0:4] - joint_pos[:-1, 0:4]
+            joint_acceleration[0, 4:] = joint_motion[1, 0:4] - joint_motion[0, 0:4]
+            features.append(pd.DataFrame(joint_motion, columns=[
+                *[f"{j}_VELOCITY" for j in joint_labels],
+                f"{joint}_VELOCITY_MAGNITUDE"
+                *[f"{j}_ACCELERATION" for j in joint_labels],
+                f"{joint}_ACCELERATION_MAGNITUDE"
+            ]))
+
+        # features to add, errors
+        return (pd.concat(features, axis=1), [])
+    
+    # While the previous function looks at motion of joints compared to origin, this looks at motion of joints relative to each other (e.g. how fast is one joint approaching or leaving another?)
+    def relative_motion(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+        # Will require having motion in each coordinate axis to get relative motion...
+        pass
+        # features to add, errors
+        # return (, [])
+
+    ## Normalise data to coordinate system derived from participant body landmarks.
     def torso_origin_positions(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
         axis_labels = ["X", "Y", "Z"]
         features = [augmented_trial]
@@ -662,7 +703,7 @@ class TrialAugmenter():
             if origin_0 is not None:
                 get_vector(v_0, joint_frame, origin_0, joint_0, transposed, invert_about_transverse=inverse_yaw)
             else:
-                v_0[:,0:3] = joint_frame.loc[:, [f"{joint_0} {axis}" for axis in ["X", "Y", "Z"]]].to_numpy()
+                v_0[:,0:3] = joint_frame.loc[:, [f"{joint_0} {axis}" for axis in AXIS_LABELS]].to_numpy()
                 normalise_0 = False
 
             normalise_1 = True
@@ -670,7 +711,7 @@ class TrialAugmenter():
             if origin_1 is not None:
                 get_vector(v_1, joint_frame, origin_1, joint_1, transposed, invert_about_transverse=inverse_yaw)
             else:
-                v_1[:,0:3] = joint_frame.loc[:, [f"{joint_1} {axis}" for axis in ["X", "Y", "Z"]]].to_numpy()
+                v_1[:,0:3] = joint_frame.loc[:, [f"{joint_1} {axis}" for axis in AXIS_LABELS]].to_numpy()
                 normalise_1 = False
             
             v_0_yaw, v_0_pitch = get_vector_orientation(v_0, inverse_yaw, normalise=normalise_0, account_for_roll=False)
@@ -1248,7 +1289,7 @@ class TrialAugmenter():
                     target_centre = target_df.loc[0, [f"{field_prefix}_CENTRE {f}" for f in fields]].tolist()
                     corners = np.zeros((target_df.shape[0], 12))
                     get_corners(corners, *target_centre)
-                    corner_cols = [f"{field_prefix}_{c} {f}" for c in ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"] for f in ["X", "Y", "Z"]]
+                    corner_cols = [f"{field_prefix}_{c} {f}" for c in ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"] for f in AXIS_LABELS]
                     target_dfs.append(pd.DataFrame(corners, index = augmented_trial.index.copy(), columns = corner_cols))
                     if corner_cols[0] in augmented_trial:
                         augmented_trial.drop(corner_cols, axis=1, inplace=True)
@@ -1256,9 +1297,9 @@ class TrialAugmenter():
                     if active_target == (row, col):
                         subtarget = np.zeros((augmented_trial.shape[0], 3))
                         get_subtarget(subtarget, metadata.sub_target[-1], *target_centre)
-                        target_dfs.append(pd.DataFrame(subtarget, index = augmented_trial.index.copy(), columns = [f"ACTIVE_LED {a}" for a in ["X", "Y", "Z"]]))
+                        target_dfs.append(pd.DataFrame(subtarget, index = augmented_trial.index.copy(), columns = [f"ACTIVE_LED {a}" for a in AXIS_LABELS]))
                         if f"ACTIVE_LED X" in augmented_trial:
-                            augmented_trial.drop([f"ACTIVE_LED {a}" for a in ["X", "Y", "Z"]], axis=1, inplace=True)
+                            augmented_trial.drop([f"ACTIVE_LED {a}" for a in AXIS_LABELS], axis=1, inplace=True)
 
         return (pd.concat(target_dfs, axis=1), [])
 
