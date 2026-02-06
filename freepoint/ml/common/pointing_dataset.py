@@ -387,12 +387,12 @@ class PointingDatasetBuilder():
                     
                     if len(message) > 0:
                         print(f'Errors: {"\n".join(message)}')
-
-                    if trial_key not in trial_cache:
+                    elif trial_key not in trial_cache:
                         if trial is not None and cache_limit != 0:
                             trial_cache[trial_key] = trial
                             if cache_limit > 0 and len(trial_cache) > cache_limit:
                                 trial_cache.popitem(False)
+                                
                     if progress is not None:
                         progress.update(r_task, advance=1)
 
