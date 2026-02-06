@@ -230,9 +230,11 @@ class PointingDataset(Dataset):
         #     print("Limiting indices used as frames removed during feature extraction", window_cap)
         #     return (features[window[:window_cap], :], labels[window[:window_cap], :], annotations)
         if self.flatten_sequences:
+            # print(f"Flattening - input: {features.shape}, labels: {labels.shape}")
             features = features.ravel()
             if len(labels.shape) > 1:
                 labels = labels.ravel()
+            # print(f"Flattened - input: {features.shape}, labels: {labels.shape}")
         return (features, labels, seq_length, annotations)
 
 class PointingDatasetBuilder():
@@ -394,7 +396,8 @@ class PointingDatasetBuilder():
                     removed_windows += removed_count
                     
                     if len(message) > 0:
-                        print(f'Errors: {"\n".join(message)}')
+                        err_msg = "\n".join(message)
+                        print(f'Errors: {err_msg}')
                     elif trial_key not in trial_cache:
                         if trial is not None and cache_limit != 0:
                             trial_cache[trial_key] = trial

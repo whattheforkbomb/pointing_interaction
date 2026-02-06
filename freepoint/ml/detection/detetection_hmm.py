@@ -343,7 +343,9 @@ def pretty_print_per_state_accuracy(acc_per_state, overall_acc, C):
         print(f"  {label}: {acc:.3f}" if np.isfinite(acc) else f"  {label}: n/a (no frames)")
     print(f"\nOverall frame accuracy: {overall_acc:.3f}")
 
-
+def save_model(initial_distribution, normalised_transition_matrix, means, covariances):
+    
+    pass
 
 data_cache = OrderedDict()
 input_feature_path = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/positional.txt"
@@ -352,6 +354,9 @@ if isfile(input_feature_path):
     with open(input_feature_path, 'r') as input_features_file:
         for line in input_features_file:
             input_features.append(line.rstrip("\n"))
+if len(input_features) < 1:
+    print(f"Not input features found at: {input_feature_path}")
+    exit(2)
 output_features = ["POINTING_PHASE"]
 training_data_dir = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/AUGMENTED"
 annotations_file = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/Annotations.json"
@@ -385,17 +390,9 @@ train_indices, test_indices = next(dataset.train_test_split(0.8, [
     # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
 ]))
 
-# TODO
-# With the data subsets, we need to now train the hmm on the sequences.
-#  1. Need to encode the pointing phase labels numerically
-
-# train_subset = [dataset[i] for i in train_indices]
 test_subset = [(dataset[i][0], dataset[i][1]) for i in test_indices]
 train_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices))# [0:50]))
 # test_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))# [0:50]))
-# test_subset = dataset[test_indices]
-# print(len(train_subset), train_subset[0])
-# print(len(test_subset), test_subset[0])
 
 print("Estimating HMM parameters")
 initial_distribution, normalised_transition_matrix, means, covariances = estimate_supervised_hmm_params(

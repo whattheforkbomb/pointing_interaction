@@ -11,8 +11,9 @@ from rich.progress import Progress
 
 from torch.utils.data import DataLoader, SubsetRandomSampler
 from sklearn.ensemble import AdaBoostClassifier, GradientBoostingClassifier, RandomForestClassifier
+from sklearn.model_selection import cross_val_score
 
-from freepoint.ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
+from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 
 # Ada - creates models for misclassified data
 # Gradient/XGBoost - builds trees to fit residuals, uses regularisation to reduce overfitting
@@ -134,18 +135,21 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 
 # Program Start
 data_cache = OrderedDict()
-input_feature_path = "C:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/positional.txt"
+input_feature_path = "C:/Users/james/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/positional.txt"
 input_features = []
 if isfile(input_feature_path):
     with open(input_feature_path, 'r') as input_features_file:
         for line in input_features_file:
             input_features.append(line.rstrip("\n"))
+if len(input_features) < 1:
+    print(f"Not input features found at: {input_feature_path}")
+    exit(2)
 output_features = ["POINTING_PHASE"]
-training_data_dir = "C:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/AUGMENTED"
-annotations_file = "C:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/Annotations.json"
+training_data_dir = "C:/Users/james/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/AUGMENTED"
+annotations_file = "C:/Users/james/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/Annotations.json"
 cache_limit = 12000
 resample = 5 # 20Hz
-window_size = 20
+window_size = 5
 expected_sequence_length = 350
 dataset_builder = PointingDatasetBuilder(
     training_data_dir, 
@@ -172,15 +176,41 @@ if dataset is None:
 
 # split dataset 80:20, to get train - test subsets
 # Additionally, stratify the data so that the same ratio of hand pointing behaviours are seen
+print("Splitting into subsets")
+print(f"dataset found {len(dataset)} windows")
 train_indices, test_indices = next(dataset.train_test_split(0.8, [
     lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
     # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
 ]))
+print(f"dataset found {len(dataset)} windows")
 
-train_subset_x = (x[0,...].numpy() for x, y, size, meta in DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices)))# [0:50]))
-train_subset_y = (y[0,...].numpy() for x, y, size, meta in DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices)))# [0:50]))
+# Unable to pass generator, or partially train, must provide the full set of data...
+print("Fetching subsets")
+train_dataloader = DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices))
+train_subset_x = np.zeros((train_indices.shape[0], len(input_features) * window_size))
+train_subset_y = np.zeros((train_indices.shape[0], 1))
 
+print(train_subset_x.shape, train_subset_y.shape)
+for i, (x, y, size, meta) in enumerate(train_dataloader):
+    # print(f"processing {i}, {x.shape}, {y.shape}")
+    train_subset_x[i, :] = x.numpy()[0,...]
+    train_subset_y[i, :] = y.numpy()[0,...]
+print(train_subset_x.shape, train_subset_y.shape)
+    
 # We also want to do 'bag-of-features', generating the mean, stddev, variance, etc, on the window to get more features.
 ab_classifier_model = AdaBoostClassifier()
 print("Training AdaBoost Classifier")
-ab_classifier_model.fit(train_subset_x, train_subset_y)
+ab_classifier_model = ab_classifier_model.fit(train_subset_x, train_subset_y.ravel())
+del train_subset_x
+del train_subset_y
+
+test_dataloader = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))
+test_subset_x = np.zeros((test_indices.shape[0], len(input_features) * window_size))
+test_subset_y = np.zeros((test_indices.shape[0], 1))
+for i, (x, y, size, meta) in enumerate(test_dataloader):
+    # print(f"processing {i}, {x.shape}, {y.shape}")
+    test_subset_x[i, :] = x.numpy()[0,...]
+    test_subset_y[i, :] = y.numpy()[0,...]
+print(test_subset_x.shape, test_subset_y.shape)
+score = ab_classifier_model.score(test_subset_x, test_subset_y.ravel())
+print(f"Model Accuracy = {score}")
