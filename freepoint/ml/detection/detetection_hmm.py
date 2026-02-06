@@ -1,13 +1,26 @@
+import sys
+from os.path import isfile, realpath, dirname
+script_root = dirname(dirname(dirname(realpath(__file__))))
+sys.path.insert(1, script_root)
+
+import traceback
 from collections import OrderedDict
 import numpy as np
 import pandas as pd
+from rich.progress import Progress
 from hmmlearn.hmm import GaussianHMM
-from freepoint.ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
+from torch.utils.data import DataLoader, SubsetRandomSampler
 
+from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 
 # Developed with usage of Copilot
 
 POINTING_STATES = 3
+ID_TO_STATE = {
+    0: "NULL",
+    1: "START",
+    2: "HOLD"
+}
 
 # Build a transition matrix; 1 for allowed transitions, 0 for forbidden.
 # Allowed: NA->NA, NA->START, START->START, START->HOLD, HOLD->HOLD, HOLD->NA
@@ -34,11 +47,11 @@ def normalize_rows(mat, eps=1e-12):
     return mat
 
 
-def estimate_supervised_hmm_params(sequences_X, sequences_y,
-                                   state_count, transition_matrix, 
+def estimate_supervised_hmm_params(data_loader,
+                                   state_count, feature_count, transition_matrix, 
                                    covariance_type='diag',
                                    laplace=1.0, eps=1e-6):
-    feature_count = sequences_X[0].shape[1]
+    # sequences_X, sequences_y = list(zip(*sequences))
     
     # Start counts and transition counts (apply mask later)
     start_counts = np.zeros(state_count)
@@ -52,20 +65,26 @@ def estimate_supervised_hmm_params(sequences_X, sequences_y,
     else:
         sumsq = np.zeros((state_count, feature_count))  # diag
     
-    for X, y in zip(sequences_X, sequences_y):
-        assert X.shape[0] == y.shape[0]
-        start_counts[y[0]] += 1
+    for X, y, size, metadata in data_loader:
+        samples = X.numpy()[0,...]
+        labels = y.numpy()[0,...]
+        # print(f"data shapes: {samples.shape}, {labels.shape}")
+        assert samples.shape[0] == labels.shape[0]
+        start_counts[labels[0]] += 1
         # transitions
-        for t in range(len(y) - 1):
-            i, j = y[t], y[t+1]
+        for t in range(len(labels) - 1):
+            i, j = labels[t], labels[t+1]
             transitions_count[i, j] += 1
         # emissions
         for k in range(state_count):
-            mask = (y == k)
+            mask = (labels[:, 0] == k)
+            # print(f"Mask: {mask}")
             if mask.any():
-                Xk = X[mask]
+                Xk = samples[mask, :]
+                # print(f"Xk: {Xk.shape}\nsums: {sums.shape}")
+                # print(f"Xk sum: {Xk.sum(axis=0).shape}")
                 counts[k] += Xk.shape[0]
-                sums[k]   += Xk.sum(axis=0)
+                sums[k]   = sums[k] + Xk.sum(axis=0)
                 if covariance_type == 'full':
                     sumsq[k] += np.einsum('ti,tj->ij', Xk, Xk)
                 else:
@@ -124,12 +143,12 @@ def make_hmm_from_supervised(pi, A, mus, covs, covariance_type='diag'):
     model.covars_    = covs
     return model
 
-def fill_nan(df, in_features, out_features, expected_sequence_length, log):
+def fill_nan(df, in_features, out_features, expected_sequence_length):
     features_in_dataset = [f for f in in_features if f in df]
     missing_features = list(set(in_features) - set(features_in_dataset))
     if len(missing_features) > 0:
         # input_frame = pad(input_frame, 1, missing_features)
-        # print(f"Trial is missing features {log[1]}")
+        print(f"Trial is missing features {missing_features}")
         # save_logs(log, "ERROR", f"Features are missing: {missing_features}")
         return None
     
@@ -137,7 +156,7 @@ def fill_nan(df, in_features, out_features, expected_sequence_length, log):
         missing_rows = expected_sequence_length - df.shape[0]
         missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=np.float64)
         missing_rows = pd.DataFrame(missing_rows, columns=df.columns)
-        df = pd.concat(df, missing_rows, axis=0)
+        df = pd.concat((df, missing_rows), axis=0)
 
     nan_index = df[features_in_dataset].isnull()
     nan_frames = []
@@ -151,7 +170,7 @@ def fill_nan(df, in_features, out_features, expected_sequence_length, log):
     # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
     #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
     if np.any(df[features_in_dataset].isnull().values):
-        print(f"Unable to fill missing data {log[1]}")
+        print(f"Unable to fill missing data")
         # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
         # save_logs(log, "ERROR", "Unable to fill data as too much is missing")
         return None
@@ -195,6 +214,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
         encoded_phase[(phase[:] == "START_PHASE")] = 1
         encoded_phase[(phase[:] == "HOLD_PHASE")] = 2
         output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
+        # print(f"window_size = {phase.shape}, output size={encoded_phase.shape}, output_frame={output_frame}")
     else:
         output_frame = filtered_dataframe.loc[:, out_features]
     output_frame = output_frame.astype('int64')
@@ -227,23 +247,186 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
 
+def viterbi_decode(model, X):
+    print(X.shape)
+    logprob, states = model.decode(X, algorithm='viterbi')
+    return logprob, states
+
+
+def segments_from_states(states):
+    """
+    Returns list of (state_id, start_idx, end_idx_exclusive)
+    """
+    out = []
+    if len(states) == 0: return out
+    s = states[0]
+    start = 0
+    for t in range(1, len(states)):
+        if states[t] != s:
+            out.append((s, start, t))
+            s = states[t]
+            start = t
+    out.append((s, start, len(states)))
+    return out
+
+def pretty_segments(segments):
+    return [(ID_TO_STATE[s], i, j) for s, i, j in segments]
+
+
+def to_1d(y):
+    """Accept (list of arrays) or single 1D array and return a single 1D array."""
+    if isinstance(y, (list, tuple)):
+        return np.concatenate([np.asarray(a).ravel() for a in y], axis=0)
+    return np.asarray(y).ravel()
+
+def confusion_matrix_3(y_true, y_pred, n_classes=3):
+    """Simple confusion matrix: rows = true class, cols = predicted class."""
+    y_true = to_1d(y_true)
+    y_pred = to_1d(y_pred)
+    C = np.zeros((n_classes, n_classes), dtype=int)
+    for t, p in zip(y_true, y_pred):
+        C[t, p] += 1
+    return C
+
+
+def per_state_prf(y_true, y_pred, n_classes=3, eps=1e-12):
+    """
+    Returns dicts for precision, recall, F1 per state.
+    Precision_k = TP_k / (TP_k + FP_k)
+    Recall_k    = TP_k / (TP_k + FN_k)
+    F1_k        = 2 * P * R / (P + R)
+    """
+    C = confusion_matrix_3(y_true, y_pred, n_classes)  # rows=true, cols=pred
+    TP = np.diag(C).astype(float)
+    FP = C.sum(axis=0) - TP
+    FN = C.sum(axis=1) - TP
+
+    precision = (TP + eps) / (TP + FP + eps)
+    recall    = (TP + eps) / (TP + FN + eps)
+    f1        = 2 * precision * recall / (precision + recall + eps)
+
+    macro_f1 = np.nanmean(f1)
+    micro_f1 = (2 * TP.sum()) / (2 * TP.sum() + FP.sum() + FN.sum() + eps)
+
+    return dict(precision=precision, recall=recall, f1=f1,
+                macro_f1=macro_f1, micro_f1=micro_f1, C=C)
+
+def pretty_print_prf(metrics):
+    precision = metrics['precision']; recall = metrics['recall']; f1 = metrics['f1']
+    print("Per-state precision / recall / F1:")
+    for k in range(len(precision)):
+        label = ID_TO_STATE.get(k, str(k))
+        print(f"  {label}: P={precision[k]:.3f}, R={recall[k]:.3f}, F1={f1[k]:.3f}")
+    print(f"\nMacro-F1: {metrics['macro_f1']:.3f}  |  Micro-F1: {metrics['micro_f1']:.3f}")
+
+
+def per_state_accuracy(y_true, y_pred, n_classes=3):
+    """
+    Per-state accuracy = correctly predicted frames for that state / total frames of that state (support).
+    This is equivalent to per-class recall on frames.
+    """
+    C = confusion_matrix_3(y_true, y_pred, n_classes)
+    support = C.sum(axis=1)   # frames per true class
+    correct = np.diag(C)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        acc_per_state = np.where(support > 0, correct / support, np.nan)
+    overall_acc = correct.sum() / C.sum() if C.sum() > 0 else np.nan
+    return acc_per_state, overall_acc, C
+
+def pretty_print_per_state_accuracy(acc_per_state, overall_acc, C):
+    print("Confusion matrix (rows=true, cols=pred):")
+    print(C)
+    print()
+    print("Per-state accuracy (recall):")
+    for k, acc in enumerate(acc_per_state):
+        label = ID_TO_STATE.get(k, str(k))
+        print(f"  {label}: {acc:.3f}" if np.isfinite(acc) else f"  {label}: n/a (no frames)")
+    print(f"\nOverall frame accuracy: {overall_acc:.3f}")
+
+
+
 data_cache = OrderedDict()
-input_features = 
+input_feature_path = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/positional.txt"
+input_features = []
+if isfile(input_feature_path):
+    with open(input_feature_path, 'r') as input_features_file:
+        for line in input_features_file:
+            input_features.append(line.rstrip("\n"))
 output_features = ["POINTING_PHASE"]
-training_data_dir = 
-annotations_file = 
+training_data_dir = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/AUGMENTED"
+annotations_file = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/Annotations.json"
 cache_limit = 12000
 resample = 5 # 20Hz
 window_size = 20
 expected_sequence_length = 350
-dataset = PointingDatasetBuilder(
+dataset_builder = PointingDatasetBuilder(
     training_data_dir, 
     annotations_file, 
     data_cache,
-    lambda df, trial_key: fill_nan(df, input_features, output_features),
-    lambda df, trial_key: get_features(df, input_features, output_features, expected_sequence_length), 
-    1, 
-    window_size, 
-    cache_limit,
+    lambda df, trial_key: fill_nan(df, input_features, output_features, expected_sequence_length),
+    lambda df, trial_key: get_features(df, input_features, output_features, None), 
+    window_size=window_size, 
+    cache_limit=cache_limit,
     sample_rate=resample
 )
+
+dataset = None
+with Progress() as p_bar: 
+    dataset = dataset_builder.build(progress_bar=p_bar)
+
+if dataset is None:
+    print("Unable to successfully load the dataset")
+    exit(1)
+
+# split dataset 80:20, to get train - test subsets
+# Additionally, stratify the data so that the same ratio of hand pointing behaviours are seen
+train_indices, test_indices = next(dataset.train_test_split(0.8, [
+    lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
+    # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
+]))
+
+# TODO
+# With the data subsets, we need to now train the hmm on the sequences.
+#  1. Need to encode the pointing phase labels numerically
+
+# train_subset = [dataset[i] for i in train_indices]
+test_subset = [(dataset[i][0], dataset[i][1]) for i in test_indices]
+train_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices))# [0:50]))
+# test_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))# [0:50]))
+# test_subset = dataset[test_indices]
+# print(len(train_subset), train_subset[0])
+# print(len(test_subset), test_subset[0])
+
+print("Estimating HMM parameters")
+initial_distribution, normalised_transition_matrix, means, covariances = estimate_supervised_hmm_params(
+    train_subset, state_count=POINTING_STATES, feature_count=len(input_features), transition_matrix = transition_matrix
+)
+
+print("Creating HMM from parameters")
+hmm_model = make_hmm_from_supervised(
+    initial_distribution, normalised_transition_matrix, means, covariances
+)
+
+print("Testing model")
+x_test, y_test = list(zip(*test_subset))
+y_test = np.vstack(y_test)
+# print(x_test)
+logprob, y_hat = viterbi_decode(hmm_model, np.vstack(x_test))
+print("Frame accuracy:", (y_hat == y_test).mean())
+# print("Segments:", pretty_segments(segments_from_states(y_hat)))
+
+
+# Single sequence:
+# y_true, y_pred are shape (T,)
+acc_per_state, overall_acc, C = per_state_accuracy(y_test, y_hat)
+pretty_print_per_state_accuracy(acc_per_state, overall_acc, C)
+
+# # Multiple sequences:
+# # y_true_list = [y_true_seq1, y_true_seq2, ...]
+# # y_pred_list = [y_pred_seq1, y_pred_seq2, ...]
+# acc_per_state, overall_acc, C = per_state_accuracy(y_true_list, y_pred_list)
+# pretty_print_per_state_accuracy(acc_per_state, overall_acc, C)
+
+
+metrics = per_state_prf(y_test, y_hat, n_classes=3)
+pretty_print_prf(metrics)

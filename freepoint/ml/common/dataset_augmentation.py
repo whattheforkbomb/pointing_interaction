@@ -472,8 +472,9 @@ class TrialAugmenter():
                 console.print(f"[red]Unable to successfully save augmented trial data: {trial_metadata.participant} - {trial_metadata.augmented_fname}")
         return (trial_metadata.augmented_fname, trial_metadata.trial_annotations | {"Total Frames": augmented_trial.shape[0]})
     
-    def __init__(self, data_dir, augmentation_keys = [], force_augmentation = [], study_level_aggregation = False):
+    def __init__(self, data_dir, output_dir, augmentation_keys = [], force_augmentation = [], study_level_aggregation = False):
         self.data_dir = data_dir
+        self.output_dir = output_dir
         self.study_level_aggregation = study_level_aggregation
         self.augmentations = [
             ("TARGET", TrialAugmenter.target_augmentation),
@@ -1412,7 +1413,7 @@ while not meta_valid:
 
 ## Run augmentation
 meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadata.METADATA_COLS)
-augmenter = TrialAugmenter(data_dir, force_augmentation=force_augmentation, study_level_aggregation=study_level_aggregation)
+augmenter = TrialAugmenter(data_dir, output_dir, force_augmentation=force_augmentation, study_level_aggregation=study_level_aggregation)
 
 ## Test solo
 # test_row = TrialMetadata(meta_df.loc[0,:])

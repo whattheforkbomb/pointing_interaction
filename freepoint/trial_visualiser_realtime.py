@@ -317,14 +317,18 @@ class RecordingDataProvider():
                 else:
                     data_loaded = True
         else:
+            # print(dict(grouped_trials))
             trial_data = {
-                k: [t[t.index(self.group_by_pattern)+1:] for t in v] for k, v in groupby(listdir(self.source_dir), lambda fname: fname.split(self.group_by_pattern)[0])
+                k: [t[t.index(self.group_by_pattern)+1:] for t in v] for k, v in 
+                    groupby(listdir(self.source_dir), lambda fname: fname.split(self.group_by_pattern)[0])
             }
             data_loaded = len(trial_data)
         
         if not data_loaded:
             console.log(f"[red]Unable to load any trial data: {self.source_dir} {self.recording_sub_dir} {self.group_by_pattern}[/red]")
             return {}
+        
+        print(f"Found {data_loaded} trials")
 
         return trial_data
 

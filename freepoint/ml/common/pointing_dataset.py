@@ -8,6 +8,7 @@ import pandas as pd
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from collections import OrderedDict
+import traceback
 
 # Parallel Processing
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -208,6 +209,8 @@ class PointingDataset(Dataset):
 
         features, labels, seq_length = self.feature_extractor(sample_dataframe.loc[window, :], sample_key)
 
+        # print(features.shape, labels.shape, seq_length)
+
         if self.predicted_frames > 0:
             labels = labels[-self.predicted_frames:, :]
 
@@ -239,7 +242,7 @@ class PointingDatasetBuilder():
     PARTICIPANT = "PARTICIPANT"
 
     @staticmethod
-    def __fetchtrials__(data_dir: str, annotations_file: str):
+    def __fetchtrials__(data_dir: str, annotations_file: str, limit: int = -1):
         if not isdir(data_dir):
             print(f"Unable to locate data directory: {data_dir}")
             return None
@@ -253,26 +256,35 @@ class PointingDatasetBuilder():
         if data_annotations is None:
             return None
         # print(len(data_annotations))
-
-        trials = {k: (join(data_dir, k), data_annotations[k] | {PointingDatasetBuilder.CLUSTER: data_annotations[k][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: k.split('_')[0]}) for k in listdir(data_dir)}
+        trials = listdir(data_dir)
+        if limit > 0:
+            trials = trials[0:limit]
+        trials = {k: (join(data_dir, k), data_annotations[k] | {PointingDatasetBuilder.CLUSTER: data_annotations[k][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: k.split('_')[0]}) for k in trials}
         return trials
     
     @staticmethod
     def parallel_sliding_window_generation(trials, window_size, window_overlap, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, pointing_only=False, progress=None, workers=16):
+        def load_trial(trial, cache, cache_provided, completion_queue):
+            try:
+                valid_windows, removed_windows, trial_key, raw_df, msg = get_sliding_window_indices(trial, cache, cache_provided, completion_queue)
+                completion_queue.put((valid_windows, removed_windows, trial_key, raw_df, msg))
+            except Exception as e:
+                completion_queue.put((None, 0, trial, None, [f"Error fetching windows for trial {trial[0]}: {str(traceback.format_exception(e))}"]))
+
         def skip_null_only_windows(window, start=None, end=None):
             # return the full window if no annotations exist for a gesture (e.g. explicit null gesture or non-pointing gesture recorded.)
             if start is None or end is None:
                 return True
             
-            # if pointing_only:
-            #     return (start < window[-1] and start > window[0]) or \
-            #         (end < window[-1] and end > window[0]) or \
-            #         (start < window[0] and end > window[-1])
+            if pointing_only:
+                return (start < window[-1] and start > window[0]) or \
+                    (end < window[-1] and end > window[0]) or \
+                    (start < window[0] and end > window[-1])
 
             # Keep window if the start or end exist within the window, or they exist either side of the window (e.g. the entire window contains a gesture)
-            return (start < window[-1] and start > window[0]) or \
-                (end < window[-1] and end > window[0]) or \
-                (start < window[0] and end > window[-1])
+            return True#(start < window[-1] and start > window[0]) or \
+                # (end < window[-1] and end > window[0]) or \
+                # (start < window[0] and end > window[-1])
         
         def get_sliding_window_indices(trial, cache, cache_provided, completion_queue):
             trial_key, (trial_file, trial_annotations) = trial
@@ -291,15 +303,13 @@ class PointingDatasetBuilder():
                 raw_df = pd.read_csv(trial_file)
                 if raw_df is None:
                     msg.append(f"Unable to locate trial: {trial_key}")
-                    completion_queue.put((sliding_windows, removed_windows, trial_key, raw_df, msg))
-                    return
+                    return (sliding_windows, removed_windows, trial_key, raw_df, msg)
             
             if gap_filling is not None:
                 df = gap_filling(raw_df, trial_key)
                 if df is None:
                     msg.append(f"Failed to gap_fill {trial_key}")
-                    completion_queue.put((sliding_windows, removed_windows, trial_key, raw_df, msg))
-                    return
+                    return (sliding_windows, removed_windows, trial_key, raw_df, msg)
             else:
                 df = raw_df
 
@@ -324,6 +334,8 @@ class PointingDatasetBuilder():
                     sliding_windows = [(trial_key, trial_file, sample_range, trial_annotations)]
                 else:
                     removed_windows = 1
+                
+                # print("Submitting result to queue")
                 completion_queue.put((sliding_windows, removed_windows, trial_key, raw_df, msg))
                 return
 
@@ -340,7 +352,7 @@ class PointingDatasetBuilder():
             valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in sliding_windows if skip_null_only_windows(w, first_pointing_frame, last_pointing_frame) and feature_extractor(df.loc[w,:], trial_key)[0] is not None]
 
             removed_windows = len(sliding_windows) - len(valid_windows)
-            completion_queue.put((valid_windows, removed_windows, trial_key, raw_df, msg))
+            return (valid_windows, removed_windows, trial_key, raw_df, msg)
 
         completion_queue = Queue()
         generated_windows = []
@@ -349,35 +361,45 @@ class PointingDatasetBuilder():
         cache_provided = len(trial_cache) > 0
 
         # Process the DataFrame in parallel using 16 threads
+        print(f"Scheduling {len(trials)} trials for window generation")
         with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = [
-                executor.submit(get_sliding_window_indices, trial, trial_cache, cache_provided, completion_queue)
+                executor.submit(load_trial, trial, trial_cache, cache_provided, completion_queue)
                 for trial in trials
             ]
             # Monitor completion
-            r_task = progress.add_task(f"Creating Sample Windows From Trials", total=len(trials))
+            if progress is not None:
+                r_task = progress.add_task(f"Creating Sample Windows From Trials", total=len(trials))
+            print(f"Processing trial windows")
             for future in as_completed(futures):
+                # print("Processing Future")
                 while not completion_queue.empty():
+                    # print("queue is not empty")
                     windows, removed_count, trial_key, trial, message = completion_queue.get()
                     if windows is not None:
-                        generated_windows.extend(windows)
+                        if len(windows) > 0:
+                            generated_windows.extend(windows)
+                        else:
+                            print(f"Generated 0 windows for: {trial_key}")
+                    else:
+                        print(f"Failed to retrieve windows for: {trial_key}")
                     removed_windows += removed_count
                     
                     if len(message) > 0:
-                        print("\n".join(message))
+                        print(f'Errors: {"\n".join(message)}')
 
                     if trial_key not in trial_cache:
                         if trial is not None and cache_limit != 0:
                             trial_cache[trial_key] = trial
                             if cache_limit > 0 and len(trial_cache) > cache_limit:
                                 trial_cache.popitem(False)
-                    progress.update(r_task, advance=1)
+                    if progress is not None:
+                        progress.update(r_task, advance=1)
 
         total_possible_windows = len(generated_windows) + removed_windows
         if removed_windows > 0:
             print(f"Have dropped {removed_windows} sliding windows from the possible {total_possible_windows} windows")
         return generated_windows
-
 
     @staticmethod
     def get_sliding_window_indices(trials, window_size, window_overlap, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, cache = OrderedDict(), cache_limit: int = 0, pointing_only=False, progress=None):
@@ -488,7 +510,7 @@ class PointingDatasetBuilder():
             return (sliding_windows, None)
     
     # ideally want to adjust the window_overlap if not outputting just the final frame
-    def __init__(self, dir: str, annotations_file: str, cache: OrderedDict, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024, pointing_only=False, sample_rate=1):
+    def __init__(self, dir: str, annotations_file: str, cache: OrderedDict, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024, pointing_only=False, sample_rate=1, limit=-1):
         super().__init__()
         self.feature_extractor = feature_extractor
         self.gap_filling = gap_filling
@@ -498,7 +520,7 @@ class PointingDatasetBuilder():
         self.feature_transformations = []
         self.window_size = window_size
         self.window_overlap = window_overlap
-        self.trials = PointingDatasetBuilder.__fetchtrials__(dir, annotations_file)
+        self.trials = PointingDatasetBuilder.__fetchtrials__(dir, annotations_file, limit)
         self.cache_limit = cache_limit
         self.cache = cache
         self.pointing_only = pointing_only
@@ -511,9 +533,10 @@ class PointingDatasetBuilder():
         self.windows = PointingDatasetBuilder.parallel_sliding_window_generation(self.trials.items(), self.window_size, self.window_overlap, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate, feature_extractor=self.feature_extractor, trial_cache=self.cache, cache_limit=self.cache_limit, pointing_only=self.pointing_only, progress=progress_bar, workers=workers)
         
         print(f"cache initialised: {len(self.cache)}")
-        print(f"Generated {len(self.windows)} sliding windows for resample of {self.sample_rate}. First window frame count: {self.windows[0][2].shape}, step size = {self.windows[0][2][1]-self.windows[0][2][0]}\nFirst Window: {self.windows[0][2]}")
-        print(f"Second window frame count: {self.windows[1][2].shape}, step size = {self.windows[1][2][1]-self.windows[1][2][0]}\nSecond Window: {self.windows[1][2]}")
+        print(f"Generated {len(self.windows)} sliding windows for resample of {self.sample_rate}.")
+        print(f"First window frame count: {self.windows[0][2].shape}, step size = {self.windows[0][2][1]-self.windows[0][2][0]}\nFirst Window: {self.windows[0][2]}")
+        # print(f"Second window frame count: {self.windows[1][2].shape}, step size = {self.windows[1][2][1]-self.windows[1][2][0]}\nSecond Window: {self.windows[1][2]}")
         print(f"Window {self.sample_rate} frame count: {self.windows[self.sample_rate-1][2].shape}, step size = {self.windows[self.sample_rate-1][2][1]-self.windows[self.sample_rate-1][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate-1][2]}")
-        print(f"Window {self.sample_rate+1} frame count: {self.windows[self.sample_rate][2].shape}, step size = {self.windows[self.sample_rate][2][1]-self.windows[self.sample_rate][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate][2]}")
+        # print(f"Window {self.sample_rate+1} frame count: {self.windows[self.sample_rate][2].shape}, step size = {self.windows[self.sample_rate][2][1]-self.windows[self.sample_rate][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate][2]}")
 
         return PointingDataset(self.windows, self.gap_filling, self.feature_extractor, self.window_overlap, self.predicted_frames, self.cache_limit, loaded_data_frames=self.cache)
