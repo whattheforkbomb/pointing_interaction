@@ -22,7 +22,11 @@ from torchvision.transforms import Compose, ToTensor
 from sklearn.model_selection import StratifiedShuffleSplit
 
 class PointingDataset(Dataset):
-    def __init__(self, data: list, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame | None], feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray] | None], window_overlap: int, predicted_frames: int = -1, cache_limit: int = 1024, loaded_data_frames = OrderedDict()):
+    def __init__(self, data: list, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame | None], 
+                 feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray] | None], 
+                 window_overlap: int, predicted_frames: int = -1, cache_limit: int = 1024, loaded_data_frames = OrderedDict(), 
+                 flatten_sequences = False
+    ):
         self.data = data
         self.loaded_data_frames = loaded_data_frames
         self.feature_extractor = feature_extractor
@@ -30,6 +34,7 @@ class PointingDataset(Dataset):
         self.window_overlap = window_overlap
         self.predicted_frames = predicted_frames
         self.cache_limit = cache_limit
+        self.flatten_sequences = flatten_sequences
 
     def stratified_ratio_dataset_split(self, ratio, stratification_field_extractors, folds=1, truncation=None, sample_indices=None):
         def get_stratification_fields(sample):
@@ -224,7 +229,10 @@ class PointingDataset(Dataset):
         #     window_cap = indices_greater_than_frame[0]
         #     print("Limiting indices used as frames removed during feature extraction", window_cap)
         #     return (features[window[:window_cap], :], labels[window[:window_cap], :], annotations)
-        
+        if self.flatten_sequences:
+            features = features.ravel()
+            if len(labels.shape) > 1:
+                labels = labels.ravel()
         return (features, labels, seq_length, annotations)
 
 class PointingDatasetBuilder():
@@ -510,7 +518,11 @@ class PointingDatasetBuilder():
             return (sliding_windows, None)
     
     # ideally want to adjust the window_overlap if not outputting just the final frame
-    def __init__(self, dir: str, annotations_file: str, cache: OrderedDict, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024, pointing_only=False, sample_rate=1, limit=-1):
+    def __init__(self, dir: str, annotations_file: str, cache: OrderedDict, 
+                 gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], 
+                 feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], 
+                 predicted_frames: int = -1, window_size = 50, window_overlap = -1, cache_limit = 1024, 
+                 pointing_only=False, sample_rate=1, limit=-1, flatten_sequences = False):
         super().__init__()
         self.feature_extractor = feature_extractor
         self.gap_filling = gap_filling
@@ -524,6 +536,7 @@ class PointingDatasetBuilder():
         self.cache_limit = cache_limit
         self.cache = cache
         self.pointing_only = pointing_only
+        self.flatten_sequences = flatten_sequences
         
     def transform_output_features(self, transformation: Callable[[pd.Series], np.ndarray]):
         self.feature_transformations.append(transformation)
@@ -539,4 +552,4 @@ class PointingDatasetBuilder():
         print(f"Window {self.sample_rate} frame count: {self.windows[self.sample_rate-1][2].shape}, step size = {self.windows[self.sample_rate-1][2][1]-self.windows[self.sample_rate-1][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate-1][2]}")
         # print(f"Window {self.sample_rate+1} frame count: {self.windows[self.sample_rate][2].shape}, step size = {self.windows[self.sample_rate][2][1]-self.windows[self.sample_rate][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate][2]}")
 
-        return PointingDataset(self.windows, self.gap_filling, self.feature_extractor, self.window_overlap, self.predicted_frames, self.cache_limit, loaded_data_frames=self.cache)
+        return PointingDataset(self.windows, self.gap_filling, self.feature_extractor, self.window_overlap, self.predicted_frames, self.cache_limit, loaded_data_frames=self.cache, flatten_sequences=self.flatten_sequences)

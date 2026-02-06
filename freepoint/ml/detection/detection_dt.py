@@ -1,7 +1,17 @@
+import sys
+from os.path import isfile, realpath, dirname
+script_root = dirname(dirname(dirname(realpath(__file__))))
+sys.path.insert(1, script_root)
+
+import traceback
 from collections import OrderedDict
 import numpy as np
 import pandas as pd
+from rich.progress import Progress
+
+from torch.utils.data import DataLoader, SubsetRandomSampler
 from sklearn.ensemble import AdaBoostClassifier, GradientBoostingClassifier, RandomForestClassifier
+
 from freepoint.ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 
 # Ada - creates models for misclassified data
@@ -16,12 +26,12 @@ from freepoint.ml.common.pointing_dataset import PointingDataset, PointingDatase
 
 
 ## Dataset building/setup
-def fill_nan(df, in_features, out_features, expected_sequence_length, log):
+def fill_nan(df, in_features, out_features, expected_sequence_length):
     features_in_dataset = [f for f in in_features if f in df]
     missing_features = list(set(in_features) - set(features_in_dataset))
     if len(missing_features) > 0:
         # input_frame = pad(input_frame, 1, missing_features)
-        # print(f"Trial is missing features {log[1]}")
+        print(f"Trial is missing features {missing_features}")
         # save_logs(log, "ERROR", f"Features are missing: {missing_features}")
         return None
     
@@ -29,7 +39,7 @@ def fill_nan(df, in_features, out_features, expected_sequence_length, log):
         missing_rows = expected_sequence_length - df.shape[0]
         missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=np.float64)
         missing_rows = pd.DataFrame(missing_rows, columns=df.columns)
-        df = pd.concat(df, missing_rows, axis=0)
+        df = pd.concat((df, missing_rows), axis=0)
 
     nan_index = df[features_in_dataset].isnull()
     nan_frames = []
@@ -43,7 +53,7 @@ def fill_nan(df, in_features, out_features, expected_sequence_length, log):
     # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
     #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
     if np.any(df[features_in_dataset].isnull().values):
-        print(f"Unable to fill missing data {log[1]}")
+        print(f"Unable to fill missing data")
         # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
         # save_logs(log, "ERROR", "Unable to fill data as too much is missing")
         return None
@@ -87,6 +97,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
         encoded_phase[(phase[:] == "START_PHASE")] = 1
         encoded_phase[(phase[:] == "HOLD_PHASE")] = 2
         output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
+        # print(f"window_size = {phase.shape}, output size={encoded_phase.shape}, output_frame={output_frame}")
     else:
         output_frame = filtered_dataframe.loc[:, out_features]
     output_frame = output_frame.astype('int64')
@@ -118,24 +129,58 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
+# Classifier Training
 
+
+# Program Start
 data_cache = OrderedDict()
-input_features = 
+input_feature_path = "C:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/positional.txt"
+input_features = []
+if isfile(input_feature_path):
+    with open(input_feature_path, 'r') as input_features_file:
+        for line in input_features_file:
+            input_features.append(line.rstrip("\n"))
 output_features = ["POINTING_PHASE"]
-training_data_dir = 
-annotations_file = 
+training_data_dir = "C:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/AUGMENTED"
+annotations_file = "C:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/Annotations.json"
 cache_limit = 12000
 resample = 5 # 20Hz
 window_size = 20
 expected_sequence_length = 350
-dataset = PointingDatasetBuilder(
+dataset_builder = PointingDatasetBuilder(
     training_data_dir, 
     annotations_file, 
     data_cache,
-    lambda df, trial_key: fill_nan(df, input_features, output_features),
-    lambda df, trial_key: get_features(df, input_features, output_features, expected_sequence_length), 
-    1, 
-    window_size, 
-    cache_limit,
-    sample_rate=resample
+    lambda df, trial_key: fill_nan(df, input_features, output_features, expected_sequence_length),
+    lambda df, trial_key: get_features(df, input_features, output_features, None), 
+    predicted_frames=1,
+    window_size=window_size, 
+    cache_limit=cache_limit,
+    sample_rate=resample,
+    flatten_sequences=True,
+    limit=100
 )
+
+dataset = None
+print("Preparing Dataset")
+with Progress() as p_bar: 
+    dataset = dataset_builder.build(progress_bar=p_bar)
+
+if dataset is None:
+    print("Unable to successfully load the dataset")
+    exit(1)
+
+# split dataset 80:20, to get train - test subsets
+# Additionally, stratify the data so that the same ratio of hand pointing behaviours are seen
+train_indices, test_indices = next(dataset.train_test_split(0.8, [
+    lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
+    # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
+]))
+
+train_subset_x = (x[0,...].numpy() for x, y, size, meta in DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices)))# [0:50]))
+train_subset_y = (y[0,...].numpy() for x, y, size, meta in DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices)))# [0:50]))
+
+# We also want to do 'bag-of-features', generating the mean, stddev, variance, etc, on the window to get more features.
+ab_classifier_model = AdaBoostClassifier()
+print("Training AdaBoost Classifier")
+ab_classifier_model.fit(train_subset_x, train_subset_y)
