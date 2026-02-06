@@ -3,6 +3,7 @@ from os.path import isfile, realpath, dirname
 script_root = dirname(dirname(dirname(realpath(__file__))))
 sys.path.insert(1, script_root)
 
+from datetime import datetime
 import traceback
 from collections import OrderedDict
 import numpy as np
@@ -312,12 +313,16 @@ def per_state_prf(y_true, y_pred, n_classes=3, eps=1e-12):
                 macro_f1=macro_f1, micro_f1=micro_f1, C=C)
 
 def pretty_print_prf(metrics):
+    logs = []
     precision = metrics['precision']; recall = metrics['recall']; f1 = metrics['f1']
-    print("Per-state precision / recall / F1:")
+    logs.append("Per-state precision / recall / F1:")
     for k in range(len(precision)):
         label = ID_TO_STATE.get(k, str(k))
-        print(f"  {label}: P={precision[k]:.3f}, R={recall[k]:.3f}, F1={f1[k]:.3f}")
-    print(f"\nMacro-F1: {metrics['macro_f1']:.3f}  |  Micro-F1: {metrics['micro_f1']:.3f}")
+        logs.append(f"  {label}: P={precision[k]:.3f}, R={recall[k]:.3f}, F1={f1[k]:.3f}")
+    logs.append(f"\nMacro-F1: {metrics['macro_f1']:.3f}  |  Micro-F1: {metrics['micro_f1']:.3f}")
+
+    print("\n".join(logs))
+    return logs
 
 
 def per_state_accuracy(y_true, y_pred, n_classes=3):
@@ -334,21 +339,26 @@ def per_state_accuracy(y_true, y_pred, n_classes=3):
     return acc_per_state, overall_acc, C
 
 def pretty_print_per_state_accuracy(acc_per_state, overall_acc, C):
-    print("Confusion matrix (rows=true, cols=pred):")
-    print(C)
-    print()
-    print("Per-state accuracy (recall):")
+    logs = []
+    logs.append("Confusion matrix (rows=true, cols=pred):")
+    logs.append(str(C))
+    logs.append("")
+    logs.append("Per-state accuracy (recall):")
     for k, acc in enumerate(acc_per_state):
         label = ID_TO_STATE.get(k, str(k))
-        print(f"  {label}: {acc:.3f}" if np.isfinite(acc) else f"  {label}: n/a (no frames)")
-    print(f"\nOverall frame accuracy: {overall_acc:.3f}")
+        logs.append(f"  {label}: {acc:.3f}" if np.isfinite(acc) else f"  {label}: n/a (no frames)")
+    logs.append(f"\nOverall frame accuracy: {overall_acc:.3f}")
+    print("\n".join(logs))
+    return logs
 
-def save_model(initial_distribution, normalised_transition_matrix, means, covariances):
-    
-    pass
+def save_model(output_path, initial_distribution, normalised_transition_matrix, means, covariances):
+    print(f"Saving model matrices to: {output_path}")
+    np.savez(output_path, initial_distribution=initial_distribution, normalised_transition_matrix=normalised_transition_matrix, means=means, covariances=covariances)
 
 data_cache = OrderedDict()
 input_feature_path = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/positional.txt"
+timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+output_path = f"D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/hmm_models/HMM_{timestamp}.npz"
 input_features = []
 if isfile(input_feature_path):
     with open(input_feature_path, 'r') as input_features_file:
@@ -404,19 +414,36 @@ hmm_model = make_hmm_from_supervised(
     initial_distribution, normalised_transition_matrix, means, covariances
 )
 
+save_model(output_path, initial_distribution, normalised_transition_matrix, means, covariances)
+del train_subset
+
 print("Testing model")
+# batch_size = len(test_indices) // 50
+# if batch_size < 1:
+#     batch_size = 1
+# test_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))# [0:50]))
+# for x_test, y_test, size, meta in test_subset:
 x_test, y_test = list(zip(*test_subset))
-y_test = np.vstack(y_test)
 # print(x_test)
-logprob, y_hat = viterbi_decode(hmm_model, np.vstack(x_test))
-print("Frame accuracy:", (y_hat == y_test).mean())
+# print("Batch shapes", x_test.shape, y_test.shape)
+x_test = np.vstack(x_test)
+y_test = np.vstack(y_test)
+print("Stacked shapes", x_test.shape, y_test.shape)
+# print(x_test)
+logprob, y_hat = viterbi_decode(hmm_model, x_test)
+true_pos = (y_hat.ravel() == y_test.ravel())
+logs = []
+overall_accuracy = f"Frame accuracy: {true_pos.mean()}"
+logs.append(overall_accuracy)
+print(f"{overall_accuracy}, true_pos size: {true_pos.shape}")
 # print("Segments:", pretty_segments(segments_from_states(y_hat)))
 
 
 # Single sequence:
 # y_true, y_pred are shape (T,)
 acc_per_state, overall_acc, C = per_state_accuracy(y_test, y_hat)
-pretty_print_per_state_accuracy(acc_per_state, overall_acc, C)
+state_accuracy = pretty_print_per_state_accuracy(acc_per_state, overall_acc, C)
+logs.extend(state_accuracy)
 
 # # Multiple sequences:
 # # y_true_list = [y_true_seq1, y_true_seq2, ...]
@@ -424,6 +451,8 @@ pretty_print_per_state_accuracy(acc_per_state, overall_acc, C)
 # acc_per_state, overall_acc, C = per_state_accuracy(y_true_list, y_pred_list)
 # pretty_print_per_state_accuracy(acc_per_state, overall_acc, C)
 
-
 metrics = per_state_prf(y_test, y_hat, n_classes=3)
-pretty_print_prf(metrics)
+prf = pretty_print_prf(metrics)
+logs.extend(prf)
+with open(f'{output_path.split(".")[0]}_Metrics.txt', 'w') as metrics_file:
+    metrics_file.write("\n".join(logs))
