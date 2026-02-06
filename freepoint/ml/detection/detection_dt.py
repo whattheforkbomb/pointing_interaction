@@ -3,6 +3,8 @@ from os.path import isfile, realpath, dirname
 script_root = dirname(dirname(dirname(realpath(__file__))))
 sys.path.insert(1, script_root)
 
+import joblib
+from datetime import datetime
 import traceback
 from collections import OrderedDict
 import numpy as np
@@ -145,6 +147,8 @@ if len(input_features) < 1:
     print(f"Not input features found at: {input_feature_path}")
     exit(2)
 output_features = ["POINTING_PHASE"]
+timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+output_path = f"C:/Users/james/OneDrive - University of Bath/casual_pointing/interaction_study/training/ensemble_models/AdaBoost_{timestamp}.pkl"
 training_data_dir = "C:/Users/james/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/AUGMENTED"
 annotations_file = "C:/Users/james/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/Annotations.json"
 cache_limit = 12000
@@ -162,7 +166,7 @@ dataset_builder = PointingDatasetBuilder(
     cache_limit=cache_limit,
     sample_rate=resample,
     flatten_sequences=True,
-    limit=100
+    limit=1000
 )
 
 dataset = None
@@ -214,3 +218,9 @@ for i, (x, y, size, meta) in enumerate(test_dataloader):
 print(test_subset_x.shape, test_subset_y.shape)
 score = ab_classifier_model.score(test_subset_x, test_subset_y.ravel())
 print(f"Model Accuracy = {score}")
+
+# save
+joblib.dump(ab_classifier_model, "model.pkl") 
+
+# load
+# clf2 = joblib.load("model.pkl")
