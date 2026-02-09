@@ -372,7 +372,7 @@ training_data_dir = "D:/OneDrive - University of Bath/casual_pointing/interactio
 annotations_file = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/Annotations.json"
 cache_limit = 12000
 resample = 5 # 20Hz
-window_size = 20
+window_size = 50
 expected_sequence_length = 350
 dataset_builder = PointingDatasetBuilder(
     training_data_dir, 

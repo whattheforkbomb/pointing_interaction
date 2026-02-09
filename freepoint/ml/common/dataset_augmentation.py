@@ -306,8 +306,8 @@ class TrialMetadata():
         self.pose = metadata_row["ARM_POSE_CLASS"]
         self.finger = metadata_row["FINGER_INCORPORATION_CLASS"]
         self.hand = metadata_row["HAND"]
-        if np.isnan(self.hand):
-            self.hand = None
+        # if np.isnan(self.hand):
+        #     self.hand = None
         self.non_pointing_hand = "LEFT" if metadata_row["HAND"] == "RIGHT" else ("RIGHT" if metadata_row["HAND"] == "LEFT" else "UNKNOWN")
         self.side_key = ("l", "LH_L") if self.hand == "LEFT" else ("r", "RH_R")
         self.is_dominant_hand = metadata_row["IS_DOMINANT_HAND"]
@@ -339,7 +339,7 @@ class TrialMetadata():
         self.pointing_start = [gesture_delay, gesture_delay + gesture_start]
         self.pointing_end = [gesture_delay + gesture_duration - gesture_end, gesture_delay + gesture_duration]
         self.pointing_hold = [self.pointing_start[1], self.pointing_end[0]]
-        if self.pointing_hold[0] == self.pointing_hold[1]:
+        if (self.pointing_hold[0] == self.pointing_hold[1]) and (self.pointing_hold[0] > 0 and self.pointing_hold[1] > 0):
             self.pointing_hold[1] = self.pointing_hold[1]+1
             self.pointing_end[0] = self.pointing_end[0]+1
         
@@ -410,7 +410,7 @@ class TrialAugmenter():
     
     def get_augmented_trial(self, trial_metadata):
         augmented_trial_path = join(
-            self.data_dir, # participant_path, 
+            self.output_dir, # participant_path, 
             AUGMENTED_TRIAL_DIR, 
             f"{trial_metadata.augmented_fname}"
         )
@@ -423,15 +423,17 @@ class TrialAugmenter():
         return augmented_trial
     
     def save_augmented_trial(self, augmented_trial, trial_metadata):
-        if not isdir(self.output_dir):
+        augmented_dir = join(self.output_dir, AUGMENTED_TRIAL_DIR)
+
+        if not isdir(augmented_dir):
             try:
-                makedirs(self.output_dir)
+                makedirs(augmented_dir)
             except Exception as ex:
                 console.print_exception(ex)
                 return False
 
         augmented_trial_path = join(
-            self.output_dir, 
+            augmented_dir,
             f"{trial_metadata.augmented_fname}"
         )
         augmented_trial.to_csv(augmented_trial_path, index=True)
@@ -470,6 +472,8 @@ class TrialAugmenter():
             saved = self.save_augmented_trial(augmented_trial, trial_metadata)
             if not saved:
                 console.print(f"[red]Unable to successfully save augmented trial data: {trial_metadata.participant} - {trial_metadata.augmented_fname}")
+        else:
+            console.print(f"[red]Trial not saved as data was None: {trial_metadata.participant} - {trial_metadata.augmented_fname}")
         return (trial_metadata.augmented_fname, trial_metadata.trial_annotations | {"Total Frames": augmented_trial.shape[0]})
     
     def __init__(self, data_dir, output_dir, augmentation_keys = [], force_augmentation = [], study_level_aggregation = False):
@@ -604,7 +608,7 @@ class TrialAugmenter():
             f"TRANSVERSE_AXIS {body_axis_labels[0]}" not in augmented_trial or \
             f"FRONTAL_AXIS {body_axis_labels[0]}" not in augmented_trial or \
             force_augmentation:
-            sagittal_axis, transverse_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "l_uarm", "r_uarm"), ("l_uarm", "r_uarm"))
+            sagittal_axis, transverse_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "l_uarm", "r_uarm"), ("r_uarm", "l_uarm"))
 
             if sagittal_axis is None:
                 console.print("[red]Unable to derive torso axes[/red]")
