@@ -510,7 +510,7 @@ class TrialVisualiser:
     def update_trial(self, i, frame = None, previous_trial = None):
         self.playing = None
         if previous_trial is not None:
-            self.use_estimated_gesture_window(self, previous_trial)
+            self.use_estimated_gesture_window(previous_trial)
         self.override(None)
         self.trial_idx = i
         self.new_trial = True
