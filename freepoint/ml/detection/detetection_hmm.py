@@ -356,7 +356,7 @@ def save_model(output_path, initial_distribution, normalised_transition_matrix, 
     np.savez(output_path, initial_distribution=initial_distribution, normalised_transition_matrix=normalised_transition_matrix, means=means, covariances=covariances)
 
 data_cache = OrderedDict()
-input_feature_path = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/positional.txt"
+input_feature_path = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/position_motion.txt"
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 output_path = f"D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/hmm_models/HMM_{timestamp}.npz"
 input_features = []
@@ -368,11 +368,11 @@ if len(input_features) < 1:
     print(f"Not input features found at: {input_feature_path}")
     exit(2)
 output_features = ["POINTING_PHASE"]
-training_data_dir = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/AUGMENTED"
-annotations_file = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/Annotations.json"
+training_data_dir = "D:/OLDPointingData/AUGMENTED"
+annotations_file = "D:/OLDPointingData/Annotations.json"
 cache_limit = 12000
 resample = 5 # 20Hz
-window_size = 50
+window_size = 20
 expected_sequence_length = 350
 dataset_builder = PointingDatasetBuilder(
     training_data_dir, 

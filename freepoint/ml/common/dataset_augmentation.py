@@ -306,8 +306,8 @@ class TrialMetadata():
         self.pose = metadata_row["ARM_POSE_CLASS"]
         self.finger = metadata_row["FINGER_INCORPORATION_CLASS"]
         self.hand = metadata_row["HAND"]
-        # if np.isnan(self.hand):
-        #     self.hand = None
+        if np.isnan(self.hand):
+            self.hand = None
         self.non_pointing_hand = "LEFT" if metadata_row["HAND"] == "RIGHT" else ("RIGHT" if metadata_row["HAND"] == "LEFT" else "UNKNOWN")
         self.side_key = ("l", "LH_L") if self.hand == "LEFT" else ("r", "RH_R")
         self.is_dominant_hand = metadata_row["IS_DOMINANT_HAND"]
