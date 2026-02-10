@@ -45,18 +45,6 @@ def generate_participant_table(root_path, participants):
     participants_table.add_column("Selected")
     participants_table.add_column("Participant ID")
     participants_table.add_column("Aggregated")
-    participants_table.add_column("Pre-Processed")
-    participants_table.add_column("Features Extracted")
-
-    summarised_path = join(root_path, "trial_summaries.json")
-    summarised_trials_data = {}
-    if isfile(summarised_path):
-        try:
-            with open(summarised_path, 'r') as summarised_trials_file:
-                summarised_trials_data = json.load(summarised_trials_file)
-                summarised_trials_data = {p["ID"] for p in summarised_trials_data}
-        except Exception:
-            print(f"Unable to load 'trial_summaries' file, expected at: {summarised_path}")
 
     for idx, row in enumerate(participants):
         if type(row) is tuple:
@@ -66,23 +54,16 @@ def generate_participant_table(root_path, participants):
             participant = row
             selected = False
         pid = participant.split("_")[1] if "_" in participant else participant
-        aggregated_trials_path = join(root_path, participant, "AGGREGATED")
+        aggregated_trials_path = join(root_path, participant)
         aggregated_trials = listdir(aggregated_trials_path) if isdir(aggregated_trials_path) else []
         aggregated = len(aggregated_trials) > 0
         aggregated_colour = "green" if aggregated else "red"
-        preprocessed_trials_path = join(root_path, participant, "manifest.json")
-        preprocessed = isfile(preprocessed_trials_path)
-        preprocessed_colour = "green" if preprocessed else "red"
-        summarised = pid in summarised_trials_data
-        summarised_colour =  "green" if summarised else "red"
         selected_colour = "green" if selected else "red"
         participants_table.add_row(
             # str(idx),
             f"[{selected_colour}]{selected}[/{selected_colour}]",
             participant,
-            f"[{aggregated_colour}]{aggregated}[/{aggregated_colour}]",
-            f"[{preprocessed_colour}]{preprocessed}[/{preprocessed_colour}]",
-            f"[{summarised_colour}]{summarised}[/{summarised_colour}]"
+            f"[{aggregated_colour}]{aggregated}[/{aggregated_colour}]"
         )
     return participants_table
 
@@ -149,18 +130,15 @@ def load_participant_data(participant, participant_path, global_metadata):
     return pointing_trials, metadata, condition_levels
 
 def save_override(participant_id, condition, trial_idx, overrides, path, metadata):
-    metadata_updated = False
-
     trial_meta = metadata[participant_id]["Conditions"][f"{condition[0]}_{condition[1]}"]["Trials"][str(trial_idx)]
-    if "GESTURE" in trial_meta and trial_meta["GESTURE"] != overrides["GESTURE"]:
-        metadata_updated = True
-    elif trial_meta["ESTIMATED_GESTURE_WINDOWS"] != overrides["ESTIMATED_GESTURE_WINDOWS"]:
-        metadata_updated = True
-    else:
-        metadata_updated = True
+    metadata_updated = "GESTURE" not in trial_meta or trial_meta["GESTURE"] != overrides["GESTURE"]
+    print(f'Overrides: {overrides["GESTURE"]}')
+    print(f'Old: {trial_meta.get("GESTURE", {})}')
+    
 
     if metadata_updated:
         metadata[participant_id]["Conditions"][f"{condition[0]}_{condition[1]}"]["Trials"][str(trial_idx)]["GESTURE"] = overrides["GESTURE"]
+        print(f"Updating gesture metadata: {metadata[participant_id]["Conditions"][f"{condition[0]}_{condition[1]}"]["Trials"][str(trial_idx)]}\nWriting to: {path}")
         with open(path, 'w') as manifest_file:
             manifest_str = json.dumps(metadata)
             manifest_file.writelines(manifest_str)
@@ -273,6 +251,15 @@ while selecting_participants:
 # process participants
 participants = [(p, join(args.dir, p)) for p in chosen_participants]
 
+def get_gesture_metadata(trial):
+    gesture_metadata = {
+        "ESTIMATED_GESTURE_WINDOWS": trial["ESTIMATED_GESTURE_WINDOWS"]
+    }
+    if "GESTURE" in trial:
+        gesture_metadata["GESTURE"] = trial["GESTURE"]
+    return gesture_metadata
+
+
 for participant, participant_path in participants:
     participant = participant.split("_")[1] if "_" in participant else participant
     print(f"Loading trial data for participant: {participant}, {participant_path}")
@@ -286,7 +273,7 @@ for participant, participant_path in participants:
             {
                 "FULL": trial["DATA"], 
                 "TARGETS": trial["TARGETS"], 
-                "P_WINDOWS": {"ESTIMATED_GESTURE_WINDOWS": trial["ESTIMATED_GESTURE_WINDOWS"]}
+                "P_WINDOWS": get_gesture_metadata(trial)
             } for trial_id, trial in data.items() if trial["DATA"] is not None]
             for condition, data in participant_data.items()
         }

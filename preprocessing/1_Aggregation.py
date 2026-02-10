@@ -234,9 +234,11 @@ TRIAL_DATA_PROCESSING = {
 }
 
 # Given the participant path, extract the ID, get the participant demographics, get the condition order?, 
-def get_participant_metadata(participant_path):
-    
-    return {}
+def get_participant_metadata(metadata_json, participant_id):
+    if metadata_json is None:
+        return {}
+
+    return metadata_json.get(participant_id, {}).copy()
 
 def process_target_markers(targets_path):
     def get_target_markers(marker_data, marker_positions):
@@ -340,7 +342,7 @@ def get_hand_motion(trial_data, indices):
     return motion_df
 
 ## Pointing Study
-def process_pointing_participant(input_dir, participant_id, participant_path, participant_metadata):
+def process_pointing_participant(force_meta, force_data, participant_id, participant_path, participant_metadata):
     def get_trial_logs_condition(f):
         f_path = Path(join(participant_path, f))
         name = f_path.stem
@@ -564,6 +566,7 @@ def process_pointing_participant(input_dir, participant_id, participant_path, pa
             print(manual_sync)
 
     # print(mocap_data)
+
     for condition_key in POINTING_CONDITIONS:
         condition_metadata = {
             TRIALS_KEY: {},
@@ -694,6 +697,7 @@ def process_pointing_participant(input_dir, participant_id, participant_path, pa
                     
                     # print("Extracted trial target positions")
 
+                    old_metadata = participant_metadata.get("Conditions", {}).get(condition_key, {}).get("Trials", {}).get(str(trial_idx), {}).copy()
                     trial_metadata = trials[trial_idx].get_metadata()
                     # print("Computed Targets")
                     targets_path = join(participant_output_path, f"{condition_key}_TARGETS_{trial_idx}.json")
@@ -716,30 +720,58 @@ def process_pointing_participant(input_dir, participant_id, participant_path, pa
                     )
 
                     # print("estimating gesture frames")
-                    estimated_windows = {
-                        "LEFT": {"START":[], "END": [], "HOLD": []},
-                        "RIGHT": {"START":[], "END": [], "HOLD": []}
-                    }
-                    peaks_found = False
-                    for hand in ["l_hand", "r_hand"]:
-                        peaks, peak_starts, peak_ends = estimate_gesture_window(motion_df[f"{hand}_vel"],  0.1)
-                        peak_count = len(peak_starts)
-                        if 3 > peak_count > 0:
-                            peaks_found = True
-                            trial_window = {"START": [peak_starts[0], peak_ends[0]]}
-                            if peak_count > 1:
-                                trial_window["END"] = [peak_starts[1], peak_ends[1]]
-                                trial_window["HOLD"] = [peak_ends[0], peak_starts[1]]
-                            estimated_windows["LEFT" if "l_" in hand else "RIGHT"] = trial_window.copy()
-                    if not peaks_found:
-                        extend_errors(condition_metadata, f"Could not identify peaks in velocity for either hand")
+                    if "ESTIMATED_GESTURE_WINDOWS" not in old_metadata or force_data:
+                        estimated_windows = {
+                            "LEFT": {"START":[], "END": [], "HOLD": []},
+                            "RIGHT": {"START":[], "END": [], "HOLD": []}
+                        }
+                        peaks_found = False
+                        for hand in ["l_hand", "r_hand"]:
+                            peaks, peak_starts, peak_ends = estimate_gesture_window(motion_df[f"{hand}_vel"],  0.1)
+                            peak_count = len(peak_starts)
+                            if 3 > peak_count > 0:
+                                peaks_found = True
+                                trial_window = {"START": [peak_starts[0], peak_ends[0]]}
+                                if peak_count > 1:
+                                    trial_window["END"] = [peak_starts[1], peak_ends[1]]
+                                    trial_window["HOLD"] = [peak_ends[0], peak_starts[1]]
+                                estimated_windows["LEFT" if "l_" in hand else "RIGHT"] = trial_window.copy()
+                        if not peaks_found:
+                            extend_errors(condition_metadata, f"Could not identify peaks in velocity for either hand")
+                    else:
+                        estimated_windows = old_metadata["ESTIMATED_GESTURE_WINDOWS"]
+                        
 
                     trial_metadata["ESTIMATED_GESTURE_WINDOWS"] = estimated_windows
+
                     # print("Finalising metadata")
                     # trial_metadata["Hand"] = condition_key.split("_")[-1]
                     active_target = trial_targets[active_target_id]
                     (target_row_name, target_col_name, target_name) = Target.get_target_label(str(active_target.row), str(active_target.column))
                     acc_req, focus_req = condition_key.split("_")
+                    
+                    gesture_start_delay = -1
+                    gesture_duration = -1
+                    start_duration = -1
+                    end_duration = -1
+                    hand = "NA"
+                    is_dom_hand = "NA"
+
+                    if "GESTURE" in old_metadata and not force_meta:
+                        trial_metadata["GESTURE"] = old_metadata["GESTURE"]
+                        if "START" in old_metadata["GESTURE"] and "END" in old_metadata["GESTURE"]:
+                            gesture_start_delay = old_metadata["GESTURE"]["START"][0] * 100
+                            gesture_duration = (old_metadata["GESTURE"]["END"][1] * 100) - gesture_start_delay
+                            start_duration = (old_metadata["GESTURE"]["START"][1] * 100) - (old_metadata["GESTURE"]["START"][0] * 100)
+                            end_duration = (old_metadata["GESTURE"]["END"][1] * 100) - (old_metadata["GESTURE"]["END"][0] * 100)
+                        if "HAND" in old_metadata["GESTURE"]:
+                            hand = old_metadata["GESTURE"]["HAND"]
+                            if participant_metadata_json[DEMOGRAPHICS_KEY].get("0_0_hand-dom", None) == hand:
+                                is_dom_hand = "TRUE"
+
+                    if participant_metadata_json[DEMOGRAPHICS_KEY].get("0_0_hand-dom", None) == "BOTH":
+                        is_dom_hand = "TRUE"
+
                     participant_metadata_csv.append(
                         {
                             "PARTICIPANT": participant_id,
@@ -750,13 +782,13 @@ def process_pointing_participant(input_dir, participant_id, participant_path, pa
                             "GESTURE_ORIENTATION_CLASS" : "NA", 
                             "ARM_POSE_CLASS" : acc_req, 
                             "FINGER_INCORPORATION_CLASS" : "NA",
-                            "HAND": "NA",
-                            "IS_DOMINANT_HAND": "NA",
+                            "HAND": hand,
+                            "IS_DOMINANT_HAND": is_dom_hand,
                             # Update this to include the gesture start and stop, just no ballistic sections
-                            "GESTURE_START_DELAY_MS": -1,
-                            "GESTURE_MS": -1,
-                            "INITIAL_BALLISTIC_MS": -1,
-                            "TERMINAL_BALLISTIC_MS": -1,
+                            "GESTURE_START_DELAY_MS": gesture_start_delay,
+                            "GESTURE_MS": gesture_duration,
+                            "INITIAL_BALLISTIC_MS": start_duration,
+                            "TERMINAL_BALLISTIC_MS": end_duration,
                             # Need to go through footage to confirm...
                             "TARGET_ROW": active_target.row,
                             "TARGET_COL": active_target.column,
@@ -771,7 +803,8 @@ def process_pointing_participant(input_dir, participant_id, participant_path, pa
                     # print("Saving data")
                     trial_path = join(participant_output_path, f"{condition_key}_data_{trial_idx}.csv")
                     trial_metadata["Trial Path"] = join(".", participant_id, f"{condition_key}_data_{trial_idx}.csv")
-                    trials[trial_idx].data["FULL"].to_csv(trial_path, index=True, index_label="index")
+                    if not isfile(trial_path) or force_data:
+                        trials[trial_idx].data["FULL"].to_csv(trial_path, index=True, index_label="index")
                     condition_metadata[TRIALS_KEY][str(trial_idx)] = trial_metadata.copy()
                     trial_idx += 1
                 if tailing_trials_to_skip > 0:
@@ -1288,11 +1321,6 @@ completion_queue = Queue()
 # process participants
 # Process the DataFrame in parallel using 4 threads
 with ThreadPoolExecutor(max_workers=4) as executor:
-    futures = [
-        executor.submit(process_pointing_participants if pointing else process_gesture_participants, input_dir, participant_id, participant_path, get_participant_metadata(participant_path), completion_queue)
-            for (participant_id, participant_path) in participants
-    ]
-
     metadata_json_path = join(output_dir, "participant_metadata.json")
     metadata_json = None
     metadata_csv_path = join(output_dir, "participant_metadata.csv")
@@ -1302,6 +1330,12 @@ with ThreadPoolExecutor(max_workers=4) as executor:
     if isfile(metadata_json_path):
         with open(metadata_json_path, 'r') as metadata_json_file:
             metadata_json = json.load(metadata_json_file)
+
+    futures = [
+        executor.submit(process_pointing_participants if pointing else process_gesture_participants, input_dir, participant_id, participant_path, get_participant_metadata(metadata_json, participant_id), completion_queue)
+            for (participant_id, participant_path) in participants
+    ]
+
     if isfile(metadata_csv_path):
         metadata_csv = pd.read_csv(metadata_csv_path, index_col=0)
 

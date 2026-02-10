@@ -403,9 +403,9 @@ class MocapVisualiser(QtWidgets.QWidget):
         left_ray_layout = QtWidgets.QVBoxLayout()
         other_ray_layout = QtWidgets.QVBoxLayout()
         right_ray_layout = QtWidgets.QVBoxLayout()
-        left_ray_layout.addWidget(QtWidgets.QLabel("OnHand Side:"))
+        left_ray_layout.addWidget(QtWidgets.QLabel("Right Side:"))
         other_ray_layout.addWidget(QtWidgets.QLabel("Other:"))
-        right_ray_layout.addWidget(QtWidgets.QLabel("OffHand Side:"))
+        right_ray_layout.addWidget(QtWidgets.QLabel("Left Side:"))
         for ray in RAY_CONFIG.keys():
             lbl = QtWidgets.QLabel()
             if "RIGHT" in ray:
@@ -527,17 +527,9 @@ class MocapVisualiser(QtWidgets.QWidget):
                 pts = np.array(corners + [corners[0]])
                 plt = gl.GLLinePlotItem(pos=pts, color=(1,1,0,1), width=2, antialias=True)
                 self.gl_widget.addItem(plt)
-            # if manual_corners:
-            #     m_pts = np.array(manual_corners + [manual_corners[0]])
-            #     m_plt = gl.GLLinePlotItem(pos=m_pts, color=(1,1,1,1), width=2, antialias=True)
-            #     self.gl_widget.addItem(m_plt)
             if centre:
                 sp = gl.GLScatterPlotItem(pos=np.array([centre]), color=(1,1,0,1), size=15)
                 self.gl_widget.addItem(sp)
-                # Validate the computed orientation of the target
-                # if unit_vector is not None:
-                #     target_v = gl.GLLinePlotItem(pos=np.array([centre, (centre[0]+unit_vector[0]*2, centre[1]+unit_vector[1]*2, centre[2]+unit_vector[2]*2)]), color=(1,1,0,1), width=3, antialias=True)
-                #     self.gl_widget.addItem(target_v)
 
         # ACTIVE_LED
         led = get_active_led(row)
