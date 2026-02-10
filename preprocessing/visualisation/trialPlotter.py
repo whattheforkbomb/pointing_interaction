@@ -469,18 +469,48 @@ class TrialVisualiser:
         self.controls[label].eventson = True
 
     # Bind to radio buttons + button
-    def update_condition(self, accuracy, distraction, trial = 0, frame = None):
+    def update_condition(self, accuracy, distraction, trial = 0, frame = None, previous_trial = None):
         self.condition = (accuracy, distraction)
         if not self.animated:
             self.trial_slider.valmax = len(self.trials[self.condition]) - 1
             self.trial_slider.valstep = range(len(self.trials[self.condition]))
             self.trial_slider.ax.set_xlim(self.trial_slider.valmin, self.trial_slider.valmax)
         self.override(None)
-        self.update_trial(trial, frame)
+        self.update_trial(trial, frame, previous_trial)
         return None
+    
+    def use_estimated_gesture_window(self, previous_trial):
+        # no gesture was defined
+        if "GESTURE" not in self.trials[self.condition][previous_trial]["P_WINDOWS"]:
+            left = self.trials[self.condition][previous_trial]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"]["LEFT"]
+            right = self.trials[self.condition][previous_trial]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"]["RIGHT"]
+            gesture = {
+                "FLAGS": {},
+                "HAND": "LEFT",
+                "START": left.get("START", []),
+                "HOLD": left.get("HOLD", []),
+                "END": left.get("END", [])
+            }
+            if len(gesture["START"]) < 2 or len(gesture["HOLD"]) < 2 or len(gesture["END"]) < 2:
+                gesture["START"] = right.get("START", [])
+                gesture["HOLD"] = right.get("HOLD", [])
+                gesture["END"] = right.get("END", [])
+                gesture["HAND"] = "RIGHT"
+            elif len(right.get("START", [])) == 2 or len(right.get("HOLD", [])) == 2 or len(right.get("END", [])) == 2:
+                gesture["START"] = []
+                gesture["HOLD"] = []
+                gesture["END"] = []
+            
+            if len(gesture["START"]) == 2 or len(gesture["HOLD"]) == 2 or len(gesture["END"]) == 2:
+                print(f"Defaulting the gesture metadata to the estimated values as no gesture defined while a suitable estimation exists. | {self.condition} {previous_trial} {gesture['HAND']}")
+                self.trials[self.condition][previous_trial]["P_WINDOWS"]["GESTURE"] = gesture.copy()
+                self.overriden = True
 
-    def update_trial(self, i, frame = None):
+
+    def update_trial(self, i, frame = None, previous_trial = None):
         self.playing = None
+        if previous_trial is not None:
+            self.use_estimated_gesture_window(self, previous_trial)
         self.override(None)
         self.trial_idx = i
         self.new_trial = True
@@ -568,10 +598,10 @@ class TrialVisualiser:
         )
         previous_trial_axes = self.fig.add_axes([0.05, 0.075, 0.1, 0.05])
         self.previous_trial_button = Button(previous_trial_axes, "prev_trial")
-        self.previous_trial_button.on_clicked(lambda _: self.update_trial(self.trial_idx-1) if self.trial_idx > 0 else None)
+        self.previous_trial_button.on_clicked(lambda _: self.update_trial(self.trial_idx-1, previous_trial=self.trial_idx) if self.trial_idx > 0 else None)
         next_trial_axes = self.fig.add_axes([0.35, 0.075, 0.1, 0.05])
         self.next_trial_button = Button(next_trial_axes, "next_trial")
-        self.next_trial_button.on_clicked(lambda _: self.update_trial(self.trial_idx+1) if self.trial_idx < len(self.trials[self.condition])-1 else None)
+        self.next_trial_button.on_clicked(lambda _: self.update_trial(self.trial_idx+1, previous_trial=self.trial_idx) if self.trial_idx < len(self.trials[self.condition])-1 else None)
         controls["TRIALS"] = self.trial_slider
         controls["PREV_TRIAL"] = self.previous_trial_button
         controls["NEXT_TRIAL"] = self.next_trial_button
