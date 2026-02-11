@@ -34,6 +34,7 @@ import traceback
 from os.path import isfile, isdir, join, dirname
 from os import listdir, environ, getcwd, makedirs
 import re
+import warnings
 
 # Parallel Processing
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -105,24 +106,28 @@ def generate_participant_table(participants):
 
 ## Logic
 def get_vector_orientation(v0, inverse = False, normalise=False, account_for_roll=True):
-    v0_norm = v0 / np.linalg.norm(v0, axis=1, keepdims=True) if normalise else v0
-    if account_for_roll:
-        yaw = np.rad2deg(np.arctan2(v0_norm[:,1], v0_norm[:,0]))
-    else:
-        yaw = np.rad2deg(np.arcsin(v0_norm[:, 0]))
-    if inverse:
-        yaw = 0 - yaw
-    pitch = np.rad2deg(np.arcsin(v0_norm[:,2]))
-    return yaw, pitch
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', r'invalid value encountered in')
+        v0_norm = v0 / np.linalg.norm(v0, axis=1, keepdims=True) if normalise else v0
+        if account_for_roll:
+            yaw = np.rad2deg(np.arctan2(v0_norm[:,1], v0_norm[:,0]))
+        else:
+            yaw = np.rad2deg(np.arcsin(v0_norm[:, 0]))
+        if inverse:
+            yaw = 0 - yaw
+        pitch = np.rad2deg(np.arcsin(v0_norm[:,2]))
+        return yaw, pitch
 
 ## Vectorised dot product from copilot
 def vectorised_dot(x, y):
-    norm_x = np.linalg.norm(x, axis=1, keepdims=True)
-    norm_y = np.linalg.norm(y, axis=1, keepdims=True)
-    unit_x = x / norm_x
-    unit_y = y / norm_y
-    d = np.clip(np.sum(unit_x * unit_y, axis=1), -1.0, 1.0)
-    return d
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', r'invalid value encountered in')
+        norm_x = np.linalg.norm(x, axis=1, keepdims=True)
+        norm_y = np.linalg.norm(y, axis=1, keepdims=True)
+        unit_x = x / norm_x
+        unit_y = y / norm_y
+        d = np.clip(np.sum(unit_x * unit_y, axis=1), -1.0, 1.0)
+        return d
 
 def get_vector_cosine(x, y):
     d = vectorised_dot(x, y)
@@ -135,11 +140,13 @@ def get_unit_vector(out, data_frame, point_0, point_1, transpose = None, invert_
     if not points_exist:
         return False
     
-    vec = vec / np.linalg.norm(vec, axis=1, keepdims=True)
-    yaw, pitch = get_vector_orientation(vec, inverse=invert_about_transverse, account_for_roll=transpose is not None) # if performing in transposed coords, then can just take x or y to get yaw.
-    out[:,0:3] = vec
-    out[:,3] = yaw
-    out[:,4] = pitch
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', r'invalid value encountered in')
+        vec = vec / np.linalg.norm(vec, axis=1, keepdims=True)
+        yaw, pitch = get_vector_orientation(vec, inverse=invert_about_transverse, account_for_roll=transpose is not None) # if performing in transposed coords, then can just take x or y to get yaw.
+        out[:,0:3] = vec
+        out[:,3] = yaw
+        out[:,4] = pitch
     return True
 
 def get_vector(out, data_frame, point_0, point_1, transpose = None, invert_about_transverse = False):
@@ -181,10 +188,10 @@ def get_axis_rotation_matrix(x_axis, y_axis, z_axis):
         (x_axis[:,0:3], y_axis[:,0:3], z_axis[:,0:3]), axis=-1
     )
 
-    is_orthogonal = np.allclose(np.matmul(stacked_rot_mats, np.transpose(stacked_rot_mats, (0, 2, 1))), np.eye(3))
-    determinants_near_one = np.allclose(np.linalg.det(stacked_rot_mats), 1) or np.allclose(np.linalg.det(stacked_rot_mats), -1)
-    if not is_orthogonal or not determinants_near_one:
-        print(f"Some rotation matrices invalid. Is Orthogonal: {is_orthogonal}, Determinants near 1: {determinants_near_one} ({np.linalg.det(stacked_rot_mats)})")
+    # is_orthogonal = np.allclose(np.matmul(stacked_rot_mats, np.transpose(stacked_rot_mats, (0, 2, 1))), np.eye(3))
+    # determinants_near_one = np.allclose(np.linalg.det(stacked_rot_mats), 1) or np.allclose(np.linalg.det(stacked_rot_mats), -1)
+    # if not is_orthogonal or not determinants_near_one:
+    #     print(f"Some rotation matrices invalid. Is Orthogonal: {is_orthogonal}, Determinants near 1: {determinants_near_one} ({np.linalg.det(stacked_rot_mats)})")
 
     return stacked_rot_mats
 
@@ -216,30 +223,34 @@ def get_plane_normal(out, joint_frame, origin, joint_0, joint_1):
     p0 = joint_frame[[f"{origin} {axis}" for axis in AXIS_LABELS]].values
     v2 = joint_frame[[f"{joint_1} {axis}" for axis in AXIS_LABELS]].values - p0
     v1 = joint_frame[[f"{joint_0} {axis}" for axis in AXIS_LABELS]].values - p0
-    normal = np.cross(v1, v2)
-    normal = normal / np.linalg.norm(normal, axis=1, keepdims=True)
-    yaw, pitch = get_vector_orientation(normal)
-    out[:, 0:3] = normal
-    out[:, 3] = yaw
-    out[:, 4] = pitch
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', r'invalid value encountered in')
+        normal = np.cross(v1, v2)
+        normal = normal / np.linalg.norm(normal, axis=1, keepdims=True)
+        yaw, pitch = get_vector_orientation(normal)
+        out[:, 0:3] = normal
+        out[:, 3] = yaw
+        out[:, 4] = pitch
     return True
 
-def get_body_derived_axis_vectors(joint_frame, points_on_plane, y_axis_points):
+def get_body_derived_axis_vectors(joint_frame, points_on_plane, x_axis_points):
+    for x in x_axis_points:
+        if x not in points_on_plane:
+            return False
     x_axis = np.zeros((joint_frame.shape[0], 5))
-    found_x_axis = get_plane_normal(x_axis, joint_frame, *points_on_plane)
+    found_x_axis = get_unit_vector(x_axis, joint_frame, *x_axis_points)
     if not found_x_axis:
         return (None, None, None)
+    x_axis[:, 0:3] = 0 - x_axis[:, 0:3]
     
-    for y in y_axis_points:
-        if y not in points_on_plane:
-            return False
     y_axis = np.zeros((joint_frame.shape[0], 5))
-    found_y_axis = get_unit_vector(y_axis, joint_frame, *y_axis_points)
+    found_y_axis = get_plane_normal(y_axis, joint_frame, *points_on_plane)
     if not found_y_axis:
         return (None, None, None)
+    y_axis[:,0:3] = 0 - y_axis[:,0:3]
     
     z_axis = np.zeros((joint_frame.shape[0], 5))
-    z_axis[:,0:3] = np.cross(y_axis[:,0:3], x_axis[:,0:3])
+    z_axis[:,0:3] = -np.cross(x_axis[:,0:3], y_axis[:,0:3])
     z_axis[:,0:3] = z_axis[:,0:3] / np.linalg.norm(z_axis[:,0:3], axis=1, keepdims=True)
     z_axis_yaw, z_axis_pitch = get_vector_orientation(z_axis[:,0:3])
     z_axis[:, 3] = z_axis_yaw
@@ -309,8 +320,9 @@ class TrialMetadata():
     ]
     METADATA_COLS = TRIAL_COLS + BEHAVIOUR_COLS + POINTING_PHASE_COLS + TARGET_COLS
 
-    def __init__(self, metadata_row):
+    def __init__(self, metadata_row, mirror=False):
         # Trial_meta
+        self.metadata_row = metadata_row
         self.condition = [
             metadata_row["ACC_REQ"],
             metadata_row["FOCUS_REQ"],
@@ -328,6 +340,8 @@ class TrialMetadata():
         self.hand = metadata_row["HAND"]
         if (self.hand not in ["LEFT", "RIGHT", "BOTH"]):
             self.hand = None
+        if self.hand in ["LEFT", "RIGHT"] and mirror:
+            self.hand = "LEFT" if self.hand == "RIGHT" else "RIGHT"
         self.non_pointing_hand = "LEFT" if metadata_row["HAND"] == "RIGHT" else ("RIGHT" if metadata_row["HAND"] == "LEFT" else "UNKNOWN")
         self.side_key = ("l", "LH_L") if self.hand == "LEFT" else ("r", "RH_R")
         # self.is_dominant_hand = metadata_row["IS_DOMINANT_HAND"]
@@ -363,8 +377,7 @@ class TrialMetadata():
             self.pointing_hold[1] = self.pointing_hold[1]+1
             self.pointing_end[0] = self.pointing_end[0]+1
         
-        self.augmented_fname = f"{self.participant}_{self.condition[-1]}_{self.idx}.csv"
-        self.augmented_mirror_fname = f"{self.participant}_{self.condition[-1]}_{self.idx}_mirror.csv"
+        self.augmented_fname = f"{self.participant}_{self.condition[-1]}_{self.idx}.csv" if not mirror else f"{self.participant}_{self.condition[-1]}_{self.idx}_mirror.csv"
         self.trial_annotations = {
             "Target": f"{self.target[0]}{self.target[1]}{self.sub_target[0]}{self.sub_target[1]}{self.sub_target[2]}",
             "Behaviour": [self.orientation, self.pose, self.finger],
@@ -376,6 +389,9 @@ class TrialMetadata():
             "First Gesture Frame": self.pointing_start[0],
             "Last Gesture Frame": self.pointing_end[1]
         }
+
+    def mirror(self):
+        return TrialMetadata(self.metadata_row, True)
         
     def metadata_table(self):
         md_table = Table()
@@ -429,11 +445,11 @@ class TrialAugmenter():
 
         return trial_recording
     
-    def get_augmented_trial(self, trial_metadata, mirror):
+    def get_augmented_trial(self, trial_metadata):
         augmented_trial_path = join(
             self.output_dir, # participant_path, 
             AUGMENTED_TRIAL_DIR, 
-            trial_metadata.augmented_mirror_fname if mirror else trial_metadata.augmented_fname
+            trial_metadata.augmented_fname
         )
         if not isfile(augmented_trial_path):
             return None
@@ -443,7 +459,7 @@ class TrialAugmenter():
 
         return augmented_trial
     
-    def save_augmented_trial(self, augmented_trial, trial_metadata, mirror):
+    def save_augmented_trial(self, augmented_trial, trial_metadata):
         augmented_dir = join(self.output_dir, AUGMENTED_TRIAL_DIR)
 
         if not isdir(augmented_dir):
@@ -455,7 +471,7 @@ class TrialAugmenter():
 
         augmented_trial_path = join(
             augmented_dir,
-            trial_metadata.augmented_mirror_fname if mirror else trial_metadata.augmented_fname
+            trial_metadata.augmented_fname
         )
         augmented_trial.to_csv(augmented_trial_path, index=True)
         return True
@@ -476,13 +492,16 @@ class TrialAugmenter():
         # Due to imbalance of left and right handed gestures (at least for pointing), we double the data by reprocessing with the transverse axis inverted.
         for mirrored in [False, True]:
             pt_key = "MIRROR" if mirrored else "ORIGINAL"
-            augmented_path = trial_metadata.augmented_mirror_fname if mirrored else trial_metadata.augmented_fname
+            t_meta = trial_metadata
+            if mirrored:
+                t_meta = trial_metadata.mirror()
+            augmented_path = t_meta.augmented_fname
             try:
-                augmented_trial = self.get_augmented_trial(trial_metadata, mirrored)
+                augmented_trial = self.get_augmented_trial(t_meta)
                 
                 # skip if no need to reprocess
                 if augmented_trial is not None and self.force_augmentation is None:
-                    processed_trials[pt_key] = (augmented_path, trial_metadata.trial_annotations.copy | {"Total Frames": augmented_trial.shape[0]}, [])
+                    processed_trials[pt_key] = (augmented_path, t_meta.trial_annotations.copy | {"Total Frames": augmented_trial.shape[0]}, [])
                 
                 if augmented_trial is None:
                     augmented_trial = trial.copy(deep=True)
@@ -493,24 +512,22 @@ class TrialAugmenter():
                 
                 # Process augmentations
                 for k, augmentation in self.augmentations:
-                    augmented_trial, err = augmentation(augmented_trial, mirrored, trial_metadata, self.force_augmentation is not None and (len(self.force_augmentation) < 1 or k in self.force_augmentation), self.study_level_aggregation)
+                    augmented_trial, err = augmentation(augmented_trial, mirrored, t_meta, self.force_augmentation is not None and (len(self.force_augmentation) < 1 or k in self.force_augmentation), self.study_level_aggregation)
                     errors += err
-                augmented_trial, err = TrialAugmenter.remove_unused(augmented_trial, trial, trial_metadata, True, self.study_level_aggregation)
+                augmented_trial, err = TrialAugmenter.remove_unused(augmented_trial, trial, t_meta, True, self.study_level_aggregation)
                 errors += err
 
                 # Save
                 if augmented_trial is not None:
-                    saved = self.save_augmented_trial(augmented_trial, trial_metadata, mirrored)
+                    saved = self.save_augmented_trial(augmented_trial, t_meta)
                     if not saved:
-                        console.print(f"[red]Unable to successfully save augmented trial data: {trial_metadata.participant} - {augmented_path}")
-                        processed_trials[pt_key] = (None, trial_metadata.trial_annotations.copy() | {"Total Frames": augmented_trial.shape[0]}, errors + [f"Unable to save the augmented trial at the given location: {augmented_path}"])
+                        processed_trials[pt_key] = (None, t_meta.trial_annotations.copy() | {"Total Frames": augmented_trial.shape[0]}, errors + [f"Unable to save the augmented trial at the given location: {augmented_path}"])
                     else:
-                        processed_trials[pt_key] = (augmented_path, trial_metadata.trial_annotations.copy() | {"Total Frames": augmented_trial.shape[0]}, errors)
+                        processed_trials[pt_key] = (augmented_path, t_meta.trial_annotations.copy() | {"Total Frames": augmented_trial.shape[0]}, errors)
                 else:
-                    console.print(f"[red]Trial not saved as data was None: {trial_metadata.participant} - {augmented_path}")
-                    processed_trials[pt_key] = (None, trial_metadata.trial_annotations.copy(), errors + [f"Features could not be extracted from trial"])
+                    processed_trials[pt_key] = (None, t_meta.trial_annotations.copy(), errors + [f"Trial not saved as data was None: {t_meta.participant} - {augmented_path}"])
             except Exception as ex:
-                processed_trials[pt_key] = (None, trial_metadata.trial_annotations.copy(), ["\n".join(traceback.format_exception(ex))])
+                processed_trials[pt_key] = (None, t_meta.trial_annotations.copy(), ["\n".join(traceback.format_exception(ex))])
                 
         return processed_trials
     
@@ -560,20 +577,26 @@ class TrialAugmenter():
 
         for joint in joints:
             joint_labels = [f"{joint} {axis}" for axis in AXIS_LABELS]
-            joint_pos = augmented_trial.loc[:, joint_labels].values
-            joint_motion = np.zeros((augmented_trial.shape[0], 8))
-            joint_motion[1:, :3] = (joint_pos[1:, :] - joint_pos[:-1, :]) / (1/100.) # adjust to per second
-            joint_motion[0, :3] = joint_pos[1, :] - joint_pos[0, :]
-            joint_motion[:, 3] = np.linalg.norm(joint_motion[:, :3], axis=1) # get magnitude
-            joint_motion[1:, 4:] = joint_motion[1:, :4] - joint_motion[:-1, :4]
-            joint_motion[0, 4:] = joint_motion[1, :4] - joint_motion[0, :4]
-            features.append(pd.DataFrame(joint_motion, columns=[
-                *[f"{j}_VELOCITY" for j in joint_labels],
-                f"{joint}_VELOCITY_MAGNITUDE",
-                *[f"{j}_ACCELERATION" for j in joint_labels],
-                f"{joint}_ACCELERATION_MAGNITUDE"
-            ]))
+            if f"{joint_labels[0]}_VELOCITY" not in augmented_trial or force_augmentation:
+                joint_pos = augmented_trial.loc[:, joint_labels].values
+                joint_motion = np.zeros((augmented_trial.shape[0], 8))
+                joint_motion[1:, :3] = (joint_pos[1:, :] - joint_pos[:-1, :]) / (1/100.) # adjust to per second
+                joint_motion[0, :3] = joint_pos[1, :] - joint_pos[0, :]
+                joint_motion[:, 3] = np.linalg.norm(joint_motion[:, :3], axis=1) # get magnitude
+                joint_motion[1:, 4:] = joint_motion[1:, :4] - joint_motion[:-1, :4]
+                joint_motion[0, 4:] = joint_motion[1, :4] - joint_motion[0, :4]
+                features.append(pd.DataFrame(joint_motion, columns=[
+                    *[f"{j}_VELOCITY" for j in joint_labels],
+                    f"{joint}_VELOCITY_MAGNITUDE",
+                    *[f"{j}_ACCELERATION" for j in joint_labels],
+                    f"{joint}_ACCELERATION_MAGNITUDE"
+                ]))
 
+        if len(features) > 0:
+            existing_cols = [c for frames in features[1:] for c in frames.columns if c in augmented_trial]
+            if len(existing_cols) > 0:
+                augmented_trial.drop(existing_cols, axis=1, inplace=True)
+        
         # features to add, errors
         return (pd.concat(features, axis=1), [])
     
@@ -629,9 +652,8 @@ class TrialAugmenter():
 
         # if metadata.hand == "RIGHT":
         # TODO: Invert Data and rerun augmentations
-        invert_transverse = mirror
-        left_side_key = "LEFT"
-        right_side_key = "RIGHT"
+        left_side_key = "LEFT" if not mirror else "RIGHT"
+        right_side_key = "RIGHT" if not mirror else "LEFT"
         # else:
         #     invert_transverse = True
         #     left_side_key = "DOMINANT_HAND"
@@ -646,14 +668,11 @@ class TrialAugmenter():
             f"TRANSVERSE_AXIS {body_axis_labels[0]}" not in augmented_trial or \
             f"FRONTAL_AXIS {body_axis_labels[0]}" not in augmented_trial or \
             force_augmentation:
-            sagittal_axis, transverse_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "r_uarm", "l_uarm"), ("r_uarm", "l_uarm"))
+            sagittal_axis, transverse_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "r_uarm", "l_uarm"), ("l_uarm", "r_uarm"))
 
             if sagittal_axis is None:
                 console.print("[red]Unable to derive torso axes[/red]")
                 return
-            
-            if invert_transverse:
-                transverse_axis = 0 - transverse_axis
 
             features.append(pd.DataFrame(sagittal_axis, index=augmented_trial.index.copy(), columns=[f"SAGITTAL_AXIS {a}" for a in body_axis_labels]))
             if f"SAGITTAL_AXIS {body_axis_labels[0]}" in augmented_trial:
@@ -671,7 +690,7 @@ class TrialAugmenter():
             transverse_axis = augmented_trial[[f"TRANSVERSE_AXIS {a}" for a in body_axis_labels]].to_numpy()
             frontal_axis = augmented_trial[[f"FRONTAL_AXIS {a}" for a in body_axis_labels]].to_numpy()
 
-        body_plane_rotation_matrix = get_axis_rotation_matrix(sagittal_axis, transverse_axis, frontal_axis)
+        body_plane_rotation_matrix = get_axis_rotation_matrix(transverse_axis, sagittal_axis, frontal_axis)
         torso = augmented_trial[[f"torso {a}" for a in axis_labels]].to_numpy()
 
         # for each positional value (e.g. joint, target), derive it's location relative to the participant's torso in the coordinates derived from the participant's body-plane axes.
@@ -699,6 +718,8 @@ class TrialAugmenter():
                     point = augmented_trial.loc[:, [f"{pos_label} {axis}" for axis in axis_labels]].to_numpy() - torso
                     normalised_point = np.einsum('nij,nj->ni', body_plane_rotation_matrix, point)
                     normalised_point = normalised_point / position_scaler[:,None]
+                    if mirror:
+                        normalised_point[:, 1] = 0 - normalised_point[:, 1]
                     features.append(pd.DataFrame(normalised_point, index=augmented_trial.index.copy(), columns=[f"{normalised_label} {axis}" for axis in output_labels]))
                 else:
                     print(f"Unable to locate {pos_label} in trial data...")
@@ -1230,8 +1251,8 @@ class TrialAugmenter():
                     normalised_angle = (angle + 180.) / 360.
                 augmented_trial[angle_label] = normalised_angle
                 unnormalised_angles = (normalised_angle[:] > 1) | (normalised_angle[:] < 0)
-                if (np.any(unnormalised_angles)):
-                    print(f"Failed to normalise '{angle_label}': {angle[unnormalised_angles]}")
+                # if (np.any(unnormalised_angles)):
+                #     print(f"Failed to normalise '{angle_label}': {angle[unnormalised_angles]}")
                 
         return (augmented_trial, [])
 
@@ -1349,11 +1370,11 @@ class TrialAugmenter():
         participant_path = [join(data_dir, d) for d in listdir(data_dir) if isdir(join(data_dir, d)) and metadata.participant in d]
         if len(participant_path) < 1:
             err = f"Unable to locate trial recording for: {metadata.participant} - {metadata.targets_fname}"
-            console.print(f"[red]{err}[/red]")
+            # console.print(f"[red]{err}[/red]")
             return (augmented_trial, [err])
         if len(participant_path) > 1:
             err = f"Multiple participant directories found for: {metadata.participant} - {metadata.targets_fname}"
-            console.print(f"[red]{err}[/red]")
+            # console.print(f"[red]{err}[/red]")
             return (augmented_trial, [err])
         trial_targets_path = join(
             participant_path[0], 
@@ -1365,7 +1386,7 @@ class TrialAugmenter():
         )
         if not isfile(trial_targets_path):
             err = f"Trial targets not found: {metadata.participant} - {trial_targets_path}"
-            console.print(f"[red]{err}[/red]")
+            # console.print(f"[red]{err}[/red]")
             return (augmented_trial, [err])
 
         trial_targets_json = None
@@ -1374,13 +1395,13 @@ class TrialAugmenter():
 
         if trial_targets_json is None:
             err = f"Unable to load trial targets {metadata.participant} - {metadata.targets_fname}"
-            console.print(f"[red]{err}[/red]")
+            # console.print(f"[red]{err}[/red]")
             return (augmented_trial, [err])
         
         active_target = (metadata.target[0], metadata.target[1])
         if trial_targets_json["ACTIVE"] != metadata.active_target_str:
             err = f"Trial metadata does not match target data ({trial_targets_json['ACTIVE']} != {metadata.active_target_str}): {metadata.participant} - {metadata.targets_fname}"
-            console.print(f"[red]{err}[/red]")
+            # console.print(f"[red]{err}[/red]")
             return (augmented_trial, [err])
         
         target_dfs = [augmented_trial]
@@ -1602,6 +1623,7 @@ if len(chosen_participants) < 1:
 if len(chosen_participants) != len(possible_participants):
     full_data_count = meta_df.shape[0]
     meta_df = meta_df.loc[meta_df["PARTICIPANT"].isin(chosen_participants)]
+    # meta_df = meta_df.loc[(meta_df["TRIAL_IDX"] < 5)] # Useful for testing
     print(f"Trimmed data frame by selected participants ({full_data_count} -> {meta_df.shape[0]})")
 # Process the DataFrame in parallel using 16 threads
 with ThreadPoolExecutor(max_workers=16) as executor:
@@ -1611,6 +1633,9 @@ with ThreadPoolExecutor(max_workers=16) as executor:
     ]
 
     dataset_annotations = {}
+    if isfile(join(output_dir, "Annotations.json")):
+        with open(join(output_dir, "Annotations.json"), 'r') as dataset_annotations_file:
+            dataset_annotations = json.load(dataset_annotations_file)
 
     # Monitor completion
     idx = 0

@@ -14,7 +14,9 @@ from torch.utils.data import DataLoader, SubsetRandomSampler
 
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 
-# Developed with usage of Copilot
+### Developed with usage of Copilot
+
+## Consts
 # Number of states
 FULL_POINTING_STATES = 5
 # Mapping between state value and label
@@ -95,19 +97,208 @@ ID_TO_STATE = FULL_ID_TO_STATE
 OUTPUT_FEATURES = FULL_OUTPUT_FEATURES
 transition_matrix = FULL_transition_matrix
 
+## Util Functions
 def normalize_rows(mat, eps=1e-12):
     mat = mat.copy()
     mat[mat < eps] = 0.0
     row_sums = mat.sum(axis=1, keepdims=True)
-    # Avoid divide-by-zero: if a row has all zeros (shouldn't happen with our mask), make it uniform over allowed
-    for i in range(mat.shape[0]):
-        if row_sums[i, 0] <= eps:
-            # distribute uniformly among allowed transitions
-            allowed = (mat[i] == 0)  # but currently all are zero; rebuild via mask if needed
     mat = mat / np.clip(row_sums, eps, None)
     return mat
 
+def fill_nan(df, in_features, out_features, expected_sequence_length):
+    features_in_dataset = [f for f in in_features if f in df]
+    missing_features = list(set(in_features) - set(features_in_dataset))
+    if len(missing_features) > 0:
+        print(f"Trial is missing features {missing_features}")
+        return None
+    
+    if df.shape[0] < expected_sequence_length:
+        missing_rows = expected_sequence_length - df.shape[0]
+        missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=np.float64)
+        missing_rows = pd.DataFrame(missing_rows, columns=df.columns)
+        df = pd.concat((df, missing_rows), axis=0)
 
+    nan_index = df[features_in_dataset].isnull()
+    if np.any(nan_index):
+        df.loc[:, features_in_dataset] = df[features_in_dataset].ffill(axis=0, inplace=False).values
+
+    if np.any(df[features_in_dataset].isnull().values):
+        print(f"Unable to fill missing data")
+        return None
+    
+    return df
+
+def pad(df, expected_sequence_length, axis=0, columns=None, dtype=np.float32):
+        padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
+        padding.fill(0.)
+        if axis == 0:
+            padding = pd.DataFrame(padding, columns=df.columns.copy())
+        else:
+            padding = pd.DataFrame(padding, columns=columns, index=df.index.copy())
+        if axis == 0 and padding.shape[0] == df.shape[0]:
+            padded = padding
+        else:
+            padded = pd.concat([df, padding], ignore_index=False, axis=axis)
+        return padded
+
+def get_features(dataframe, in_features, out_features, expected_sequence_length, log=None):
+    shape_logs = []
+    # filtered_dataframe = dataframe
+    shape_logs.append(f"Original dataframe shape {dataframe.shape}")
+    # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
+    
+    sequence_length = dataframe.shape[0]
+    # drop nan frames if we're expecting a fixed-length input (LSTM)
+    if expected_sequence_length is not None:
+        filtered_dataframe = dataframe.loc[~dataframe[in_features].isnull().any(axis=1), :]
+
+        sequence_length = filtered_dataframe.shape[0]
+    else:
+        filtered_dataframe = dataframe
+
+    if "POINTING_PHASE" in out_features:
+        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values #.astype('int16').values
+        shape_logs.append(f"output length prior to dataframe {phase.shape}")
+        encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
+        # encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
+        # encoded_phase[(phase[:] == "START_PHASE")] = 1
+        encoded_phase[(phase[:] != "HOLD_PHASE")] = 0
+        encoded_phase[(phase[:] == "HOLD_PHASE")] = 1
+        output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
+        # print(f"window_size = {phase.shape}, output size={encoded_phase.shape}, output_frame={output_frame}")
+    else:
+        output_frame = filtered_dataframe.loc[:, out_features]
+    output_frame = output_frame.astype('int64')
+    shape_logs.append(f"output frame shape {phase.shape}")
+
+    input_frame = filtered_dataframe.loc[:, in_features]
+
+    if expected_sequence_length is not None and sequence_length < expected_sequence_length:
+        input_frame = pad(input_frame, expected_sequence_length)
+        output_frame = pad(output_frame, expected_sequence_length, dtype=np.int64)
+
+    float64_cols = list(input_frame.select_dtypes(include='float64'))
+    if len(float64_cols) > 0:
+        input_frame[float64_cols] = input_frame.loc[:, float64_cols].astype('float32')
+
+    shape_logs.append(f"input frame shape post float64 => float32 conversion {input_frame.shape}")
+    
+    if input_frame.shape[0] != output_frame.shape[0]:
+        print(f"Somehow the features ({input_frame.shape[0]}) and labels ({output_frame.shape[0]}) dataframes have different lengths... raw frame: {dataframe.shape}, filtered frame: {filtered_dataframe.shape}", "\n".join(shape_logs))
+        return None, None, None
+    # print(input_frame.dtypes, output_frame.dtypes)
+    nan_input_cols = np.any(np.isnan(input_frame), axis=0)
+    nan_output_cols = np.any(np.isnan(output_frame), axis=0)
+    if np.any(nan_input_cols) or np.any(nan_output_cols):
+        print(f"Either the input or output contains fields with missing values. Input - {np.sum(nan_input_cols)} cols, Output - {np.sum(nan_output_cols)} cols")
+        return None, None, None
+    
+    float64_cols = list(input_frame.select_dtypes(include='float64'))
+
+    return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
+
+def segments_from_states(states):
+    """
+    Returns list of (state_id, start_idx, end_idx_exclusive)
+    """
+    out = []
+    if len(states) == 0: return out
+    s = states[0]
+    start = 0
+    for t in range(1, len(states)):
+        if states[t] != s:
+            out.append((s, start, t))
+            s = states[t]
+            start = t
+    out.append((s, start, len(states)))
+    return out
+
+def pretty_segments(segments):
+    return [(ID_TO_STATE[s], i, j) for s, i, j in segments]
+
+def to_1d(y):
+    """Accept (list of arrays) or single 1D array and return a single 1D array."""
+    if isinstance(y, (list, tuple)):
+        return np.concatenate([np.asarray(a).ravel() for a in y], axis=0)
+    return np.asarray(y).ravel()
+
+
+## Eval
+def confusion_matrix_3(y_true, y_pred, n_classes=3):
+    """Simple confusion matrix: rows = true class, cols = predicted class."""
+    y_true = to_1d(y_true)
+    y_pred = to_1d(y_pred)
+    C = np.zeros((n_classes, n_classes), dtype=int)
+    for t, p in zip(y_true, y_pred):
+        C[t, p] += 1
+    return C
+
+def per_state_prf(y_true, y_pred, n_classes=3, eps=1e-12):
+    """
+    Returns dicts for precision, recall, F1 per state.
+    Precision_k = TP_k / (TP_k + FP_k)
+    Recall_k    = TP_k / (TP_k + FN_k)
+    F1_k        = 2 * P * R / (P + R)
+    """
+    C = confusion_matrix_3(y_true, y_pred, n_classes)  # rows=true, cols=pred
+    TP = np.diag(C).astype(float)
+    FP = C.sum(axis=0) - TP
+    FN = C.sum(axis=1) - TP
+
+    precision = (TP + eps) / (TP + FP + eps)
+    recall    = (TP + eps) / (TP + FN + eps)
+    f1        = 2 * precision * recall / (precision + recall + eps)
+
+    macro_f1 = np.nanmean(f1)
+    micro_f1 = (2 * TP.sum()) / (2 * TP.sum() + FP.sum() + FN.sum() + eps)
+
+    return dict(precision=precision, recall=recall, f1=f1,
+                macro_f1=macro_f1, micro_f1=micro_f1, C=C)
+
+def pretty_print_prf(metrics):
+    logs = []
+    precision = metrics['precision']; recall = metrics['recall']; f1 = metrics['f1']
+    logs.append("Per-state precision / recall / F1:")
+    for k in range(len(precision)):
+        label = ID_TO_STATE.get(k, str(k))
+        logs.append(f"  {label}: P={precision[k]:.3f}, R={recall[k]:.3f}, F1={f1[k]:.3f}")
+    logs.append(f"\nMacro-F1: {metrics['macro_f1']:.3f}  |  Micro-F1: {metrics['micro_f1']:.3f}")
+
+    print("\n".join(logs))
+    return logs
+
+def per_state_accuracy(y_true, y_pred, n_classes=3):
+    """
+    Per-state accuracy = correctly predicted frames for that state / total frames of that state (support).
+    This is equivalent to per-class recall on frames.
+    """
+    C = confusion_matrix_3(y_true, y_pred, n_classes)
+    support = C.sum(axis=1)   # frames per true class
+    correct = np.diag(C)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        acc_per_state = np.where(support > 0, correct / support, np.nan)
+    overall_acc = correct.sum() / C.sum() if C.sum() > 0 else np.nan
+    return acc_per_state, overall_acc, C
+
+def pretty_print_per_state_accuracy(acc_per_state, overall_acc, C):
+    logs = []
+    logs.append("Confusion matrix (rows=true, cols=pred):")
+    logs.append(str(C))
+    logs.append("")
+    logs.append("Per-state accuracy (recall):")
+    for k, acc in enumerate(acc_per_state):
+        label = ID_TO_STATE.get(k, str(k))
+        logs.append(f"  {label}: {acc:.3f}" if np.isfinite(acc) else f"  {label}: n/a (no frames)")
+    logs.append(f"\nOverall frame accuracy: {overall_acc:.3f}")
+    print("\n".join(logs))
+    return logs
+
+def save_model(output_path, initial_distribution, normalised_transition_matrix, means, covariances):
+    print(f"Saving model matrices to: {output_path}")
+    np.savez(output_path, initial_distribution=initial_distribution, normalised_transition_matrix=normalised_transition_matrix, means=means, covariances=covariances)
+
+
+## Model Training
 def estimate_supervised_hmm_params(data_loader,
                                    state_count, feature_count, transition_matrix, 
                                    covariance_type='diag',
@@ -204,218 +395,15 @@ def make_hmm_from_supervised(pi, A, mus, covs, covariance_type='diag'):
     model.covars_    = covs
     return model
 
-def fill_nan(df, in_features, out_features, expected_sequence_length):
-    features_in_dataset = [f for f in in_features if f in df]
-    missing_features = list(set(in_features) - set(features_in_dataset))
-    if len(missing_features) > 0:
-        # input_frame = pad(input_frame, 1, missing_features)
-        print(f"Trial is missing features {missing_features}")
-        # save_logs(log, "ERROR", f"Features are missing: {missing_features}")
-        return None
-    
-    if df.shape[0] < expected_sequence_length:
-        missing_rows = expected_sequence_length - df.shape[0]
-        missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=np.float64)
-        missing_rows = pd.DataFrame(missing_rows, columns=df.columns)
-        df = pd.concat((df, missing_rows), axis=0)
 
-    nan_index = df[features_in_dataset].isnull()
-    nan_frames = []
-    nan_cols = []
-    if np.any(nan_index):
-        nan_frames = df.index[np.any(nan_index, axis=1)]
-        nan_cols = df[features_in_dataset].columns[nan_index.any()].tolist()
-        df.loc[:, features_in_dataset] = df[features_in_dataset].ffill(axis=0, inplace=False).values
-        # save_logs(log, "WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
-
-    # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
-    #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
-    if np.any(df[features_in_dataset].isnull().values):
-        print(f"Unable to fill missing data")
-        # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
-        # save_logs(log, "ERROR", "Unable to fill data as too much is missing")
-        return None
-    # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
-    
-    return df
-
-def pad(df, expected_sequence_length, axis=0, columns=None, dtype=np.float32):
-        padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
-        padding.fill(0.)
-        if axis == 0:
-            padding = pd.DataFrame(padding, columns=df.columns.copy())
-        else:
-            padding = pd.DataFrame(padding, columns=columns, index=df.index.copy())
-        if axis == 0 and padding.shape[0] == df.shape[0]:
-            padded = padding
-        else:
-            padded = pd.concat([df, padding], ignore_index=False, axis=axis)
-        return padded
-
-def get_features(dataframe, in_features, out_features, expected_sequence_length, log=None):
-    shape_logs = []
-    # filtered_dataframe = dataframe
-    shape_logs.append(f"Original dataframe shape {dataframe.shape}")
-    # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
-    
-    sequence_length = dataframe.shape[0]
-    # drop nan frames if we're expecting a fixed-length input (LSTM)
-    if expected_sequence_length is not None:
-        filtered_dataframe = dataframe.loc[~dataframe[in_features].isnull().any(axis=1), :]
-
-        sequence_length = filtered_dataframe.shape[0]
-    else:
-        filtered_dataframe = dataframe
-
-    if "POINTING_PHASE" in out_features:
-        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values #.astype('int16').values
-        shape_logs.append(f"output length prior to dataframe {phase.shape}")
-        encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
-        # encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
-        # encoded_phase[(phase[:] == "START_PHASE")] = 1
-        encoded_phase[(phase[:] != "HOLD_PHASE")] = 0
-        encoded_phase[(phase[:] == "HOLD_PHASE")] = 1
-        output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
-        # print(f"window_size = {phase.shape}, output size={encoded_phase.shape}, output_frame={output_frame}")
-    else:
-        output_frame = filtered_dataframe.loc[:, out_features]
-    output_frame = output_frame.astype('int64')
-    shape_logs.append(f"output frame shape {phase.shape}")
-
-    input_frame = filtered_dataframe.loc[:, in_features]
-
-    if expected_sequence_length is not None and sequence_length < expected_sequence_length:
-        input_frame = pad(input_frame, expected_sequence_length)
-        output_frame = pad(output_frame, expected_sequence_length, dtype=np.int64)
-
-    float64_cols = list(input_frame.select_dtypes(include='float64'))
-    if len(float64_cols) > 0:
-        input_frame[float64_cols] = input_frame.loc[:, float64_cols].astype('float32')
-
-    shape_logs.append(f"input frame shape post float64 => float32 conversion {input_frame.shape}")
-    
-    if input_frame.shape[0] != output_frame.shape[0]:
-        print(f"Somehow the features ({input_frame.shape[0]}) and labels ({output_frame.shape[0]}) dataframes have different lengths... raw frame: {dataframe.shape}, filtered frame: {filtered_dataframe.shape}", "\n".join(shape_logs))
-        return None, None, None
-    # print(input_frame.dtypes, output_frame.dtypes)
-    nan_input_cols = np.any(np.isnan(input_frame), axis=0)
-    nan_output_cols = np.any(np.isnan(output_frame), axis=0)
-    if np.any(nan_input_cols) or np.any(nan_output_cols):
-        print(f"Either the input or output contains fields with missing values. Input - {np.sum(nan_input_cols)} cols, Output - {np.sum(nan_output_cols)} cols")
-        return None, None, None
-    
-    float64_cols = list(input_frame.select_dtypes(include='float64'))
-
-    return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
-
-
+## Use Model
 def viterbi_decode(model, X):
     print(X.shape)
     logprob, states = model.decode(X, algorithm='viterbi')
     return logprob, states
 
 
-def segments_from_states(states):
-    """
-    Returns list of (state_id, start_idx, end_idx_exclusive)
-    """
-    out = []
-    if len(states) == 0: return out
-    s = states[0]
-    start = 0
-    for t in range(1, len(states)):
-        if states[t] != s:
-            out.append((s, start, t))
-            s = states[t]
-            start = t
-    out.append((s, start, len(states)))
-    return out
-
-def pretty_segments(segments):
-    return [(ID_TO_STATE[s], i, j) for s, i, j in segments]
-
-
-def to_1d(y):
-    """Accept (list of arrays) or single 1D array and return a single 1D array."""
-    if isinstance(y, (list, tuple)):
-        return np.concatenate([np.asarray(a).ravel() for a in y], axis=0)
-    return np.asarray(y).ravel()
-
-def confusion_matrix_3(y_true, y_pred, n_classes=3):
-    """Simple confusion matrix: rows = true class, cols = predicted class."""
-    y_true = to_1d(y_true)
-    y_pred = to_1d(y_pred)
-    C = np.zeros((n_classes, n_classes), dtype=int)
-    for t, p in zip(y_true, y_pred):
-        C[t, p] += 1
-    return C
-
-
-def per_state_prf(y_true, y_pred, n_classes=3, eps=1e-12):
-    """
-    Returns dicts for precision, recall, F1 per state.
-    Precision_k = TP_k / (TP_k + FP_k)
-    Recall_k    = TP_k / (TP_k + FN_k)
-    F1_k        = 2 * P * R / (P + R)
-    """
-    C = confusion_matrix_3(y_true, y_pred, n_classes)  # rows=true, cols=pred
-    TP = np.diag(C).astype(float)
-    FP = C.sum(axis=0) - TP
-    FN = C.sum(axis=1) - TP
-
-    precision = (TP + eps) / (TP + FP + eps)
-    recall    = (TP + eps) / (TP + FN + eps)
-    f1        = 2 * precision * recall / (precision + recall + eps)
-
-    macro_f1 = np.nanmean(f1)
-    micro_f1 = (2 * TP.sum()) / (2 * TP.sum() + FP.sum() + FN.sum() + eps)
-
-    return dict(precision=precision, recall=recall, f1=f1,
-                macro_f1=macro_f1, micro_f1=micro_f1, C=C)
-
-def pretty_print_prf(metrics):
-    logs = []
-    precision = metrics['precision']; recall = metrics['recall']; f1 = metrics['f1']
-    logs.append("Per-state precision / recall / F1:")
-    for k in range(len(precision)):
-        label = ID_TO_STATE.get(k, str(k))
-        logs.append(f"  {label}: P={precision[k]:.3f}, R={recall[k]:.3f}, F1={f1[k]:.3f}")
-    logs.append(f"\nMacro-F1: {metrics['macro_f1']:.3f}  |  Micro-F1: {metrics['micro_f1']:.3f}")
-
-    print("\n".join(logs))
-    return logs
-
-
-def per_state_accuracy(y_true, y_pred, n_classes=3):
-    """
-    Per-state accuracy = correctly predicted frames for that state / total frames of that state (support).
-    This is equivalent to per-class recall on frames.
-    """
-    C = confusion_matrix_3(y_true, y_pred, n_classes)
-    support = C.sum(axis=1)   # frames per true class
-    correct = np.diag(C)
-    with np.errstate(divide='ignore', invalid='ignore'):
-        acc_per_state = np.where(support > 0, correct / support, np.nan)
-    overall_acc = correct.sum() / C.sum() if C.sum() > 0 else np.nan
-    return acc_per_state, overall_acc, C
-
-def pretty_print_per_state_accuracy(acc_per_state, overall_acc, C):
-    logs = []
-    logs.append("Confusion matrix (rows=true, cols=pred):")
-    logs.append(str(C))
-    logs.append("")
-    logs.append("Per-state accuracy (recall):")
-    for k, acc in enumerate(acc_per_state):
-        label = ID_TO_STATE.get(k, str(k))
-        logs.append(f"  {label}: {acc:.3f}" if np.isfinite(acc) else f"  {label}: n/a (no frames)")
-    logs.append(f"\nOverall frame accuracy: {overall_acc:.3f}")
-    print("\n".join(logs))
-    return logs
-
-def save_model(output_path, initial_distribution, normalised_transition_matrix, means, covariances):
-    print(f"Saving model matrices to: {output_path}")
-    np.savez(output_path, initial_distribution=initial_distribution, normalised_transition_matrix=normalised_transition_matrix, means=means, covariances=covariances)
-
+## Program Start
 data_cache = OrderedDict()
 input_feature_path = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/motion.txt"
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -499,18 +487,10 @@ logs.append(overall_accuracy)
 print(f"{overall_accuracy}, true_pos size: {true_pos.shape}")
 # print("Segments:", pretty_segments(segments_from_states(y_hat)))
 
-
 # Single sequence:
-# y_true, y_pred are shape (T,)
 acc_per_state, overall_acc, C = per_state_accuracy(y_test, y_hat)
 state_accuracy = pretty_print_per_state_accuracy(acc_per_state, overall_acc, C)
 logs.extend(state_accuracy)
-
-# # Multiple sequences:
-# # y_true_list = [y_true_seq1, y_true_seq2, ...]
-# # y_pred_list = [y_pred_seq1, y_pred_seq2, ...]
-# acc_per_state, overall_acc, C = per_state_accuracy(y_true_list, y_pred_list)
-# pretty_print_per_state_accuracy(acc_per_state, overall_acc, C)
 
 metrics = per_state_prf(y_test, y_hat, n_classes=3)
 prf = pretty_print_prf(metrics)

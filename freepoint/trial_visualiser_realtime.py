@@ -63,19 +63,19 @@ CONDITIONS = [
     ("CASUAL", "DISTRACTED")
 ]
 LANDMARK_NAMES = [
-    "RIGHT_INDEX_TIP",
-    "RIGHT_INDEX_BASE",
-    "RIGHT_HAND",
-    "RIGHT_ELBOW",
-    "RIGHT_SHOULDER",
-    "LEFT_INDEX_TIP",
-    "LEFT_INDEX_BASE",
-    "LEFT_HAND",
-    "LEFT_ELBOW",
-    "LEFT_SHOULDER",
-    "HEAD",
-    "CYCLOPS",
-    None
+    ("RIGHT_INDEX_TIP", (1, 0, 0, 1)),
+    ("RIGHT_INDEX_BASE", (1, 0, 0, 1)),
+    ("RIGHT_HAND", (1, 0, 0, 1)),
+    ("RIGHT_ELBOW", (1, 0, 0, 1)),
+    ("RIGHT_SHOULDER", (1, 0, 0, 1)),
+    ("LEFT_INDEX_TIP", (0, 1, 0, 1)),
+    ("LEFT_INDEX_BASE", (0, 1, 0, 1)),
+    ("LEFT_HAND", (0, 1, 0, 1)),
+    ("LEFT_ELBOW", (0, 1, 0, 1)),
+    ("LEFT_SHOULDER", (0, 1, 0, 1)),
+    ("HEAD", (1, 1, 1, 1)),
+    ("CYCLOPS", (1, 1, 1, 1)),
+    (None, None)
     # "RIGHT_toes",
     # "RIGHT_foot",
     # "RIGHT_shank",
@@ -105,15 +105,17 @@ TARGET_NAMES = [
 ]
 RAY_CONFIG = {              
 #    Name              Origin                    Direction               Colour
-    "HFRC":           ("HEAD",                  "RIGHT_INDEX_TIP",    (0, 0, 1, 1)),
-    "EFRC":           ("CYCLOPS",               "RIGHT_INDEX_TIP",    (1, 0, 1, 1)),
-    "IFRC":           ("RIGHT_INDEX_BASE",    "RIGHT_INDEX_TIP",    (1, 0, 0, 1)),
-    "FRC":            ("RIGHT_ELBOW",         "RIGHT_HAND",         (1, 1, 0, 1)),
+    "HFRC":           ("HEAD",                  "LEFT_INDEX_TIP",    (0, 0, 1, 1)),
+    "EFRC":           ("CYCLOPS",               "LEFT_INDEX_TIP",    (1, 0, 1, 1)),
+    "IFRC":           ("LEFT_INDEX_BASE",      "LEFT_INDEX_TIP",    (1, 0, 0, 1)),
+    "FRC":            ("LEFT_ELBOW",           "LEFT_HAND",         (1, 1, 0, 1)),
     "OPTIMAL_TORSO":  (None,                    "SUBTARGET",            (0, 1, 0, 1)),
     "OPTIMAL_HEAD":   ("HEAD",                  "SUBTARGET",            (0.5, 1, 0, 1)),
-    "OPTIMAL_HAND":   ("RIGHT_HAND",          "SUBTARGET",            (0, 1, 0.5, 1)),
-    "OPTIMAL_FINGER": ("RIGHT_INDEX_TIP",     "SUBTARGET",            (1, 0.5, 0, 1)),
+    "OPTIMAL_HAND":   ("LEFT_HAND",            "SUBTARGET",            (0, 1, 0.5, 1)),
+    "OPTIMAL_FINGER": ("LEFT_INDEX_TIP",       "SUBTARGET",            (1, 0.5, 0, 1)),
 }
+ 
+
 
 ## Profiling
 def process_memory():
@@ -151,17 +153,17 @@ def load_csv_data(csv_path):
 def get_landmark_positions(row, landmark_names):
     # Returns dict: {name: (x, y, z) or None if missing}
     positions = {}
-    for name in landmark_names:
+    for name, colour in landmark_names:
         if name is None:
-            positions["TORSO"] = (0,0,0)
+            positions["TORSO"] = ((0,0,0), (1,1,1,1))
         try:
             x, y, z = row[f'{name} X'], row[f'{name} Y'], row[f'{name} Z']
             if np.isnan(x) or np.isnan(y) or np.isnan(z):
                 positions[name] = None
             else:
-                positions[name] = (x, y, z)
+                positions[name] = ((x, y, z), colour)
         except KeyError:
-            positions[name] = None
+            positions[name] = (None, None)
     return positions
 
 def get_target_plane(row, target_name):
@@ -218,7 +220,7 @@ def get_active_led(row):
     except KeyError:
         return None
 
-def get_rays(row, landmark_positions):
+def get_rays(row, landmark_positions, hand):
     # Find all columns ending with _RC_X, _RC_Y, _RC_Z    
     # def get_unit_vector(point_0, point_1):
     #     # vec = np.dot(axes_rot_mat, np.array(point_1)) - np.dot(axes_rot_mat, np.array(point_0))
@@ -227,6 +229,8 @@ def get_rays(row, landmark_positions):
     #     return np.dot(axes_rot_mat, vec)
     
     rays = []
+    if hand not in ["LEFT", "RIGHT"]:
+        return rays
     for ray, (ray_origin, ray_direction, colour) in RAY_CONFIG.items():
         if f"{ray} X" in row:
             # print("ray exists")
@@ -237,7 +241,7 @@ def get_rays(row, landmark_positions):
                     # print("ray has value")
                     if ray_origin in landmark_positions and ray_direction in landmark_positions:
                         # print("ray origin known, returning ray data")
-                        origin = landmark_positions[ray_origin]
+                        origin = landmark_positions[ray_origin][0]
                         if origin is None:
                             origin = np.array([0,0,0])
 
@@ -285,7 +289,6 @@ def get_joint_distances(row):
     return {k: row[k] for k in row.index if 'DIST' in k}
 
 class RecordingDataProvider():
-
     def __init__(self, source_dir, recording_dir = None, trial_override_dir = None, group_by_pattern=None):
         self.source_dir = source_dir
         self.recording_sub_dir = recording_dir
@@ -407,13 +410,7 @@ class MocapVisualiser(QtWidgets.QWidget):
         other_ray_layout.addWidget(QtWidgets.QLabel("Other:"))
         right_ray_layout.addWidget(QtWidgets.QLabel("Left Side:"))
         for ray in RAY_CONFIG.keys():
-            lbl = QtWidgets.QLabel()
-            if "RIGHT" in ray:
-                left_ray_layout.addWidget(lbl)
-            elif "LEFT" in ray:
-                right_ray_layout.addWidget(lbl)
-            else:
-                other_ray_layout.addWidget(lbl)
+            other_ray_layout.addWidget(lbl)
             self.ray_info[ray] = lbl
         ray_layout.addLayout(left_ray_layout)
         ray_layout.addLayout(other_ray_layout)
@@ -514,9 +511,9 @@ class MocapVisualiser(QtWidgets.QWidget):
         # Landmarks
         positions = get_landmark_positions(row, LANDMARK_NAMES)
         # Draw skeleton
-        for name, pos in positions.items():
+        for name, (pos, colour) in positions.items():
             if pos is not None:
-                sp = gl.GLScatterPlotItem(pos=np.array([pos]), color=(1,1,1,1), size=10)
+                sp = gl.GLScatterPlotItem(pos=np.array([pos]), color=colour, size=10)
                 self.gl_widget.addItem(sp)
         # Optionally connect landmarks (user can define pairs)
         # Target
@@ -547,7 +544,7 @@ class MocapVisualiser(QtWidgets.QWidget):
             self.gl_widget.addItem(plt)
 
         # Rays
-        rays = get_rays(row, positions | {"SUBTARGET": led})
+        rays = get_rays(row, positions | {"SUBTARGET": (led, None)}, row.get("HAND"))
         if rays:
             for name, source, dest, vec, colour in rays:
                 if source is None:
