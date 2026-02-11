@@ -11,7 +11,7 @@ from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from itertools import product
-from pointing_dataset import PointingDatasetBuilder
+from ml.common.pointing_dataset import PointingDatasetBuilder
 
 ## Torch ML
 ### Model
@@ -179,43 +179,20 @@ def save_logs(log, level, msg):
         with open(log[0], 'a') as gap_fill_logs:
             gap_fill_logs.write(f"{level}\t{log[1]}\t{msg}\n")
 
-def pad(df, expected_sequence_length, axis=0, columns=None, dtype=np.float32):
-        padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
-        padding.fill(0.)
-        if axis == 0:
-            padding = pd.DataFrame(padding, columns=df.columns.copy())
-        else:
-            padding = pd.DataFrame(padding, columns=columns, index=df.index.copy())
-        if axis == 0 and padding.shape[0] == df.shape[0]:
-            padded = padding
-        else:
-            padded = pd.concat([df, padding], ignore_index=False, axis=axis)
-        return padded
-
-def drop_nan(df, in_features, out_features, log):
+def fill_nan(df, in_features, out_features, expected_sequence_length):
     features_in_dataset = [f for f in in_features if f in df]
     missing_features = list(set(in_features) - set(features_in_dataset))
     if len(missing_features) > 0:
         # input_frame = pad(input_frame, 1, missing_features)
-        save_logs(log, "ERROR", f"Features are missing: {missing_features}")
-        return None
-
-    return df
-
-def fill_nan(df, in_features, out_features, expected_sequence_length, log):
-    features_in_dataset = [f for f in in_features if f in df]
-    missing_features = list(set(in_features) - set(features_in_dataset))
-    if len(missing_features) > 0:
-        # input_frame = pad(input_frame, 1, missing_features)
-        # print(f"Trial is missing features {log[1]}")
-        save_logs(log, "ERROR", f"Features are missing: {missing_features}")
+        print(f"Trial is missing features {missing_features}")
+        # save_logs(log, "ERROR", f"Features are missing: {missing_features}")
         return None
     
     if df.shape[0] < expected_sequence_length:
         missing_rows = expected_sequence_length - df.shape[0]
         missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=np.float64)
         missing_rows = pd.DataFrame(missing_rows, columns=df.columns)
-        df = pd.concat(df, missing_rows, axis=0)
+        df = pd.concat((df, missing_rows), axis=0)
 
     nan_index = df[features_in_dataset].isnull()
     nan_frames = []
@@ -224,20 +201,137 @@ def fill_nan(df, in_features, out_features, expected_sequence_length, log):
         nan_frames = df.index[np.any(nan_index, axis=1)]
         nan_cols = df[features_in_dataset].columns[nan_index.any()].tolist()
         df.loc[:, features_in_dataset] = df[features_in_dataset].ffill(axis=0, inplace=False).values
-        save_logs(log, "WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
+        # save_logs(log, "WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
 
     # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
     #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
     if np.any(df[features_in_dataset].isnull().values):
-        print(f"Unable to fill missing data {log[1]}")
+        print(f"Unable to fill missing data")
         # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
-        save_logs(log, "ERROR", "Unable to fill data as too much is missing")
+        # save_logs(log, "ERROR", "Unable to fill data as too much is missing")
         return None
     # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
     
     return df
 
-def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, get_features, plot_stats, cache: OrderedDict, epsilon=5e-3):
+def pad(df, expected_sequence_length, axis=0, columns=None, dtype=np.float32):
+    padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
+    padding.fill(0.)
+    if axis == 0:
+        padding = pd.DataFrame(padding, columns=df.columns.copy())
+    else:
+        padding = pd.DataFrame(padding, columns=columns, index=df.index.copy())
+    if axis == 0 and padding.shape[0] == df.shape[0]:
+        padded = padding
+    else:
+        padded = pd.concat([df, padding], ignore_index=False, axis=axis)
+    return padded
+
+def get_features(dataframe, in_features, out_features, expected_sequence_length, log=None):
+    shape_logs = []
+    # filtered_dataframe = dataframe
+    shape_logs.append(f"Original dataframe shape {dataframe.shape}")
+    # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
+    
+    sequence_length = dataframe.shape[0]
+    # drop nan frames if we're expecting a fixed-length input (LSTM)
+    if expected_sequence_length is not None:
+        filtered_dataframe = dataframe.loc[~dataframe[in_features].isnull().any(axis=1), :]
+
+        sequence_length = filtered_dataframe.shape[0]
+    else:
+        filtered_dataframe = dataframe
+
+    output_frame = filtered_dataframe.loc[:, out_features]
+    output_frame = output_frame.astype('int64')
+    shape_logs.append(f"output frame shape {output_frame.shape}")
+
+    input_frame = filtered_dataframe.loc[:, in_features]
+
+    if expected_sequence_length is not None and sequence_length < expected_sequence_length:
+        input_frame = pad(input_frame, expected_sequence_length)
+        output_frame = pad(output_frame, expected_sequence_length, dtype=np.int64)
+
+    float64_cols = list(input_frame.select_dtypes(include='float64'))
+    if len(float64_cols) > 0:
+        input_frame[float64_cols] = input_frame.loc[:, float64_cols].astype('float32')
+
+    shape_logs.append(f"input frame shape post float64 => float32 conversion {input_frame.shape}")
+    
+    if input_frame.shape[0] != output_frame.shape[0]:
+        print(f"Somehow the features ({input_frame.shape[0]}) and labels ({output_frame.shape[0]}) dataframes have different lengths... raw frame: {dataframe.shape}, filtered frame: {filtered_dataframe.shape}", "\n".join(shape_logs))
+        return None, None, None
+    # print(input_frame.dtypes, output_frame.dtypes)
+    nan_input_cols = np.any(np.isnan(input_frame), axis=0)
+    nan_output_cols = np.any(np.isnan(output_frame), axis=0)
+    if np.any(nan_input_cols) or np.any(nan_output_cols):
+        print(f"Either the input or output contains fields with missing values. Input - {np.sum(nan_input_cols)} cols, Output - {np.sum(nan_output_cols)} cols")
+        return None, None, None
+    
+    float64_cols = list(input_frame.select_dtypes(include='float64'))
+
+    return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
+
+
+# def pad(df, expected_sequence_length, axis=0, columns=None, dtype=np.float32):
+#         padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
+#         padding.fill(0.)
+#         if axis == 0:
+#             padding = pd.DataFrame(padding, columns=df.columns.copy())
+#         else:
+#             padding = pd.DataFrame(padding, columns=columns, index=df.index.copy())
+#         if axis == 0 and padding.shape[0] == df.shape[0]:
+#             padded = padding
+#         else:
+#             padded = pd.concat([df, padding], ignore_index=False, axis=axis)
+#         return padded
+
+# def drop_nan(df, in_features, out_features, log):
+#     features_in_dataset = [f for f in in_features if f in df]
+#     missing_features = list(set(in_features) - set(features_in_dataset))
+#     if len(missing_features) > 0:
+#         # input_frame = pad(input_frame, 1, missing_features)
+#         save_logs(log, "ERROR", f"Features are missing: {missing_features}")
+#         return None
+
+#     return df
+
+# def fill_nan(df, in_features, out_features, expected_sequence_length, log):
+#     features_in_dataset = [f for f in in_features if f in df]
+#     missing_features = list(set(in_features) - set(features_in_dataset))
+#     if len(missing_features) > 0:
+#         # input_frame = pad(input_frame, 1, missing_features)
+#         # print(f"Trial is missing features {log[1]}")
+#         save_logs(log, "ERROR", f"Features are missing: {missing_features}")
+#         return None
+    
+#     if df.shape[0] < expected_sequence_length:
+#         missing_rows = expected_sequence_length - df.shape[0]
+#         missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=np.float64)
+#         missing_rows = pd.DataFrame(missing_rows, columns=df.columns)
+#         df = pd.concat(df, missing_rows, axis=0)
+
+#     nan_index = df[features_in_dataset].isnull()
+#     nan_frames = []
+#     nan_cols = []
+#     if np.any(nan_index):
+#         nan_frames = df.index[np.any(nan_index, axis=1)]
+#         nan_cols = df[features_in_dataset].columns[nan_index.any()].tolist()
+#         df.loc[:, features_in_dataset] = df[features_in_dataset].ffill(axis=0, inplace=False).values
+#         save_logs(log, "WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
+
+#     # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
+#     #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
+#     if np.any(df[features_in_dataset].isnull().values):
+#         print(f"Unable to fill missing data {log[1]}")
+#         # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
+#         save_logs(log, "ERROR", "Unable to fill data as too much is missing")
+#         return None
+#     # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
+    
+#     return df
+
+def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, input_features, output_features, hyperparam_grid, make_model, dataset_args, checkpoint_dir, nan_strategy, get_features, plot_stats, cache: OrderedDict, epsilon=5e-3):
     # ensure meta-param gridsearch is consistent between runs if using randomly sampled data
     prng = np.random.RandomState(314159)
     model_tuning_dir = join(checkpoint_dir, "Tuning")
@@ -277,11 +371,10 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                         dataset_args.training_data_dir, 
                         dataset_args.annotations_file, 
                         cache,
-                        lambda df, trial_key: drop_nan(df, hp["input_features"], output_features, log=(gap_filling_log_file, trial_key)) if nan_strategy == "LSTM" else fill_nan(df, hp["input_features"], output_features, hp.get("window_size", None), log=(gap_filling_log_file, trial_key)),
-                        lambda df, trial_key: get_features(df, hp["input_features"], output_features, expected_sequence_length if nan_strategy == "LSTM" else None, log=(feature_processing_log_file, trial_key)), 
+                        lambda df, trial_key: nan_strategy(df, hp, output_features, log=(gap_filling_log_file, trial_key)),
+                        lambda df, trial_key: get_features(df, hp["input_features"], output_features, expected_sequence_length, log=(feature_processing_log_file, trial_key)), 
                         hp.get("predicted_frames", -1), 
-                        hp.get("window_size", -1), 
-                        hp.get("window_overlap", 0), 
+                        hp.get("window_size", -1),
                         dataset_args.cache_limit
                     )
                     if dataset_args.resample:

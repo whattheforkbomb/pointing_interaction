@@ -18,12 +18,12 @@
 #           - End[beginning]: (End[end] - (TERMINAL_BALLISTIC_MS / 10)
 #           - Pointing[beginning]: Start[end]
 #           - Pointing[end]: End[end]
-#       - We can get the behaviours/traits and either the Pointing frames or the Start - End frames:
+#       - We can get the behaviours/traits and either the Gesture frames or the Start - End frames:
 #           - GESTURE_ORIENTATION_CLASS, ARM_POSE_CLASS, FINGER_INCORPORATION_CLASS
 #       - We can get the condition metadata to add as the file_name (should already be in the file name):
 #           - PARTICIPANT, ACC_REQ, FOCUS_REQ, TRIAL_IDX
 #           - and target info: TARGET_ROW_NAME, TARGET_COL_NAME, TARGET_NAME, SUB_TARGET_ROW, SUB_TARGET_COL (currently only encoded in external files...)
-#       - We should also label the pointing hand (and it's dominance) in each frame (could include in filename instead?):
+#Gesture- We should also label the pointing hand (and it's dominance) in each frame (could include in filename instead?):
 #           - HAND
 
 ## Imports
@@ -31,8 +31,8 @@
 from argparse import ArgumentParser
 from pathlib import Path
 import traceback
-from os.path import isfile, isdir, join
-from os import listdir, getcwd, makedirs
+from os.path import isfile, isdir, join, dirname
+from os import listdir, environ, getcwd, makedirs
 import re
 
 # Parallel Processing
@@ -43,6 +43,10 @@ from queue import Queue
 import numpy as np
 import pandas as pd
 import json
+
+# Util
+import datetime as dt
+from itertools import groupby
 
 # Logging
 from rich.table import Table
@@ -77,6 +81,27 @@ parser = ArgumentParser(description="Aggregate Data From QTM, Theia, and Target 
 parser.add_argument("-d", "--dir", type=Path, nargs="?", default=None)
 parser.add_argument("-m", "--meta", type=Path, nargs="?", default=None)
 parser.add_argument("-f", "--force", type=str, nargs="*", default=None)
+
+# Helpers
+def generate_participant_table(participants):
+    participants_table = Table()
+    participants_table.add_column("Selected")
+    participants_table.add_column("Participant ID")
+
+    for idx, row in enumerate(participants):
+        if type(row) is tuple:
+            participant = row[0]
+            selected = row[1]
+        else:
+            participant = row
+            selected = False
+        selected_colour = "green" if selected else "red"
+        participants_table.add_row(
+            # str(idx),
+            f"[{selected_colour}]{selected}[/{selected_colour}]",
+            participant
+        )
+    return participants_table
 
 ## Logic
 def get_vector_orientation(v0, inverse = False, normalise=False, account_for_roll=True):
@@ -189,8 +214,8 @@ def get_plane_normal(out, joint_frame, origin, joint_0, joint_1):
     yaw = np.nan
     pitch = np.nan
     p0 = joint_frame[[f"{origin} {axis}" for axis in AXIS_LABELS]].values
-    v1 = joint_frame[[f"{joint_0} {axis}" for axis in AXIS_LABELS]].values - p0
     v2 = joint_frame[[f"{joint_1} {axis}" for axis in AXIS_LABELS]].values - p0
+    v1 = joint_frame[[f"{joint_0} {axis}" for axis in AXIS_LABELS]].values - p0
     normal = np.cross(v1, v2)
     normal = normal / np.linalg.norm(normal, axis=1, keepdims=True)
     yaw, pitch = get_vector_orientation(normal)
@@ -301,11 +326,11 @@ class TrialMetadata():
         self.pose = metadata_row["ARM_POSE_CLASS"]
         self.finger = metadata_row["FINGER_INCORPORATION_CLASS"]
         self.hand = metadata_row["HAND"]
-        if np.isnan(self.hand):
+        if (self.hand not in ["LEFT", "RIGHT", "BOTH"]):
             self.hand = None
         self.non_pointing_hand = "LEFT" if metadata_row["HAND"] == "RIGHT" else ("RIGHT" if metadata_row["HAND"] == "LEFT" else "UNKNOWN")
         self.side_key = ("l", "LH_L") if self.hand == "LEFT" else ("r", "RH_R")
-        self.is_dominant_hand = metadata_row["IS_DOMINANT_HAND"]
+        # self.is_dominant_hand = metadata_row["IS_DOMINANT_HAND"]
 
         # target
         self.target = [
@@ -339,16 +364,17 @@ class TrialMetadata():
             self.pointing_end[0] = self.pointing_end[0]+1
         
         self.augmented_fname = f"{self.participant}_{self.condition[-1]}_{self.idx}.csv"
+        self.augmented_mirror_fname = f"{self.participant}_{self.condition[-1]}_{self.idx}_mirror.csv"
         self.trial_annotations = {
             "Target": f"{self.target[0]}{self.target[1]}{self.sub_target[0]}{self.sub_target[1]}{self.sub_target[2]}",
             "Behaviour": [self.orientation, self.pose, self.finger],
-            "Pointing Hand": self.hand,
-            "Dominant Hand": self.hand if self.is_dominant_hand else self.non_pointing_hand,
-            "Pointing Frames": self.pointing_hold[1]-self.pointing_hold[0],
+            "Gesture Hand": self.hand,
+            # "Dominant Hand": self.hand if self.is_dominant_hand else self.non_pointing_hand,
+            "Gesture Frames": self.pointing_hold[1]-self.pointing_hold[0],
             "First Hold Frame": self.pointing_hold[0],
             "Last Hold Frame": self.pointing_hold[1],
-            "First Pointing Frame": self.pointing_start[0],
-            "Last Pointing Frame": self.pointing_end[1]
+            "First Gesture Frame": self.pointing_start[0],
+            "Last Gesture Frame": self.pointing_end[1]
         }
         
     def metadata_table(self):
@@ -403,11 +429,11 @@ class TrialAugmenter():
 
         return trial_recording
     
-    def get_augmented_trial(self, trial_metadata):
+    def get_augmented_trial(self, trial_metadata, mirror):
         augmented_trial_path = join(
             self.output_dir, # participant_path, 
             AUGMENTED_TRIAL_DIR, 
-            f"{trial_metadata.augmented_fname}"
+            trial_metadata.augmented_mirror_fname if mirror else trial_metadata.augmented_fname
         )
         if not isfile(augmented_trial_path):
             return None
@@ -417,7 +443,7 @@ class TrialAugmenter():
 
         return augmented_trial
     
-    def save_augmented_trial(self, augmented_trial, trial_metadata):
+    def save_augmented_trial(self, augmented_trial, trial_metadata, mirror):
         augmented_dir = join(self.output_dir, AUGMENTED_TRIAL_DIR)
 
         if not isdir(augmented_dir):
@@ -429,47 +455,64 @@ class TrialAugmenter():
 
         augmented_trial_path = join(
             augmented_dir,
-            f"{trial_metadata.augmented_fname}"
+            trial_metadata.augmented_mirror_fname if mirror else trial_metadata.augmented_fname
         )
         augmented_trial.to_csv(augmented_trial_path, index=True)
         return True
 
     def augment(self, trial_metadata):
         trial = self.get_recording(trial_metadata)
-        augmented_trial = self.get_augmented_trial(trial_metadata)
 
-        # skip if no need to reprocess
-        if augmented_trial is not None and self.force_augmentation is None:
-            return (trial_metadata.augmented_fname, trial_metadata.trial_annotations | {"Total Frames": augmented_trial.shape[0]})
-        
+        processed_trials = {
+            #           path, annotations, errors
+            "ORIGINAL": (None, None, ["Unable to locate trial"]),
+            "MIRROR": (None, None, ["Unable to locate trial"])
+        }
+
         # skip if cannot find trial
         if trial is None:
-            return None, None, None
+            return processed_trials
         
-        if augmented_trial is None:
-            augmented_trial = trial.copy(deep=True)
-        else:
-            trial.drop([c for c in augmented_trial.columns if c in trial], axis=1, inplace=True)
-            augmented_trial = pd.concat([trial, augmented_trial], axis=1)
-        errors = []
-        
-        # Process augmentations
-        for k, augmentation in self.augmentations:
-            augmented_trial, err = augmentation(augmented_trial, trial, trial_metadata, self.force_augmentation is not None and (len(self.force_augmentation) < 1 or k in self.force_augmentation), self.study_level_aggregation)
-            errors += err
-        old_cols = set(augmented_trial.columns.tolist())
-        augmented_trial, err = TrialAugmenter.remove_unused(augmented_trial, trial, trial_metadata, True, self.study_level_aggregation)
-        new_cols = set(augmented_trial.columns.tolist())
-        errors += err
+        # Due to imbalance of left and right handed gestures (at least for pointing), we double the data by reprocessing with the transverse axis inverted.
+        for mirrored in [False, True]:
+            pt_key = "MIRROR" if mirrored else "ORIGINAL"
+            augmented_path = trial_metadata.augmented_mirror_fname if mirrored else trial_metadata.augmented_fname
+            try:
+                augmented_trial = self.get_augmented_trial(trial_metadata, mirrored)
+                
+                # skip if no need to reprocess
+                if augmented_trial is not None and self.force_augmentation is None:
+                    processed_trials[pt_key] = (augmented_path, trial_metadata.trial_annotations.copy | {"Total Frames": augmented_trial.shape[0]}, [])
+                
+                if augmented_trial is None:
+                    augmented_trial = trial.copy(deep=True)
+                else:
+                    trial.drop([c for c in augmented_trial.columns if c in trial], axis=1, inplace=True)
+                    augmented_trial = pd.concat([trial, augmented_trial], axis=1)
+                errors = []
+                
+                # Process augmentations
+                for k, augmentation in self.augmentations:
+                    augmented_trial, err = augmentation(augmented_trial, mirrored, trial_metadata, self.force_augmentation is not None and (len(self.force_augmentation) < 1 or k in self.force_augmentation), self.study_level_aggregation)
+                    errors += err
+                augmented_trial, err = TrialAugmenter.remove_unused(augmented_trial, trial, trial_metadata, True, self.study_level_aggregation)
+                errors += err
 
-        # Save
-        if augmented_trial is not None:
-            saved = self.save_augmented_trial(augmented_trial, trial_metadata)
-            if not saved:
-                console.print(f"[red]Unable to successfully save augmented trial data: {trial_metadata.participant} - {trial_metadata.augmented_fname}")
-        else:
-            console.print(f"[red]Trial not saved as data was None: {trial_metadata.participant} - {trial_metadata.augmented_fname}")
-        return (trial_metadata.augmented_fname, trial_metadata.trial_annotations | {"Total Frames": augmented_trial.shape[0]})
+                # Save
+                if augmented_trial is not None:
+                    saved = self.save_augmented_trial(augmented_trial, trial_metadata, mirrored)
+                    if not saved:
+                        console.print(f"[red]Unable to successfully save augmented trial data: {trial_metadata.participant} - {augmented_path}")
+                        processed_trials[pt_key] = (None, trial_metadata.trial_annotations.copy() | {"Total Frames": augmented_trial.shape[0]}, errors + [f"Unable to save the augmented trial at the given location: {augmented_path}"])
+                    else:
+                        processed_trials[pt_key] = (augmented_path, trial_metadata.trial_annotations.copy() | {"Total Frames": augmented_trial.shape[0]}, errors)
+                else:
+                    console.print(f"[red]Trial not saved as data was None: {trial_metadata.participant} - {augmented_path}")
+                    processed_trials[pt_key] = (None, trial_metadata.trial_annotations.copy(), errors + [f"Features could not be extracted from trial"])
+            except Exception as ex:
+                processed_trials[pt_key] = (None, trial_metadata.trial_annotations.copy(), ["\n".join(traceback.format_exception(ex))])
+                
+        return processed_trials
     
     def __init__(self, data_dir, output_dir, augmentation_keys = [], force_augmentation = [], study_level_aggregation = False):
         self.data_dir = data_dir
@@ -483,7 +526,7 @@ class TrialAugmenter():
             ("EFRC-C", TrialAugmenter.efrc),
             ("IFRC", TrialAugmenter.ifrc),
             ("FRC", TrialAugmenter.frc),
-            ("ALIGNMENT", TrialAugmenter.ray_alignment),
+            # ("ALIGNMENT", TrialAugmenter.ray_alignment),
             ("TORSO_RAY", TrialAugmenter.optimal_torso_ray),
             ("HEAD_RAY", TrialAugmenter.optimal_head_ray),
             ("HAND_RAY", TrialAugmenter.optimal_hand_ray),
@@ -507,7 +550,7 @@ class TrialAugmenter():
     # for simpler classifiers, we may want to use motion features, as these might better describe the transitions of states, rather than just pose. Likely we would want both, as pose is also important for detecting pointing specifically, compared to other gestures, but positional data alone may be lacking as people with different proportions may result in different data for the 'same' pose, but equally could also have different velocities...
 
     # Get the velocity, acceleration, and jerk? of joints, relative to coordinate system and origin (e.g. given data normalised to participant, how fast are they moving)
-    def absolute_motion(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def absolute_motion(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         # do we just want speed, or velocity in x, y, and z coords? could alternatively do magnitude and provide a yaw and pitch?
         features = [augmented_trial]
         joints = [
@@ -535,7 +578,7 @@ class TrialAugmenter():
         return (pd.concat(features, axis=1), [])
     
     # While the previous function looks at motion of joints compared to origin, this looks at motion of joints relative to each other (e.g. how fast is one joint approaching or leaving another?)
-    def relative_motion(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def relative_motion(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         # Will require having motion in each coordinate axis to get relative motion...
         features = [augmented_trial]
         joint_pairs = [
@@ -565,7 +608,7 @@ class TrialAugmenter():
         return (augmented_trial, [])
 
     ## Normalise data to coordinate system derived from participant body landmarks.
-    def torso_origin_positions(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def torso_origin_positions(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         axis_labels = ["X", "Y", "Z"]
         features = [augmented_trial]
         left_forearm = np.zeros(augmented_trial.shape[0])
@@ -586,7 +629,7 @@ class TrialAugmenter():
 
         # if metadata.hand == "RIGHT":
         # TODO: Invert Data and rerun augmentations
-        invert_transverse = False
+        invert_transverse = mirror
         left_side_key = "LEFT"
         right_side_key = "RIGHT"
         # else:
@@ -603,13 +646,13 @@ class TrialAugmenter():
             f"TRANSVERSE_AXIS {body_axis_labels[0]}" not in augmented_trial or \
             f"FRONTAL_AXIS {body_axis_labels[0]}" not in augmented_trial or \
             force_augmentation:
-            sagittal_axis, transverse_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "l_uarm", "r_uarm"), ("l_uarm", "r_uarm"))
+            sagittal_axis, transverse_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "r_uarm", "l_uarm"), ("r_uarm", "l_uarm"))
 
             if sagittal_axis is None:
                 console.print("[red]Unable to derive torso axes[/red]")
                 return
             
-            if not invert_transverse:
+            if invert_transverse:
                 transverse_axis = 0 - transverse_axis
 
             features.append(pd.DataFrame(sagittal_axis, index=augmented_trial.index.copy(), columns=[f"SAGITTAL_AXIS {a}" for a in body_axis_labels]))
@@ -685,7 +728,7 @@ class TrialAugmenter():
 
         return (features, [])
 
-    def joint_features(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def joint_features(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         def get_joint_plane_distance(out, joint_frame, joint_0, joint_1, transpose, axis=0, normalised_to = None):
             dist_vec = np.zeros((joint_frame.shape[0], 3))
             could_compute = get_vector(dist_vec, joint_frame, joint_0, joint_1, transpose)
@@ -841,14 +884,14 @@ class TrialAugmenter():
 
         return (pd.concat(features, axis=1), [])
     
-    def ray_alignment(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def ray_alignment(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         axis_labels = ["X", "Y", "Z"]
         joint_angle_labels = ["YAW", "PITCH", "VECTOR_COSINE"]
         pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
         pointing_frame = augmented_trial.loc[pointing_region]
         features = [augmented_trial]
 
-        if metadata.hand is None: # no pointing hand, no rays to calc
+        if pointing_frame.shape[0] < 1: # no pointing hand, no rays to calc
             return (augmented_trial, [])
 
         for label_0, label_1 in [
@@ -880,9 +923,9 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), [])
 
-    def behaviour_labelling(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def behaviour_labelling(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         behaviour_df = pd.DataFrame(index=augmented_trial.index.copy())
-        for behaviour_key, behaviour in [("GESTURE_ORIENTATION", metadata.orientation), ("ARM_POSE", metadata.pose), ("FINGER_INCORPORATION", metadata.finger), ("HAND", metadata.hand), ("IS_DOMINANT_HAND", metadata.is_dominant_hand)]:
+        for behaviour_key, behaviour in [("GESTURE_ORIENTATION", metadata.orientation), ("ARM_POSE", metadata.pose), ("FINGER_INCORPORATION", metadata.finger), ("HAND", metadata.hand)]:
             if behaviour_key not in augmented_trial or force_augmentation:
                 behaviour_series = pd.Series(data=["NULL" for i in range(behaviour_df.shape[0])], index=behaviour_df.index.copy(), dtype=str)
                 behaviour_series[((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))] = behaviour
@@ -892,28 +935,85 @@ class TrialAugmenter():
         
         return (pd.concat([augmented_trial, behaviour_df], axis=1), [])
 
-    def pointing_labelling(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def pointing_labelling(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         pointing_phase_df = pd.DataFrame(index=augmented_trial.index.copy())
         pointing_phases = pd.Series(data=["NULL" for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=str)
-        for phase_key, region in [("START_PHASE", metadata.pointing_start), ("HOLD_PHASE", metadata.pointing_hold), ("END_PHASE", metadata.pointing_end)]:
-            pointing_phases[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_key
-            if phase_key == "HOLD_PHASE":
-                if "IS_POINTING" not in augmented_trial or force_augmentation:
-                    pointing_phase_df["IS_POINTING"] = ((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))
-                    if "IS_POINTING" in augmented_trial:
-                        augmented_trial.drop("IS_POINTING", axis=1, inplace=True)
+        pointing_phases_numeric = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        is_null_phase = pd.Series(data=[1 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        is_start_phase = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        is_pointing_phase = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        left_pointing_phases_numeric = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        handed_pointing_phases_numeric = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        right_pointing_phases_numeric = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        left_is_null_phase = pd.Series(data=[1 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        right_is_null_phase = pd.Series(data=[1 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        left_is_start_phase = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        right_is_start_phase = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        left_is_pointing_phase = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        right_is_pointing_phase = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
+        handed_is_pointing_phase = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
         
+        for phase_key, phase_num, region in [("START_PHASE", 1, metadata.pointing_start), ("HOLD_PHASE", 2, metadata.pointing_hold), ("END_PHASE", 0, metadata.pointing_end)]:
+            pointing_phases[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_key
+            pointing_phases_numeric[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_num
+            match phase_key:
+                case "START_PHASE":
+                    is_start_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
+                    is_null_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
+                case "HOLD_PHASE":
+                    is_pointing_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
+                    is_null_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
+
+            if metadata.hand is not None:
+                is_right_hand = metadata.hand == "RIGHT"
+                handed_pointing_phases_numeric[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_num + 2 if is_right_hand and phase_num > 0 else phase_num
+                (right_pointing_phases_numeric if is_right_hand else left_pointing_phases_numeric)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_num
+                
+                match phase_key:
+                    case "START_PHASE":
+                        (right_is_start_phase if is_right_hand else left_is_start_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
+                        (right_is_null_phase if is_right_hand else left_is_null_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
+                    case "HOLD_PHASE":
+                        (right_is_pointing_phase if is_right_hand else left_is_pointing_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
+                        (right_is_null_phase if is_right_hand else left_is_null_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
+                        handed_is_pointing_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 2 if is_right_hand else 1
+
         if "POINTING_PHASE" not in augmented_trial or force_augmentation:
             pointing_phase_df["POINTING_PHASE"] = pointing_phases
-            if "POINTING_PHASE" in augmented_trial:
-                augmented_trial.drop("POINTING_PHASE", axis=1, inplace=True)
+            pointing_phase_df["POINTING_PHASE_NUMERIC"] = pointing_phases_numeric
+            pointing_phase_df["IS_NULL_PHASE"] = is_null_phase
+            pointing_phase_df["IS_START_PHASE"] = is_start_phase
+            pointing_phase_df["IS_POINTING_PHASE"] = is_pointing_phase
+            pointing_phase_df["HANDED_POINTING_PHASE_NUMERIC"] = handed_pointing_phases_numeric
+            pointing_phase_df["HANDED_IS_POINTING_PHASE"] = handed_is_pointing_phase
+            pointing_phase_df["LEFT_POINTING_PHASE_NUMERIC"] = left_pointing_phases_numeric
+            pointing_phase_df["LEFT_IS_NULL_PHASE"] = left_is_null_phase
+            pointing_phase_df["LEFT_IS_START_PHASE"] = left_is_start_phase
+            pointing_phase_df["LEFT_IS_POINTING_PHASE"] = left_is_pointing_phase
+            pointing_phase_df["RIGHT_POINTING_PHASE_NUMERIC"] = right_pointing_phases_numeric
+            pointing_phase_df["RIGHT_IS_NULL_PHASE"] = right_is_null_phase
+            pointing_phase_df["RIGHT_IS_START_PHASE"] = right_is_start_phase
+            pointing_phase_df["RIGHT_IS_POINTING_PHASE"] = right_is_pointing_phase
+
+            existing_cols = [col for col in 
+                [
+                    "POINTING_PHASE", "POINTING_PHASE_NUMERIC", "IS_NULL_PHASE", "IS_START_PHASE", "IS_POINTING_PHASE", 
+                    "HANDED_POINTING_PHASE_NUMERIC", "LEFT_POINTING_PHASE_NUMERIC", "LEFT_IS_NULL_PHASE", "LEFT_IS_START_PHASE", 
+                    "LEFT_IS_POINTING_PHASE", "RIGHT_POINTING_PHASE_NUMERIC", "RIGHT_IS_NULL_PHASE", "RIGHT_IS_START_PHASE", 
+                    "RIGHT_IS_POINTING_PHASE", "HANDED_IS_POINTING_PHASE"
+                ] if col in augmented_trial
+            ]
+            if len(existing_cols) > 0:
+                augmented_trial.drop(existing_cols, axis=1, inplace=True)
         return (pd.concat([augmented_trial, pointing_phase_df], axis=1), [])
 
-    def hfrc(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def hfrc(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "HFRC"
         ray_origin = "HEAD"
-        if metadata.hand is None:
+        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_frame = augmented_trial.loc[pointing_region]
+        if pointing_frame.shape[0] < 0:
             # skip, as no HFRC, as no pointing
             return (augmented_trial, [])
         
@@ -922,8 +1022,6 @@ class TrialAugmenter():
         errors = []
 
         if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
-            pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
-            pointing_frame = augmented_trial.loc[pointing_region]
             ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
@@ -935,11 +1033,13 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
 
-    def efrc(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def efrc(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "EFRC"
         ray_origin = "CYCLOPS"
-        if metadata.hand is None:
+        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_frame = augmented_trial.loc[pointing_region]
+        if pointing_frame.shape[0] < 0:
             # skip, as no HFRC, as no pointing
             return (augmented_trial, [])
         
@@ -948,8 +1048,6 @@ class TrialAugmenter():
         errors = []
         
         if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
-            pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
-            pointing_frame = augmented_trial.loc[pointing_region]
             ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
@@ -961,10 +1059,12 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
 
-    def ifrc(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def ifrc(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "IFRC"
-        if metadata.hand is None:
+        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_frame = augmented_trial.loc[pointing_region]
+        if pointing_frame.shape[0] < 0:
             # skip, as no HFRC, as no pointing
             return (augmented_trial, [])
         
@@ -974,8 +1074,6 @@ class TrialAugmenter():
         errors = []
         
         if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
-            pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
-            pointing_frame = augmented_trial.loc[pointing_region]
             ray_accuracy_computed = ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
@@ -987,10 +1085,12 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
 
-    def frc(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def frc(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "FRC"
-        if metadata.hand is None:
+        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_frame = augmented_trial.loc[pointing_region]
+        if pointing_frame.shape[0] < 0:
             # skip, as no HFRC, as no pointing
             return (augmented_trial, [])
         
@@ -1000,8 +1100,6 @@ class TrialAugmenter():
         errors = []
         
         if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
-            pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
-            pointing_frame = augmented_trial.loc[pointing_region]
             ray_accuracy = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray_accuracy.fill(np.nan)
             cast_ray = np.zeros((pointing_frame.shape[0], len(ray_labels)))
@@ -1013,7 +1111,7 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
 
-    def optimal_torso_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def optimal_torso_ray(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_TORSO"
         ray_direction = "SUBTARGET"
@@ -1038,7 +1136,7 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
     
-    def optimal_head_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def optimal_head_ray(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_HEAD"
         ray_origin = "HEAD"
@@ -1063,10 +1161,12 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
     
-    def optimal_hand_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def optimal_hand_ray(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_HAND"
-        if metadata.hand is None:
+        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_frame = augmented_trial.loc[pointing_region]
+        if pointing_frame.shape[0] < 0:
             # skip, as no HFRC, as no pointing
             return (augmented_trial, [])
         ray_origin = f"{metadata.hand}_HAND"
@@ -1074,11 +1174,7 @@ class TrialAugmenter():
         features = [augmented_trial]
         errors = []
         
-        if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
-            # get pointing region
-            pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
-            pointing_frame = augmented_trial.loc[pointing_region]
-            
+        if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:            
             # get ray
             ray = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray.fill(np.nan)
@@ -1091,10 +1187,12 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
     
-    def optimal_finger_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def optimal_finger_ray(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_FINGER"
-        if metadata.hand is None:
+        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_frame = augmented_trial.loc[pointing_region]
+        if pointing_frame.shape[0] < 0:
             # skip, as no HFRC, as no pointing
             return (augmented_trial, [])
         ray_origin = f"{metadata.hand}_INDEX_TIP"
@@ -1103,10 +1201,6 @@ class TrialAugmenter():
         errors = []
         
         if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
-            # get pointing region
-            pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
-            pointing_frame = augmented_trial.loc[pointing_region]
-            
             # get ray
             ray = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray.fill(np.nan)
@@ -1119,14 +1213,14 @@ class TrialAugmenter():
         
         return (pd.concat(features, axis=1), errors)
 
-    def best_ray(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def best_ray(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         # TODO:
         #   - For each cast ray, determine which is best
         #       - Split by origin (head or arm)
         #       - Get overall best
         return (augmented_trial, [])
     
-    def normalise_angles(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def normalise_angles(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         for angle_label in augmented_trial.columns.tolist():
             if angle_label.endswith(("YAW", "PITCH", "COSINE")) and not angle_label.startswith("RAW"):
                 angle = augmented_trial.loc[:, angle_label].to_numpy()
@@ -1141,7 +1235,7 @@ class TrialAugmenter():
                 
         return (augmented_trial, [])
 
-    def remove_unused(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):
+    def remove_unused(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         axis_labels = ["X", "Y", "Z"]
         cols_to_drop = []
 
@@ -1218,7 +1312,7 @@ class TrialAugmenter():
         augmented_trial.drop([c for c in cols_to_drop if c in augmented_trial], axis=1, inplace=True)
         return (augmented_trial, [])
     
-    def target_augmentation(augmented_trial, recording, metadata, force_augmentation, study_level_aggregation):#
+    def target_augmentation(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):#
         length = 190
         led_separation = 85
         def rotate_about_point(c_x, c_y, c_z, origin, yaw, pitch, roll):
@@ -1336,7 +1430,7 @@ class TrialAugmenter():
 
 
 ## Program Start
-parser = ArgumentParser(description="Aggregate Data From QTM, Theia, and Target Controller")
+parser = ArgumentParser(description="Extract features needed for ML training from the processed trial data")
 parser.add_argument("-d", "--dir", type=Path, nargs="?", default=None)
 parser.add_argument("-m", "--meta", type=Path, nargs="?", default=None)
 parser.add_argument("-f", "--force", type=str, nargs="*", default=None)
@@ -1352,44 +1446,53 @@ meta_provided = args.meta is not None
 
 study_level_aggregation = args.aggregation
 
-dir_valid = False
-dir_contains_participants = False
-while not dir_contains_participants:
-    while not dir_valid:
-        if not dir_provided:
-            args.dir = console.input(f"Please provide a directory, either a root path, or relative to this location ({getcwd()}).\n > ")
-            dir_provided = True
+data_dir = args.dir
+if args.output is not None:
+    if isdir(args.output):
+        output_dir = args.output
+    else:
+        print(f"Provided output dir ({args.output}) is not valid. Defaulting to data dir: {data_dir}")
 
-        if not isdir(args.dir):
-            print(f"Provided directory '{args.dir}' is not a valid directory")
-            dir_provided = False
-        else:
-            dir_valid = True
+if output_dir is None:
+    output_dir = join(data_dir, AUGMENTED_TRIAL_DIR)
+# dir_valid = False
+# dir_contains_participants = False
+# while not dir_contains_participants:
+#     while not dir_valid:
+#         if not dir_provided:
+#             args.dir = console.input(f"Please provide a directory, either a root path, or relative to this location ({getcwd()}).\n > ")
+#             dir_provided = True
 
-    data_dir = args.dir
+#         if not isdir(args.dir):
+#             print(f"Provided directory '{args.dir}' is not a valid directory")
+#             dir_provided = False
+#         else:
+#             dir_valid = True
+
+#     data_dir = args.dir
     
-    if args.output is not None:
-        if isdir(args.output):
-            output_dir = args.output
-        else:
-            print(f"Provided output dir ({args.output}) is not valid. Defaulting to data dir: {data_dir}")
+#     if args.output is not None:
+#         if isdir(args.output):
+#             output_dir = args.output
+#         else:
+#             print(f"Provided output dir ({args.output}) is not valid. Defaulting to data dir: {data_dir}")
     
-    if output_dir is None:
-        output_dir = join(data_dir, AUGMENTED_TRIAL_DIR)
+#     if output_dir is None:
+#         output_dir = join(data_dir, AUGMENTED_TRIAL_DIR)
 
 
-    participants = [d for d in listdir(data_dir) if isdir(join(data_dir, d)) and participant_regex.search(d)]
+#     participants = [d for d in listdir(data_dir) if isdir(join(data_dir, d)) and participant_regex.search(d)]
 
-    if len(participants) < 1:
-        print(f"Unable to locate participants in the provided directory: {data_dir}")
-        dir_valid = False
-    else: 
-        print(f"Participants identified in provided directory: {data_dir}")
-        p_table = Table("Participants")
-        for p in participants:
-            p_table.add_row(p)
-        console.print(p_table)
-        dir_contains_participants = True
+#     if len(participants) < 1:
+#         print(f"Unable to locate participants in the provided directory: {data_dir}")
+#         dir_valid = False
+#     else: 
+#         print(f"Participants identified in provided directory: {data_dir}")
+#         p_table = Table("Participants")
+#         for p in participants:
+#             p_table.add_row(p)
+#         console.print(p_table)
+#         dir_contains_participants = True
 
 meta_valid = False
 while not meta_valid:
@@ -1424,14 +1527,82 @@ augmenter = TrialAugmenter(data_dir, output_dir, force_augmentation=force_augmen
 # Function to process a single row
 def process_row(row, augmenter, queue):
     try:
-        trial_key, trial_annotations = augmenter.augment(TrialMetadata(row))
-        queue.put((trial_key, trial_annotations, f"Completed trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}"))
+        processed_trials = augmenter.augment(TrialMetadata(row))
+        for _, (trial_key, trial_annotations, errors) in processed_trials.items():
+            queue.put((trial_key, trial_annotations, f"Completed trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}", errors))
     except Exception as e:
-        queue.put((None, None, f"Error processing trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}: {str(traceback.format_exception(e))}"))
+        queue.put((None, None, f"Error processing trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}", ["\n".join(traceback.format_exception(e))]))
 
 # Initialize the queue
 completion_queue = Queue()
 
+selecting_participants = True
+possible_participants = meta_df["PARTICIPANT"].unique().tolist()
+console.print(generate_participant_table([(p, False) for p in possible_participants]))
+chosen_participants = set()
+while selecting_participants:
+    participant_input = input("Please select the participants that you wish to process, or confirm if you're happy with the present ones.\n > ")
+    participant_input = participant_input.split()
+    if len(participant_input) < 1:
+        print("No new participants were provided.")
+    else:
+        unfound = []
+        for participant in participant_input:
+            if confirm_regex.search(participant) is not None:
+                selecting_participants = False
+            elif all_regex.search(participant) is not None:
+                chosen_participants = { p for p in possible_participants }
+            else:
+                if range_regex.search(participant):
+                    p_range = [int(s) for s in participant.split("-")]
+                    if (0 <= p_range[0] < len(possible_participants) and 0 <= p_range[1] < len(possible_participants) and p_range[0] < p_range[1]):
+                        for p_idx in range(p_range[0], p_range[1]+1):
+                            if possible_participants[p_idx] in chosen_participants:
+                                chosen_participants.remove(possible_participants[p_idx])
+                            else:
+                                chosen_participants.add(possible_participants[p_idx])
+                    else:
+                        print(f"Unable to process input '{participant}', as range invalid.")
+                else:
+                    found_idx = False
+                    if int_regex.search(participant) is not None:
+                        p_idx = int(participant)
+                        if p_idx < len(possible_participants):
+                            if possible_participants[p_idx] in chosen_participants:
+                                chosen_participants.remove(possible_participants[p_idx])
+                            else:
+                                chosen_participants.add(possible_participants[p_idx])
+                            found_idx = True
+                    if not found_idx:
+                        pid_regex = re.compile(participant)
+                        matched = [p for p in possible_participants if pid_regex.search(p) is not None]
+                        if len(matched) < 1:
+                            unfound.append(participant)
+                        if len(matched) > 1:
+                            print(f"Multiple participants matched {matched} for given string: '{participant}'")
+                        for p in matched:
+                            if p in chosen_participants:
+                                chosen_participants.remove(p)
+                            else:
+                                chosen_participants.add(p)
+        participants_table = generate_participant_table([(p, p in chosen_participants) for p in possible_participants])
+        console.print(participants_table)
+        if len(unfound) > 0:
+            print(f"Unable to match participants from given inputs: {unfound}")
+            if not selecting_participants:
+                print("Please reconfirm if you're happy to use the selected participants.")
+        if not selecting_participants:
+            print(f"Using the provided participants: {chosen_participants}")
+        
+# process participants
+if len(chosen_participants) < 1:
+    print("No participants selected.")
+    exit()
+
+if len(chosen_participants) != len(possible_participants):
+    full_data_count = meta_df.shape[0]
+    meta_df = meta_df.loc[meta_df["PARTICIPANT"].isin(chosen_participants)]
+    print(f"Trimmed data frame by selected participants ({full_data_count} -> {meta_df.shape[0]})")
 # Process the DataFrame in parallel using 16 threads
 with ThreadPoolExecutor(max_workers=16) as executor:
     futures = [
@@ -1444,12 +1615,12 @@ with ThreadPoolExecutor(max_workers=16) as executor:
     # Monitor completion
     idx = 0
     with Progress() as p_bar:
-        c_task = p_bar.add_task(f"Augmenting dataset: ", total=meta_df.shape[0])
+        c_task = p_bar.add_task(f"Augmenting dataset: ", total=meta_df.shape[0]*2) # *2 due to mirroring the data
         for future in as_completed(futures):
             while not completion_queue.empty():
-                trial_key, trial_annotations, message = completion_queue.get()
-                if trial_annotations is None:
-                    console.print(f"[red]{message}[/red]")
+                trial_key, trial_annotations, message, errors = completion_queue.get()
+                if trial_key is None:
+                    console.print(f"[red]{message}[/red]\n{errors}")
                 else:
                     dataset_annotations[trial_key] = trial_annotations
                 idx += 1

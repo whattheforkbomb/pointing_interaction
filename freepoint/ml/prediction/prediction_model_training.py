@@ -20,7 +20,7 @@ from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from itertools import product
-from freepoint.ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
+from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 
 ## Torch ML
 ### Model

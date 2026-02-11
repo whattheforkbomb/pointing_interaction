@@ -443,7 +443,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
         mkdir(model_tuning_dir)
     feature_processing_log_file = join(model_tuning_dir, "trial_extraction_logs.tsv")
     gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs.tsv")
-    dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames", "window_overlap"])
+    dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames"])
 
     def get_feature_subsets(input_features, subset_lengths, samples):
         grid = []
@@ -466,7 +466,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 hpg_idx = enumeration_idx + last_grid_idx
                 hp = hp | default_hyperparams
                 if "predict_last_frame" in hp and hp["predict_last_frame"]:
-                    hp["predicted_frames"] = hp["window_size"] - hp["window_overlap"]
+                    hp["predicted_frames"] = 1
                 elif "predicted_frames" in hp:
                     del hp["predicted_frames"]
                 print(f"    | HyperParams-{hpg_idx}: {hp}")
@@ -481,7 +481,6 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                         lambda df, trial_key: get_features(df, hp["input_features"], output_features, expected_sequence_length if nan_strategy == "LSTM" else None, log=(feature_processing_log_file, trial_key)), 
                         hp.get("predicted_frames", -1), 
                         hp.get("window_size", -1), 
-                        hp.get("window_overlap", 0), 
                         dataset_args.cache_limit,
                         sample_rate=resample
                     )
@@ -941,7 +940,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
             padding = True
             nan_strategy = lambda df, trial_key: drop_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
         case "TCN":
-            predicted_frames = hyperparams.get("predicted_frames", hyperparams.get("window_size", -1) - hyperparams.get("window_overlap", 0))
+            predicted_frames = hyperparams.get("predicted_frames", hyperparams.get("window_size", -1))
             if model is None:
                 model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["output_channels"], hyperparams["window_size"], predicted_frames, hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
             padding = False
@@ -957,7 +956,6 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
         lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, expected_sequence_length if architecture == "LSTM" else None, log=(trial_extraction_log_file, trial_key)), 
         predicted_frames, 
         hyperparams.get("window_size", -1), 
-        hyperparams.get("window_overlap", 0), 
         args.cache_limit,
         sample_rate=resample
     )

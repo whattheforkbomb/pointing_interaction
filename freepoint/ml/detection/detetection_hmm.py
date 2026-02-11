@@ -15,25 +15,85 @@ from torch.utils.data import DataLoader, SubsetRandomSampler
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 
 # Developed with usage of Copilot
+# Number of states
+FULL_POINTING_STATES = 5
+# Mapping between state value and label
+FULL_ID_TO_STATE = {
+    0: "NULL",
+    1: "LEFT_START",
+    2: "LEFT_HOLD",
+    3: "RIGHT_START",
+    4: "RIGHT_HOLD"
+}
+# pointing phase features: 
+#   "POINTING_PHASE", "POINTING_PHASE_NUMERIC", "IS_NULL_PHASE", "IS_START_PHASE", "IS_POINTING_PHASE", 
+#   "HANDED_POINTING_PHASE_NUMERIC", "LEFT_POINTING_PHASE_NUMERIC", "LEFT_IS_NULL_PHASE", "LEFT_IS_START_PHASE", 
+#   "LEFT_IS_POINTING_PHASE", "RIGHT_POINTING_PHASE_NUMERIC", "RIGHT_IS_NULL_PHASE", "RIGHT_IS_START_PHASE", 
+#   "RIGHT_IS_POINTING_PHASE", "HANDED_IS_POINTING_PHASE"
+FULL_OUTPUT_FEATURES = ["HANDED_POINTING_PHASE_NUMERIC"]
+# Build a transition matrix; 1 for allowed transitions, 0 for forbidden.
+FULL_transition_matrix = np.zeros((FULL_POINTING_STATES, FULL_POINTING_STATES), dtype=float)
+FULL_transition_matrix[0, 0] = 1  # NA->NA
+FULL_transition_matrix[0, 1] = 1  # NA->LEFT_START
+FULL_transition_matrix[1, 1] = 1  # LEFT_START->LEFT_START
+FULL_transition_matrix[1, 2] = 1  # LEFT_START->LEFT_HOLD
+FULL_transition_matrix[2, 2] = 1  # LEFT_HOLD->LEFT_HOLD
+FULL_transition_matrix[2, 0] = 1  # LEFT_HOLD->NA
+FULL_transition_matrix[0, 3] = 1  # NA->RIGHT_START
+FULL_transition_matrix[3, 3] = 1  # RIGHT_START->RIGHT_START
+FULL_transition_matrix[3, 4] = 1  # RIGHT_START->RIGHT_HOLD
+FULL_transition_matrix[4, 4] = 1  # RIGHT_HOLD->RIGHT_HOLD
+FULL_transition_matrix[4, 0] = 1  # RIGHT_HOLD->NA
 
-POINTING_STATES = 3
-ID_TO_STATE = {
+FULL_NP_POINTING_STATES = 3
+FULL_NP_ID_TO_STATE = {
+    0: "NULL",
+    1: "LEFT_HOLD",
+    2: "RIGHT_HOLD"
+}
+NSH_OUTPUT_FEATURES = ["IS_POINTING_PHASE"]
+FULL_NP_transition_matrix = np.zeros((FULL_NP_POINTING_STATES, FULL_NP_POINTING_STATES), dtype=float)
+FULL_NP_transition_matrix[0, 0] = 1  # NA->NA
+FULL_NP_transition_matrix[0, 1] = 1  # NA->LEFT_HOLD
+FULL_NP_transition_matrix[1, 1] = 1  # LEFT_HOLD->LEFT_HOLD
+FULL_NP_transition_matrix[1, 0] = 1  # LEFT_HOLD->NA
+FULL_NP_transition_matrix[0, 2] = 1  # NA->RIGHT_HOLD
+FULL_NP_transition_matrix[2, 2] = 1  # RIGHT_HOLD->RIGHT_HOLD
+FULL_NP_transition_matrix[2, 0] = 1  # RIGHT_HOLD->NA
+
+NSH_POINTING_STATES = 3
+NSH_ID_TO_STATE = {
     0: "NULL",
     1: "START",
     2: "HOLD"
 }
+NSH_OUTPUT_FEATURES = ["IS_POINTING_PHASE"]
+NSH_transition_matrix = np.zeros((NSH_POINTING_STATES, NSH_POINTING_STATES), dtype=float)
+NSH_transition_matrix[0, 0] = 1  # NA->NA
+NSH_transition_matrix[0, 1] = 1  # NA->START
+NSH_transition_matrix[1, 1] = 1  # START->START
+NSH_transition_matrix[1, 2] = 1  # START->HOLD
+NSH_transition_matrix[2, 2] = 1  # HOLD->HOLD
+NSH_transition_matrix[2, 0] = 1  # HOLD->NA
 
-# Build a transition matrix; 1 for allowed transitions, 0 for forbidden.
-# Allowed: NA->NA, NA->START, START->START, START->HOLD, HOLD->HOLD, HOLD->NA
-# Order: NA=0, START=1, HOLD=2
-transition_matrix = np.zeros((POINTING_STATES, POINTING_STATES), dtype=float)
-transition_matrix[0, 0] = 1  # NA->NA
-transition_matrix[0, 1] = 1  # NA->START
-transition_matrix[1, 1] = 1  # START->START
-transition_matrix[1, 2] = 1  # START->HOLD
-transition_matrix[2, 2] = 1  # HOLD->HOLD
-transition_matrix[2, 0] = 1  # HOLD->NA
+NP_POINTING_STATES = 2
+NP_ID_TO_STATE = {
+    0: "NULL",
+    1: "HOLD"
+}
+NP_OUTPUT_FEATURES = ["IS_POINTING_PHASE"]
+NP_transition_matrix = np.zeros((NP_POINTING_STATES, NP_POINTING_STATES), dtype=float)
+NP_transition_matrix[0, 0] = 1  # NA->NA
+NP_transition_matrix[0, 1] = 1  # NA->HOLD
+NP_transition_matrix[1, 1] = 1  # HOLD->HOLD
+NP_transition_matrix[1, 0] = 1  # HOLD->NA
 
+
+# Update these based on the intended IO
+POINTING_STATES = FULL_POINTING_STATES
+ID_TO_STATE = FULL_ID_TO_STATE
+OUTPUT_FEATURES = FULL_OUTPUT_FEATURES
+transition_matrix = FULL_transition_matrix
 
 def normalize_rows(mat, eps=1e-12):
     mat = mat.copy()
@@ -211,9 +271,10 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
         phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values #.astype('int16').values
         shape_logs.append(f"output length prior to dataframe {phase.shape}")
         encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
-        encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
-        encoded_phase[(phase[:] == "START_PHASE")] = 1
-        encoded_phase[(phase[:] == "HOLD_PHASE")] = 2
+        # encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
+        # encoded_phase[(phase[:] == "START_PHASE")] = 1
+        encoded_phase[(phase[:] != "HOLD_PHASE")] = 0
+        encoded_phase[(phase[:] == "HOLD_PHASE")] = 1
         output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
         # print(f"window_size = {phase.shape}, output size={encoded_phase.shape}, output_frame={output_frame}")
     else:
@@ -356,7 +417,7 @@ def save_model(output_path, initial_distribution, normalised_transition_matrix, 
     np.savez(output_path, initial_distribution=initial_distribution, normalised_transition_matrix=normalised_transition_matrix, means=means, covariances=covariances)
 
 data_cache = OrderedDict()
-input_feature_path = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/position_motion.txt"
+input_feature_path = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/motion.txt"
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 output_path = f"D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/hmm_models/HMM_{timestamp}.npz"
 input_features = []
