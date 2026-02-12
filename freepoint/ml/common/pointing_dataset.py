@@ -203,7 +203,7 @@ class PointingDataset(Dataset):
             sample_dataframe = self.loaded_data_frames[sample_key]
         else:
             sample_dataframe = pd.read_csv(file_path, index_col=0)
-            sample_dataframe = self.gap_filling(sample_dataframe)
+            sample_dataframe = self.gap_filling(sample_dataframe, sample_key)
             self.loaded_data_frames[sample_key] = sample_dataframe
             # if self.predicted_frames > 0:
             #     # print(f"Padding window: size: {window.shape}, frames to predict: {self.predicted_frames}, padding: {window.shape[0] - self.predicted_frames}")
@@ -240,13 +240,13 @@ class PointingDatasetBuilder():
     FRAME_COUNT = "Total Frames"
     TARGET_INFO = "Target"
     BEHAVIOUR_INFO = "Behaviour"
-    POINTING_HAND = "Pointing Hand"
-    DOMINANT_HAND = "Dominant Hand"
+    POINTING_HAND = "Gesture Hand"
+    # DOMINANT_HAND = "Dominant Hand"
     HOLD_FRAMES = "Pointing Frames"
-    FIRST_POINTING_FRAME = "First Pointing Frame"
+    FIRST_GESTURE_FRAME = "First Gesture Frame"
     FIRST_HOLD_FRAME = "First Hold Frame"
     LAST_HOLD_FRAME = "Last Hold Frame"
-    LAST_POINTING_FRAME = "Last Pointing Frame"
+    LAST_POINTING_FRAME = "Last Gesture Frame"
     CLUSTER = "CLUSTER"
     PARTICIPANT = "PARTICIPANT"
 
@@ -268,7 +268,7 @@ class PointingDatasetBuilder():
         trials = listdir(data_dir)
         if limit > 0:
             trials = trials[0:limit]
-        trials = {k: (join(data_dir, k), data_annotations[k] | {PointingDatasetBuilder.CLUSTER: data_annotations[k][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: k.split('_')[0]}) for k in trials}
+        trials = {k: (join(data_dir, k), data_annotations[k] | {PointingDatasetBuilder.CLUSTER: data_annotations[k][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: k.split('_')[0], PointingDatasetBuilder.HOLD_FRAMES: [data_annotations[k].get(PointingDatasetBuilder.FIRST_HOLD_FRAME, 0), data_annotations[k].get(PointingDatasetBuilder.LAST_HOLD_FRAME, 0)]}) for k in trials}
         return trials
     
     @staticmethod
@@ -322,7 +322,7 @@ class PointingDatasetBuilder():
             else:
                 df = raw_df
 
-            first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_POINTING_FRAME]
+            first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME]
             hold_phase = trial_annotations[PointingDatasetBuilder.HOLD_FRAMES]
             last_pointing_frame = trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME]
 
@@ -465,7 +465,7 @@ class PointingDatasetBuilder():
                 new_cache[trial_key] = df
             
 
-            first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_POINTING_FRAME]
+            first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME]
             hold_phase = trial_annotations[PointingDatasetBuilder.HOLD_FRAMES]
             last_pointing_frame = trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME]
 

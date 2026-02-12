@@ -419,7 +419,7 @@ if len(input_features) < 1:
 output_features = ["POINTING_PHASE"]
 training_data_dir = "D:/OLDPointingData/AUGMENTED"
 annotations_file = "D:/OLDPointingData/Annotations.json"
-cache_limit = 12000
+cache_limit = -1
 resample = 5 # 20Hz
 window_size = 20
 expected_sequence_length = 350

@@ -82,6 +82,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
 
     data_cache = OrderedDict()
+    # TODO: We want to ignore any left handed pointing trials (since all data is mirrored, all trials have a right handed copy), then we can just train on the pointing hand, torso, and head features, reducing model input and hopefully complexity. Otherwise it needs to estimate direction with both hands.
     trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, args.annotations_file)
     with Progress() as p_bar:
         c_task = p_bar.add_task(f"Initialising data cache", total=len(trials))
@@ -273,6 +274,10 @@ if __name__ == '__main__':
 
 ############# OLD #################################
 
+## Can change to bayesian using:
+# 1:  Bayesian-torch (bayesian by backpropogation), just call function from lib to convert model to use distributions for weights and outputs
+# 2:  Have model predict mean and variance for Gaussians representing the ray pitch and yaw, then use a loss function which samples from the prediction to see if the actual ray is likely.
+# Only downsides are that these will only produce unimodal distributions, but should help to cover spread due to pose uncertainty.
 class LSTMPointingClassifier(nn.Module):
    def __init__(self, input_size, output_channels, device, hidden_size, lstm_layers, fcn_layers, fcn_width, dropout=0.2):
         super().__init__()
