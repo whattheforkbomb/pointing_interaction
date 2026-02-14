@@ -1,3 +1,4 @@
+import sys
 from matplotlib import pyplot as plt
 from matplotlib.widgets import Button, CheckButtons, Slider, RadioButtons, RangeSlider, Button
 import numpy as np
@@ -460,14 +461,6 @@ class TrialVisualiser:
                     self.plots[prefix]["VLINE"] = self.plots[prefix]["AX"].axvline(self.frame)
             motion_x += 0.3
 
-    def ignore_check(self, label):
-        expected = [self.hand_dominance == "BOTH" or self.hand_dominance == label, self.eye_dominance == label, True if np.isnan(self.trials[self.condition][self.trial_idx]["FULL"].iloc[self.frame][f"{label}_X_POS"]) else False] # lazy convert to py bool instead of np bool
-        label = f"{label}_DOMINANCE"
-        self.controls[label].eventson = False
-        for f_idx, flag in enumerate(expected):
-            self.controls[label].set_active(f_idx, flag)
-        self.controls[label].eventson = True
-
     # Bind to radio buttons + button
     def update_condition(self, accuracy, distraction, trial = 0, frame = None, previous_trial = None):
         self.condition = (accuracy, distraction)
@@ -512,7 +505,13 @@ class TrialVisualiser:
         if previous_trial is not None:
             self.use_estimated_gesture_window(previous_trial)
         self.override(None)
+        
+        if i >= len(self.trials[self.condition]) or i < 0:
+            print("No next trial")
+            return None
+            
         self.trial_idx = i
+        
         self.new_trial = True
         print(f"Loading trial: {self.condition} - {self.trial_idx}")
         self.recording_idx = self.trials[self.condition][self.trial_idx]["FULL"].index.values[0] if self.trials[self.condition][self.trial_idx]["FULL"].shape[0] > 0 else 0
@@ -645,6 +644,14 @@ class TrialVisualiser:
             print("Skipping override as overriden not set")
         self.overriden = False
 
+    def on_press(self, event):
+        sys.stdout.flush()
+        match event.key:
+            case ' ' | 'space' | 'end': 
+                self.update_trial(self.trial_idx+1, previous_trial=self.trial_idx)
+            case 't' | 'h' | 'home' | 'tab': 
+                self.update_trial(self.trial_idx-1, previous_trial=self.trial_idx)
+
     def show(self, trials, participant, initial_condition, initial_trial, initial_frame = None, hand_dominance = None, eye_dominance = None, override_callback = None, show_target_array = False):
         self.participant = participant
         self.show_target_array = show_target_array
@@ -660,6 +667,7 @@ class TrialVisualiser:
         controls = self.add_controls(trials[initial_condition][initial_trial]["FULL"].shape[0], len(trials[initial_condition]), initial_condition)
         self.controls = controls
         
+        self.fig.canvas.mpl_connect('key_press_event', self.on_press)
         self.update_condition(*initial_condition, initial_trial, initial_frame)
         self.fig.canvas.mpl_connect("close_event", self.override)
         if self.frame_slider is not None:

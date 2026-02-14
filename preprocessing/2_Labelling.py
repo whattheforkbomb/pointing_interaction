@@ -130,18 +130,18 @@ def load_participant_data(participant, participant_path, global_metadata):
     return pointing_trials, metadata, condition_levels
 
 def save_override(participant_id, condition, trial_idx, overrides, path, metadata):
-    trial_meta = metadata[participant_id]["Conditions"][f"{condition[0]}_{condition[1]}"]["Trials"][str(trial_idx)]
-    metadata_updated = "GESTURE" not in trial_meta or trial_meta["GESTURE"] != overrides["GESTURE"]
-    print(f'Overrides: {overrides["GESTURE"]}')
-    print(f'Old: {trial_meta.get("GESTURE", {})}')
+    # trial_meta = metadata[participant_id]["Conditions"][f"{condition[0]}_{condition[1]}"]["Trials"][str(trial_idx)]
+    # metadata_updated = "GESTURE" not in trial_meta or trial_meta["GESTURE"] != overrides["GESTURE"]
+    # print(f'Overrides: {overrides["GESTURE"]}')
+    # print(f'Old: {trial_meta.get("GESTURE", {})}')
     
 
-    if metadata_updated:
-        metadata[participant_id]["Conditions"][f"{condition[0]}_{condition[1]}"]["Trials"][str(trial_idx)]["GESTURE"] = overrides["GESTURE"]
-        print(f"Updating gesture metadata: {metadata[participant_id]["Conditions"][f"{condition[0]}_{condition[1]}"]["Trials"][str(trial_idx)]}\nWriting to: {path}")
-        with open(path, 'w') as manifest_file:
-            manifest_str = json.dumps(metadata)
-            manifest_file.writelines(manifest_str)
+    # if metadata_updated:
+    metadata[participant_id]["Conditions"][f"{condition[0]}_{condition[1]}"]["Trials"][str(trial_idx)]["GESTURE"] = overrides["GESTURE"]
+    print(f"Updating gesture metadata: {metadata[participant_id]["Conditions"][f"{condition[0]}_{condition[1]}"]["Trials"][str(trial_idx)]}\nWriting to: {path}")
+    with open(path, 'w') as manifest_file:
+        manifest_str = json.dumps(metadata)
+        manifest_file.writelines(manifest_str)
     
 # Program Start
 # Check if specific participant given, if not, iterate over given path, else use only specific participant
@@ -182,7 +182,7 @@ else:
                 metadata = json.load(m_path)
 
             if len(participants) > 0:
-                missingParticipants = map(lambda p: p not in metadata, participants)
+                missingParticipants = list(map(lambda p: p not in metadata, participants))
                 if reduce(lambda p1, p2: p1 or p2, missingParticipants):
                     file_arg_errors.append(f"Could not find participants ({[p for i, p in enumerate(participants) if missingParticipants[i]]}) in the metadata ({args.metadata}).")
         except Exception as ex:
