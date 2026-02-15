@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 from itertools import product
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
+import ml.common.core_model_training as core
 
 ## Torch ML
 ### Model
@@ -34,45 +35,52 @@ from torch.utils.data import DataLoader
 
 ### Training
 import torch.optim as optim
-
-class json_serialize(json.JSONEncoder):
-    def default(self, obj):
-        if isinstance(obj, np.integer):
-            return int(obj)
-        if isinstance(obj, np.floating):
-            return float(obj)
-        if isinstance(obj, np.ndarray):
-            return obj.tolist()
-        return json.JSONEncoder.default(self, obj)
     
 # Output Options:
 #   Regression:
 #     1. 1D vector representing Yaw and Pitch of predicted ray.
-#       - How to also output confidence in result? Can we have confidence value for each vector component?
-#   Classification:
+#     2. 2D vector representing the mean and standard deviation for a distribution over the yaw and pitch of the ray. 
+#       - Similar to above, but should be able to better learn where poses are ambiguous by providing
+#     3. 1D vector representing Yaw and Pitch but via Bayes-by-backpropogation, which will allow us to extract a confidence value
+#       - Change weights and samples to distributions, instead of point values
+#       - Model nodes can better encompass data variability/ambiguity and we can extract a confidence value for the prediction.
+#
+#   Classification: Do not do
 #     1. 2D Matrix where rows and columns represent yaw and pitch, respectively.
 #       - Value in cell represents confidence in that value being the pointing pose
 #       - Hopefully this will be better for cases where pose alone could be 2 different vectors (e.g. where 2 participants may adopt a similar pose while pointing in sufficiently different directions).
 #       - Matrix size defines resolution, how much do we need? Do we want more resolution for a specific region?
 #       - Our data only covers pointing within small a given FoV, cells for outside this will be useless...
 #       - Could possibly do this with pointing detection, e.g. if a value above 0.7 is seen, then also assume pointing being performed?
-#     2. Predict the ray that best approximates the pointing pose; EFRC, IFRC, HFRC, FRC.
-#       - Generally head rooted is always best, but only compared to other rays, some poses observed were unsuitable for any ray.
-#       - Not worth looking at, as why would we bother using ML to pick a ray, other than maybe speed?
-#
+
 # Input Length:
 #   - Do we train with the start phase, or just the hold-phase?
 #   - Do we define length based on average (+s.d.) number of frames until minimum error to target? Then pad frames not yet received?
 #   - Do we encode the gesture in an ongoing manner and train model on just that?
-#
+
 # Input features:
 #   - Should only care about the pointing hand and upper body, no need to include non-pointing hand or legs.
 #   - Should we include whether the hand is dominant or not?
-#   - 
-#
+#   - Only use pointing datasets
+#   - Only use right-handed data - since all data has been mirrored we can assume for pointing prediction we provide data to the pointing hand, so we don't need features from other hand.
+
 # Models:
 #   Transformer:
 #       Fixed length input, using attention heads, encoders and decoders (convert any )
+#   LSTM: RNN, timeseries, variable length input, slower to train due to batching issues, can be bayesian
+#   TCN:  CNN, fixed window, lowest complexity, can be bayesian
+
+# TODO:
+# - Setup training loop. Should already be in 'core', but double check and simplify.
+#   - Train one epoch
+#     - set model to train
+#     - feed training data batches
+#     - calculate loss for each batch
+#     - run backprop after each batch
+#   - validate after training set, using v_loss for early termination and model selection
+#   - once trained, evaluate over testing set to determine model accuracy and performance.
+
+# Provide ability to pass in multiple datasets to load, will need to update Pointing dataset for this.
 
 def main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args):
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
