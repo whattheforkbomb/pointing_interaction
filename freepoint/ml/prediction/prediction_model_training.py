@@ -95,6 +95,14 @@ import scipy.stats as stats
 # 2:  Have model predict mean and variance for Gaussians representing the ray pitch and yaw, then use a loss function which samples from the prediction to see if the actual ray is likely.
 # Only downsides are that these will only produce unimodal distributions, but should help to cover spread due to pose uncertainty.
 
+
+import numpy as np
+from sklearn.base import BaseEstimator, ClassifierMixin
+from sklearn.utils.validation import check_array, check_is_fitted
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader, TensorDataset
+
 class LSTMPointingPrediction(nn.Module):
     @staticmethod
     def get_hyperparameter_grid(feature_lists, sample_rate):    
@@ -108,7 +116,7 @@ class LSTMPointingPrediction(nn.Module):
             "fcn_width": stats.randint(8, 128),
         }
 
-    def __init__(self, input_size, output_distribution, device, hidden_size, lstm_layers, fcn_layers, fcn_width, dropout=0.2):
+    def __init__(self, input_size, output_distribution, hidden_size, lstm_layers, fcn_layers, fcn_width, dropout=0.2, device="cuda"):
         super().__init__()
         self.input_size = input_size
         self.output_distribution = output_distribution
@@ -308,17 +316,10 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     output_channels = hyperparams["output_channels"]
     output_length = hyperparams.get("output_length", -1)
 
-    match architecture:
-        case "LSTM":
-            if model is None:
-                padding, model = model_builder(hyperparams)
-            padding = True
-            nan_strategy = lambda df, trial_key: drop_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
-        case "TCN":
-            if model is None:
-                model = model_builder(hyperparams)
-            padding = False
-            nan_strategy = lambda df, trial_key: fill_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
+    if model is None:
+        model = model_builder[3](hyperparams)
+    padding = model_builder[1]
+    nan_strategy = model_builder[2]
     
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
     resample = resample if resample else 1
@@ -753,7 +754,7 @@ def hyperparam_grid_search(model_builder, batch_size, expected_sequence_length, 
         mkdir(model_tuning_dir)
     feature_processing_log_file = join(model_tuning_dir, "trial_extraction_logs.tsv")
     gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs.tsv")
-    dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames", "window_overlap"])
+    dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames"])
 
 
     def search_grid(grid, last_grid_idx, best_loss, default_hyperparams, grid_name, limit):
@@ -781,8 +782,7 @@ def hyperparam_grid_search(model_builder, batch_size, expected_sequence_length, 
                         hp.get("window_size", -1),
                         dataset_args.cache_limit,
                         pointing_only=True,
-                        sample_rate=resample,
-                        limit=limit
+                        sample_rate=resample
                     )
                     print(f"    | Building Dataset with new parameters.")
                     
@@ -797,16 +797,13 @@ def hyperparam_grid_search(model_builder, batch_size, expected_sequence_length, 
                 print(f"    | Splitting Dataset (50:50) for Cross Validation.")
                 cv_folds = dataset.cv_split_dataset(
                     4, 
-                    [
-                        lambda a: a[PointingDatasetBuilder.PARTICIPANT],
-                        lambda a: a[PointingDatasetBuilder.CLUSTER]
-                    ], 
-                    (0.4, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] != "OUTSTRETCHED" and a[PointingDatasetBuilder.BEHAVIOUR_INFO][0] != "OCCLUDED")
+                    [lambda a: a[PointingDatasetBuilder.CLUSTER]], 
+                    (limit, [lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1], lambda a: a[PointingDatasetBuilder.DATASET_ID]])
                 )
 
                 # We want 2 folds, but doing so will result in training set having about a third the size of the validation set, since removing multiple independent groups, e.g. participant and target.
                 # So we instead generate 4 folds, which should be more reasonable in terms of distribution, and then just run the first 2.
-                cv_folds = cv_folds[:2]
+                # cv_folds = cv_folds[:2]
 
                 cv_loss = []
                 for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):

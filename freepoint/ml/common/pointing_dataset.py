@@ -90,104 +90,77 @@ class PointingDataset(Dataset):
 
         return (train_validate_generator, test_indices)
     
-    # def cv_split_dataset(self, folds, lpocv_field_extractors, truncate=None):
-    #     def get_leavepout_fields(sample):
-    #         strat = []
-    #         for lfe in lpocv_field_extractors:
-    #             strat.append(lfe(sample))
-    #         return (strat, "_".join(strat))
+    def cv_split_dataset(self, folds, lpocv_field_extractors, truncate=None):
+        def get_leavepout_fields(sample):
+            strat = []
+            for lfe in lpocv_field_extractors:
+                strat.append(lfe(sample))
+            return (strat, "_".join(strat))
         
-    #     # go through all the samples, 
-    #     # actively retain any samples that match the provided truncate pattern, if provided
-    #     # track which groups samples belong to.
-    #     def group_samples():
-    #         truncated_samples = {}
-    #         remaining_samples = {}
-    #         fields = []
-
-    #         for sample in range(len(self.data)):
-    #             field_keys, merged_field = get_leavepout_fields(self.data[sample][-1])
-
-    #             if truncate is not None and truncate[1](self.data[sample][-1]):
-    #                 truncated_samples[merged_field] = truncated_samples.get(merged_field, []) + [sample]
-    #             else:
-    #                 remaining_samples[merged_field] = remaining_samples.get(merged_field, []) + [sample]
-
-    #             for i, field in enumerate(field_keys):
-    #                 if len(fields) < i+1:
-    #                     fields.append([])
-    #                 if field not in fields[i]:
-    #                     fields[i].append(field)
-    #         fields = [(len(f) // folds, f) for f in fields]
-
-    #         return truncated_samples, remaining_samples, fields
-
-    #     def truncate_data(truncated_samples, remaining_samples, prng):
-    #         truncated_indices = []
-    #         for k in remaining_samples.keys():
-    #             if k not in truncated_samples:
-    #                 group_size = len(remaining_samples[k])
-    #                 truncated_samples[k] = prng.choice(remaining_samples[k], size=int(group_size*truncate[0]), replace=False)
-    #             else:
-    #                 group_size = len(remaining_samples[k])
-    #                 presampled_count = len(truncated_samples[k])
-    #                 target_size = int((group_size + presampled_count)*truncate[0])
-    #                 truncated_samples[k] = np.array(truncated_samples[k])
-    #                 if presampled_count < target_size:
-    #                     truncated_samples[k] = np.concatenate([truncated_samples[k], prng.choice(remaining_samples[k], size=target_size-presampled_count, replace=False)])
-    #             truncated_indices.append(truncated_samples[k])
-    #         truncated_indices = np.concatenate(truncated_indices)
-    #         truncated_indices = np.unique(truncated_indices)
+        # go through all the samples, 
+        # actively retain any samples that match the provided truncate pattern, if provided
+        # track which groups samples belong to.
+        def group_samples():
+            grouped_samples = {}
+            fields = []
             
-    #         return truncated_samples, truncated_indices
-        
-    #     def generate_folds(samples, sample_indices, fields):
-    #         train_validate_folds = []
-    #         remaining_fields = [(subset_count, [f for f in group]) for subset_count, group in fields] # Deep copy
-    #         for fold_idx in range(folds):
-    #             # for current fold, identify field keys we want in the validation set
-    #             merged_validation_field_keys = set()
-    #             validation_field_keys = []
-    #             for field_idx in range(len(remaining_fields)):
-    #                 fold_field_count, field_keys = remaining_fields[field_idx]
-    #                 fold_field_key_indices = prng.choice(np.arange(len(field_keys)), np.min([fold_field_count, len(field_keys)]), replace=False).tolist()
-    #                 prefixes = [] if field_idx == 0 else [v for _, v in fields[:field_idx]]
-    #                 suffixes = [v for _, v in fields[field_idx+1:]] if field_idx < len(fields)-1 else []
+            sample_indices = None
+            if truncate is not None:
+                sample_indices, _ = next(self.stratified_ratio_dataset_split(truncate[0], truncate[1]))
+            else:
+                sample_indices = np.array(range(len(self.data)))
 
-    #                 for key_idx, field_key_index in enumerate(fold_field_key_indices):
-    #                     field_key = remaining_fields[field_idx][1].pop(field_key_index-key_idx)
-    #                     merged_validation_field_keys = merged_validation_field_keys | set(["_".join(g) for g in itertools.product(*prefixes, [field_key], *suffixes)])                        
-    #                     if len(validation_field_keys) < field_idx+1:
-    #                         validation_field_keys.append(set([field_key]))
-    #                     else:
-    #                         validation_field_keys[field_idx].add(field_key)
+            for sample in range(sample_indices):
+                field_keys, merged_field = get_leavepout_fields(self.data[sample][-1])
 
-    #             validate_samples = [indices for k, indices in samples.items() if k in merged_validation_field_keys]  
-    #             validate_samples = np.concatenate(validate_samples)
-    #             train_samples = sample_indices[~np.isin(sample_indices, validate_samples)]
-    #             train_validate_folds.append((train_samples.copy(), validate_samples.copy(), validation_field_keys))
-    #             print(f"    | LPOCV sizes - Train: {train_samples.shape[0]}, Validate: {validate_samples.shape[0]} ({(validate_samples.shape[0] / sample_indices.shape[0])*100:.2f}%)")
+                grouped_samples[merged_field] = grouped_samples.get(merged_field, []) + [sample]
 
-    #         return train_validate_folds
+                for i, field in enumerate(field_keys):
+                    if len(fields) < i+1:
+                        fields.append([])
+                    if field not in fields[i]:
+                        fields[i].append(field)
+            fields = [(len(f) // folds, f) for f in fields]
 
-    #     # sort the samples into groups, with some early truncation of samples if required.
-    #     samples, remaining_samples, fields = group_samples()
-    #     print(f"   | Getting LPOCV Folds: {fields}")
+            return grouped_samples, sample_indices, fields
         
-    #     prng = np.random.RandomState(628318)
+        def generate_folds(samples, sample_indices, fields):
+            prng = np.random.RandomState(628318)
+            train_validate_folds = []
+            remaining_fields = [(subset_count, [f for f in group]) for subset_count, group in fields] # Deep copy
+            for fold_idx in range(folds):
+                # for current fold, identify field keys we want in the validation set
+                merged_validation_field_keys = set()
+                validation_field_keys = []
+                for field_idx in range(len(remaining_fields)):
+                    fold_field_count, field_keys = remaining_fields[field_idx]
+                    fold_field_key_indices = prng.choice(np.arange(len(field_keys)), np.min([fold_field_count, len(field_keys)]), replace=False).tolist()
+                    prefixes = [] if field_idx == 0 else [v for _, v in fields[:field_idx]]
+                    suffixes = [v for _, v in fields[field_idx+1:]] if field_idx < len(fields)-1 else []
+
+                    for key_idx, field_key_index in enumerate(fold_field_key_indices):
+                        field_key = remaining_fields[field_idx][1].pop(field_key_index-key_idx)
+                        merged_validation_field_keys = merged_validation_field_keys | set(["_".join(g) for g in itertools.product(*prefixes, [field_key], *suffixes)])                        
+                        if len(validation_field_keys) < field_idx+1:
+                            validation_field_keys.append(set([field_key]))
+                        else:
+                            validation_field_keys[field_idx].add(field_key)
+
+                validate_samples = [indices for k, indices in samples.items() if k in merged_validation_field_keys]  
+                validate_samples = np.concatenate(validate_samples)
+                train_samples = sample_indices[~np.isin(sample_indices, validate_samples)]
+                train_validate_folds.append((train_samples.copy(), validate_samples.copy(), validation_field_keys))
+                print(f"    | LPOCV sizes - Train: {train_samples.shape[0]}, Validate: {validate_samples.shape[0]} ({(validate_samples.shape[0] / sample_indices.shape[0])*100:.2f}%)")
+
+            return train_validate_folds
+
+        # sort the samples into groups, with some early truncation of samples if required.
+        grouped_samples, sample_indices, fields = group_samples()
+        print(f"   | Getting LPOCV Folds: {fields}")
+        # group the samples into folds.
+        train_validate_folds = generate_folds(grouped_samples, sample_indices, fields)
         
-    #     # If truncation required, try to balance groups with samples already collected.
-    #     if truncate is not None:
-    #         samples, sample_indices = truncate_data(samples, remaining_samples, prng)
-    #         print(f"    | LPOCV Truncated dataset size: {sample_indices.shape[0]} ({(sample_indices.shape[0] / len(self.data)*100):.2f}% of {len(self.data)})")
-    #     else:
-    #         samples = remaining_samples
-    #         sample_indices = np.arange(len(self.data))
-        
-    #     # group the samples into folds.
-    #     train_validate_folds = generate_folds(samples, sample_indices, fields)
-        
-    #     return train_validate_folds
+        return train_validate_folds
 
     def __len__(self):
         # need to return the length of the dataset
