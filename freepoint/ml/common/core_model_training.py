@@ -18,9 +18,20 @@ from ml.common.pointing_dataset import PointingDatasetBuilder
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
+import torch.optim as optim
+
+### Util
+class json_serialize(json.JSONEncoder):
+    def default(self, obj):
+        if isinstance(obj, np.integer):
+            return int(obj)
+        if isinstance(obj, np.floating):
+            return float(obj)
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+        return json.JSONEncoder.default(self, obj)
 
 ### Training
-import torch.optim as optim
 def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, padded_data=False):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
@@ -368,8 +379,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
                 if len(different_params) > 0:
                     dataset = PointingDatasetBuilder(
-                        dataset_args.training_data_dir, 
-                        dataset_args.annotations_file, 
+                        dataset_args.training_data_dir,
                         cache,
                         lambda df, trial_key: nan_strategy(df, hp, output_features, log=(gap_filling_log_file, trial_key)),
                         lambda df, trial_key: get_features(df, hp["input_features"], output_features, expected_sequence_length, log=(feature_processing_log_file, trial_key)), 

@@ -45,8 +45,6 @@ class json_serialize(json.JSONEncoder):
         if isinstance(obj, np.ndarray):
             return obj.tolist()
         return json.JSONEncoder.default(self, obj)
-    
-
 
 class LSTMPointingClassifier(nn.Module):
    def __init__(self, input_size, output_channels, device, hidden_size, lstm_layers, fcn_layers, fcn_width, dropout=0.2):
@@ -474,8 +472,7 @@ def hyperparam_grid_search(model_arch, batch_size, expected_sequence_length, inp
                 if len(different_params) > 0:
                     resample = dataset_args.resample if dataset_args.resample else 1
                     dataset = PointingDatasetBuilder(
-                        dataset_args.training_data_dir, 
-                        dataset_args.annotations_file, 
+                        dataset_args.training_data_dir,
                         cache,
                         lambda df, trial_key: drop_nan(df, hp["input_features"], output_features, log=(gap_filling_log_file, trial_key)) if nan_strategy == "LSTM" else fill_nan(df, hp["input_features"], output_features, hp.get("window_size", None), log=(gap_filling_log_file, trial_key)),
                         lambda df, trial_key: get_features(df, hp["input_features"], output_features, expected_sequence_length if nan_strategy == "LSTM" else None, log=(feature_processing_log_file, trial_key)), 
@@ -804,7 +801,6 @@ def plot_stats(cms, classes, tloss, vloss, output_dir, idx=None):
 def process_args():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
     parser.add_argument("-d", "--training_data_dir",        type=Path,              help="Path to directory containing training data.")
-    parser.add_argument("-a", "--annotations_file",         type=Path,              help="Path to file containing trial annotations")
     parser.add_argument("-i", "--input_features",           type=Path, nargs="?",   help="Path to file containing list of input features",  default=None)
     parser.add_argument("-o", "--output_features",          type=Path, nargs="?",   help="Path to file containing list of output features", default=None)
     parser.add_argument("-e", "--export_dir",               type=Path, nargs="?",   help="Path to directory to save checkpoints",           default=None)
@@ -906,7 +902,6 @@ def process_args():
         parser.print_help()
         exit(1)
 
-    
     expected_sequence_length = 450 // args.resample if args.resample else 450
     if checkpoint_dir is None:
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -949,8 +944,7 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
     resample = resample if resample else 1
     dataset_builder = PointingDatasetBuilder(
-        args.training_data_dir, 
-        args.annotations_file, 
+        args.training_data_dir,
         data_cache,
         nan_strategy,
         lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, expected_sequence_length if architecture == "LSTM" else None, log=(trial_extraction_log_file, trial_key)), 

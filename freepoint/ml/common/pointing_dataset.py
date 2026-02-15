@@ -2,7 +2,8 @@
 import json
 import itertools
 from os import listdir
-from os.path import isfile, isdir, join
+from os.path import isfile, isdir, join, dirname
+from pathlib import Path
 from typing import Callable
 import pandas as pd
 import numpy as np
@@ -249,27 +250,37 @@ class PointingDatasetBuilder():
     LAST_POINTING_FRAME = "Last Gesture Frame"
     CLUSTER = "CLUSTER"
     PARTICIPANT = "PARTICIPANT"
+    ANNOTATIONS_FILE = "Annotations.json"
+    DATASET_ID = "DATASET_ID"
 
     @staticmethod
-    def __fetchtrials__(data_dir: str, annotations_file: str, limit: int = -1):
-        if not isdir(data_dir):
-            print(f"Unable to locate data directory: {data_dir}")
-            return None
-        if not isfile(annotations_file):
-            print(f"Unable to locate data annotations: {annotations_file}")
-            return None
-        data_annotations = None
-        with open(annotations_file, 'r') as data_annotations_file:
-            data_annotations = json.load(data_annotations_file)
-        
-        if data_annotations is None:
-            return None
-        # print(len(data_annotations))
-        trials = listdir(data_dir)
-        if limit > 0:
-            trials = trials[0:limit]
-        trials = {k: (join(data_dir, k), data_annotations[k] | {PointingDatasetBuilder.CLUSTER: data_annotations[k][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: k.split('_')[0], PointingDatasetBuilder.HOLD_FRAMES: [data_annotations[k].get(PointingDatasetBuilder.FIRST_HOLD_FRAME, 0), data_annotations[k].get(PointingDatasetBuilder.LAST_HOLD_FRAME, 0)]}) for k in trials}
-        return trials
+    def __fetchtrials__(data_dirs: list[str], limit: int = -1):
+        trials = {}
+        for data_dir in data_dirs:
+            dataset_id = Path(dirname(data_dir)).stem
+            if not isdir(data_dir):
+                print(f"Unable to locate data directory: {data_dir}")
+                continue
+            
+            annotations_file = join(dirname(data_dir), PointingDatasetBuilder.ANNOTATIONS_FILE)
+            if not isfile(annotations_file):
+                print(f"Unable to locate data annotations: {annotations_file}")
+                continue
+
+            data_annotations = None
+            with open(annotations_file, 'r') as data_annotations_file:
+                data_annotations = json.load(data_annotations_file)
+            
+            if data_annotations is None:
+                continue
+            trial_files = listdir(data_dir)
+            if limit > 0:
+                trial_files = trial_files[0:limit]
+            
+            for trial_key in trial_files:
+                trials[trial_key] = (join(data_dir, trial_key), data_annotations[trial_key] | {PointingDatasetBuilder.CLUSTER: data_annotations[trial_key][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: trial_key.split('_')[0], PointingDatasetBuilder.HOLD_FRAMES: [data_annotations[trial_key].get(PointingDatasetBuilder.FIRST_HOLD_FRAME, 0), data_annotations[trial_key].get(PointingDatasetBuilder.LAST_HOLD_FRAME, 0)], PointingDatasetBuilder.DATASET_ID: dataset_id})
+
+        return trials if len(trials) > 0 else None
     
     @staticmethod
     def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, pointing_only=False, progress=None, workers=16):
@@ -519,8 +530,8 @@ class PointingDatasetBuilder():
         else:
             return (sliding_windows, None)
     
-    def __init__(self, dir: str, annotations_file: str, cache: OrderedDict, 
-                 gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame], 
+    def __init__(self, data_directories: list[str], cache: OrderedDict, 
+                 gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame|None], 
                  feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], 
                  predicted_frames: int = -1, window_size = 50, cache_limit = 1024, 
                  pointing_only=False, sample_rate=1, limit=-1, flatten_sequences = False):
@@ -532,7 +543,7 @@ class PointingDatasetBuilder():
         self.windows = []
         self.feature_transformations = []
         self.window_size = window_size
-        self.trials = PointingDatasetBuilder.__fetchtrials__(dir, annotations_file, limit)
+        self.trials = PointingDatasetBuilder.__fetchtrials__(data_directories, limit)
         self.cache_limit = cache_limit
         self.cache = cache
         self.pointing_only = pointing_only

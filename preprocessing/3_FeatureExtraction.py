@@ -78,10 +78,6 @@ NULL = "NULL"
 AXIS_LABELS = ["X", "Y", "Z"]
 
 console = Console()
-parser = ArgumentParser(description="Aggregate Data From QTM, Theia, and Target Controller")
-parser.add_argument("-d", "--dir", type=Path, nargs="?", default=None)
-parser.add_argument("-m", "--meta", type=Path, nargs="?", default=None)
-parser.add_argument("-f", "--force", type=str, nargs="*", default=None)
 
 # Helpers
 def generate_participant_table(participants):
@@ -729,7 +725,7 @@ class TrialAugmenter():
 
         # Get Cyclops eye
         if f"CYCLOPS X" not in augmented_trial or force_augmentation:
-            if "Tobii3-Set-L2-R2 - 1 X" in augmented_trial:
+            if "Tobii3-Set-L2-R2 - 1 X" in augmented_trial: # Derived from Tobii glasses rigid body
                 tobii_1_4 = (augmented_trial[[f"Tobii3-Set-L2-R2 - 1 {j}" for j in axis_labels]].values + augmented_trial[[f"Tobii3-Set-L2-R2 - 4 {j}" for j in axis_labels]].values) / 2
                 tobii_3_6 = (augmented_trial[[f"Tobii3-Set-L2-R2 - 3 {j}" for j in axis_labels]].values + augmented_trial[[f"Tobii3-Set-L2-R2 - 6 {j}" for j in axis_labels]].values) / 2
 
@@ -738,6 +734,12 @@ class TrialAugmenter():
                 line_to_eye = line_to_eye*20
 
                 cyclops = (tobii_3_6 + line_to_eye) - torso
+                cyclops = np.einsum('nij,nj->ni', body_plane_rotation_matrix, cyclops)
+                cyclops = cyclops / position_scaler[:, None]
+
+                features.append(pd.DataFrame(cyclops, index=augmented_trial.index.copy(), columns=[f"CYCLOPS {axis}" for axis in axis_labels]))
+            elif "Cyclops X" in augmented_trial: # Derived from custom glasses rigid body
+                cyclops = augmented_trial[[f"Cyclops {j}" for j in axis_labels]].values - torso
                 cyclops = np.einsum('nij,nj->ni', body_plane_rotation_matrix, cyclops)
                 cyclops = cyclops / position_scaler[:, None]
 

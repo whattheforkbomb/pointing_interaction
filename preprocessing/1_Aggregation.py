@@ -342,7 +342,7 @@ def get_hand_motion(trial_data, indices):
     return motion_df
 
 ## Pointing Study
-def process_pointing_participant(force_meta, force_data, participant_id, participant_path, participant_metadata):
+def process_pointing_participant(force, participant_id, participant_path, participant_metadata):
     def get_trial_logs_condition(f):
         f_path = Path(join(participant_path, f))
         name = f_path.stem
@@ -431,7 +431,6 @@ def process_pointing_participant(force_meta, force_data, participant_id, partici
         DEMOGRAPHICS_KEY: {},
         ERRORS_KEY: []
     }
-    participant_metadata_csv = []
     participant_output_path = join(output_dir, participant_id)
     os.makedirs(participant_output_path, exist_ok=True)
 
@@ -446,7 +445,7 @@ def process_pointing_participant(force_meta, force_data, participant_id, partici
     else:
         print(f"Unable to locate demographics at {questionnaire_pth}")
         extend_errors(participant_metadata_json, "Unable to locate demographics.")
-        return participant_metadata_json, participant_metadata_csv
+        return participant_metadata_json
     
     match participant_metadata_json[DEMOGRAPHICS_KEY]["0_0_hand-dom"]:
         case "I'm Right Handed":
@@ -549,10 +548,10 @@ def process_pointing_participant(force_meta, force_data, participant_id, partici
         target_data = process_target_markers(target_pth)
         if target_data is None:
             extend_errors(participant_metadata_json, f"Unable to extract target data from {target_pth}")
-            return participant_metadata_json, participant_metadata_csv
+            return participant_metadata_json
     else:
         extend_errors(participant_metadata_json, f"Unable to locate target data at {target_pth}")
-        return participant_metadata_json, participant_metadata_csv
+        return participant_metadata_json
     
     # print(mocap_data)
     # print(target_data)
@@ -720,7 +719,7 @@ def process_pointing_participant(force_meta, force_data, participant_id, partici
                     )
 
                     # print("estimating gesture frames")
-                    if "ESTIMATED_GESTURE_WINDOWS" not in old_metadata or force_data:
+                    if "ESTIMATED_GESTURE_WINDOWS" not in old_metadata or force:
                         estimated_windows = {
                             "LEFT": {"START":[], "END": [], "HOLD": []},
                             "RIGHT": {"START":[], "END": [], "HOLD": []}
@@ -757,7 +756,7 @@ def process_pointing_participant(force_meta, force_data, participant_id, partici
                     hand = "NA"
                     is_dom_hand = "NA"
 
-                    if "GESTURE" in old_metadata and not force_meta:
+                    if "GESTURE" in old_metadata:
                         trial_metadata["GESTURE"] = old_metadata["GESTURE"]
                         if "START" in old_metadata["GESTURE"] and "END" in old_metadata["GESTURE"]:
                             gesture_start_delay = old_metadata["GESTURE"]["START"][0] * 100
@@ -772,38 +771,38 @@ def process_pointing_participant(force_meta, force_data, participant_id, partici
                     if participant_metadata_json[DEMOGRAPHICS_KEY].get("0_0_hand-dom", None) == "BOTH":
                         is_dom_hand = "TRUE"
 
-                    participant_metadata_csv.append(
-                        {
-                            "PARTICIPANT": participant_id,
-                            "CONDITION": condition_key,
-                            "ACC_REQ": acc_req,
-                            "FOCUS_REQ": focus_req,
-                            "TRIAL_IDX": trial_idx,
-                            "GESTURE_ORIENTATION_CLASS" : "NA", 
-                            "ARM_POSE_CLASS" : acc_req, 
-                            "FINGER_INCORPORATION_CLASS" : "NA",
-                            "HAND": hand,
-                            "IS_DOMINANT_HAND": is_dom_hand,
-                            # Update this to include the gesture start and stop, just no ballistic sections
-                            "GESTURE_START_DELAY_MS": gesture_start_delay,
-                            "GESTURE_MS": gesture_duration,
-                            "INITIAL_BALLISTIC_MS": start_duration,
-                            "TERMINAL_BALLISTIC_MS": end_duration,
-                            # Need to go through footage to confirm...
-                            "TARGET_ROW": active_target.row,
-                            "TARGET_COL": active_target.column,
-                            "TARGET_ROW_NAME": target_row_name,
-                            "TARGET_COL_NAME": target_col_name,
-                            "TARGET_NAME": target_name,
-                            "SUB_TARGET_ROW": active_target.sub_row,
-                            "SUB_TARGET_COL": active_target.sub_col
-                        }
-                    )
+                    # participant_metadata_csv.append(
+                    #     {
+                    #         "PARTICIPANT": participant_id,
+                    #         "CONDITION": condition_key,
+                    #         "ACC_REQ": acc_req,
+                    #         "FOCUS_REQ": focus_req,
+                    #         "TRIAL_IDX": trial_idx,
+                    #         "GESTURE_ORIENTATION_CLASS" : "NA", 
+                    #         "ARM_POSE_CLASS" : acc_req, 
+                    #         "FINGER_INCORPORATION_CLASS" : "NA",
+                    #         "HAND": hand,
+                    #         "IS_DOMINANT_HAND": is_dom_hand,
+                    #         # Update this to include the gesture start and stop, just no ballistic sections
+                    #         "GESTURE_START_DELAY_MS": gesture_start_delay,
+                    #         "GESTURE_MS": gesture_duration,
+                    #         "INITIAL_BALLISTIC_MS": start_duration,
+                    #         "TERMINAL_BALLISTIC_MS": end_duration,
+                    #         # Need to go through footage to confirm...
+                    #         "TARGET_ROW": active_target.row,
+                    #         "TARGET_COL": active_target.column,
+                    #         "TARGET_ROW_NAME": target_row_name,
+                    #         "TARGET_COL_NAME": target_col_name,
+                    #         "TARGET_NAME": target_name,
+                    #         "SUB_TARGET_ROW": active_target.sub_row,
+                    #         "SUB_TARGET_COL": active_target.sub_col
+                    #     }
+                    # )
 
                     # print("Saving data")
                     trial_path = join(participant_output_path, f"{condition_key}_data_{trial_idx}.csv")
                     trial_metadata["Trial Path"] = join(".", participant_id, f"{condition_key}_data_{trial_idx}.csv")
-                    if not isfile(trial_path) or force_data:
+                    if not isfile(trial_path) or force:
                         trials[trial_idx].data["FULL"].to_csv(trial_path, index=True, index_label="index")
                     condition_metadata[TRIALS_KEY][str(trial_idx)] = trial_metadata.copy()
                     trial_idx += 1
@@ -822,19 +821,19 @@ def process_pointing_participant(force_meta, force_data, participant_id, partici
 
     # order and remove duplicates
     participant_metadata_json[CONDITION_ORDER_KEY] = list(dict.fromkeys([v[1] for v in sorted(participant_metadata_json[CONDITION_ORDER_KEY], key=lambda kv: kv[0])]))
-    return participant_metadata_json, participant_metadata_csv
+    return participant_metadata_json
 
-def process_pointing_participants(input_dir, participant_id, participant_path, participant_metadata, queue):
+def process_pointing_participants(force, participant_id, participant_path, participant_metadata, queue):
     try:
-        trial_metadata = process_pointing_participant(input_dir, participant_id, participant_path, participant_metadata)
-        # print(trial_metadata)
+        print("participant_id")
+        trial_metadata = process_pointing_participant(force, participant_id, participant_path, participant_metadata)
         queue.put((participant_id, trial_metadata, f"Completed trials for participant {participant_id}"))
     except Exception as e:
         queue.put((participant_id, None, f"Error processing trial for participant {participant_id}: {str(traceback.format_exception(e))}"))
 
 
 ## Gesture Study
-def process_gesture_participant(input_dir, participant_id, participant_path, participant_metadata):
+def process_gesture_participant(force, participant_id, participant_path, participant_metadata):
     def get_trial_logs_condition(f):
         f_path = Path(join(participant_path, f))
         name = f_path.stem
@@ -1119,6 +1118,7 @@ def process_gesture_participant(input_dir, participant_id, participant_path, par
                         }, f"[{float(led_events[(trial_idx-first_event_idx) % 10][2])-0.25}s - {float(led_events[(trial_idx-first_event_idx) % 10][2])+0.5}s]"
                     )
                 
+                # Update this to only find gesture start and end.
                 trial_metadata = trials[trial_idx].get_metadata()
                 hand = condition_key.split("_")[-1]
                 estimated_windows = {
@@ -1138,31 +1138,31 @@ def process_gesture_participant(input_dir, participant_id, participant_path, par
                 trial_metadata["Hand"] = hand
                 active_target = trial_targets[active_target_id]
                 (target_row_name, target_col_name, target_name) = Target.get_target_label(str(active_target.row), str(active_target.column))
-                participant_metadata_csv.append(
-                    {
-                        "PARTICIPANT": participant_id,
-                        "CONDITION": condition_key,
-                        "TRIAL_IDX": trial_idx,
-                        "GESTURE_ORIENTATION_CLASS" : "NA", 
-                        "ARM_POSE_CLASS" : "NA", 
-                        "FINGER_INCORPORATION_CLASS" : "NA",
-                        "HAND": trial_metadata["Hand"],
-                        "IS_DOMINANT_HAND": "NA",
-                        # Update this to include the gesture start and stop, just no ballistic sections
-                        "GESTURE_START_DELAY_MS": -1,
-                        "GESTURE_MS": -1,
-                        "INITIAL_BALLISTIC_MS": -1,
-                        "TERMINAL_BALLISTIC_MS": -1,
-                        # Need to go through footage to confirm...
-                        "TARGET_ROW": active_target.row,
-                        "TARGET_COL": active_target.column,
-                        "TARGET_ROW_NAME": target_row_name,
-                        "TARGET_COL_NAME": target_col_name,
-                        "TARGET_NAME": target_name,
-                        "SUB_TARGET_ROW": active_target.sub_row,
-                        "SUB_TARGET_COL": active_target.sub_col
-                    }
-                )
+                # participant_metadata_csv.append(
+                #     {
+                #         "PARTICIPANT": participant_id,
+                #         "CONDITION": condition_key,
+                #         "TRIAL_IDX": trial_idx,
+                #         "GESTURE_ORIENTATION_CLASS" : "NA", 
+                #         "ARM_POSE_CLASS" : "NA", 
+                #         "FINGER_INCORPORATION_CLASS" : "NA",
+                #         "HAND": trial_metadata["Hand"],
+                #         "IS_DOMINANT_HAND": "NA",
+                #         # Update this to include the gesture start and stop, just no ballistic sections
+                #         "GESTURE_START_DELAY_MS": -1,
+                #         "GESTURE_MS": -1,
+                #         "INITIAL_BALLISTIC_MS": -1,
+                #         "TERMINAL_BALLISTIC_MS": -1,
+                #         # Need to go through footage to confirm...
+                #         "TARGET_ROW": active_target.row,
+                #         "TARGET_COL": active_target.column,
+                #         "TARGET_ROW_NAME": target_row_name,
+                #         "TARGET_COL_NAME": target_col_name,
+                #         "TARGET_NAME": target_name,
+                #         "SUB_TARGET_ROW": active_target.sub_row,
+                #         "SUB_TARGET_COL": active_target.sub_col
+                #     }
+                # )
 
                 # print("Saving data")
                 trials[trial_idx].data["FULL"].to_csv(join(participant_output_path, f"{condition_key}_data_{trial_idx}.csv"), index=True, index_label="index")
@@ -1183,12 +1183,12 @@ def process_gesture_participant(input_dir, participant_id, participant_path, par
         participant_metadata_json[CONDITIONS_KEY][condition_key] = condition_metadata.copy()
 
     participant_metadata_json[CONDITION_ORDER_KEY] = [v[1] for v in sorted(participant_metadata_json[CONDITION_ORDER_KEY], key=lambda kv: kv[0])]
-    return participant_metadata_json, participant_metadata_csv
+    return participant_metadata_json
                 
 
-def process_gesture_participants(input_dir, participant_id, participant_path, participant_metadata, queue):
+def process_gesture_participants(force, participant_id, participant_path, participant_metadata, queue):
     try:
-        trial_metadata = process_gesture_participant(input_dir, participant_id, participant_path, participant_metadata)
+        trial_metadata = process_gesture_participant(force, participant_id, participant_path, participant_metadata)
         queue.put((participant_id, trial_metadata, f"Completed trials for participant {participant_id}"))
     except Exception as e:
         queue.put((participant_id, None, f"Error processing trial for participant {participant_id}: {e.with_traceback()}"))
@@ -1322,9 +1322,9 @@ completion_queue = Queue()
 # Process the DataFrame in parallel using 4 threads
 with ThreadPoolExecutor(max_workers=4) as executor:
     metadata_json_path = join(output_dir, "participant_metadata.json")
-    metadata_json = None
-    metadata_csv_path = join(output_dir, "participant_metadata.csv")
-    metadata_csv = None
+    metadata_json = {}
+    # metadata_csv_path = join(output_dir, "participant_metadata.csv")
+    # metadata_csv = None
     total_invalid = 0
 
     if isfile(metadata_json_path):
@@ -1332,12 +1332,12 @@ with ThreadPoolExecutor(max_workers=4) as executor:
             metadata_json = json.load(metadata_json_file)
 
     futures = [
-        executor.submit(process_pointing_participants if pointing else process_gesture_participants, input_dir, participant_id, participant_path, get_participant_metadata(metadata_json, participant_id), completion_queue)
+        executor.submit(process_pointing_participants if pointing else process_gesture_participants, args.force, participant_id, participant_path, get_participant_metadata(metadata_json, participant_id), completion_queue)
             for (participant_id, participant_path) in participants
     ]
 
-    if isfile(metadata_csv_path):
-        metadata_csv = pd.read_csv(metadata_csv_path, index_col=0)
+    # if isfile(metadata_csv_path):
+    #     metadata_csv = pd.read_csv(metadata_csv_path, index_col=0)
 
     # Monitor completion
     with Progress() as p_bar:
@@ -1345,16 +1345,12 @@ with ThreadPoolExecutor(max_workers=4) as executor:
         for future in as_completed(futures):
             # print(completion_queue.unfinished_tasks)
             while not completion_queue.empty():
-                participant_id, participant_gesture_metadata, msg = completion_queue.get()
+                participant_id, participant_metadata_json, msg = completion_queue.get()
                 
                 print(f"{participant_id} Processed")
 
-                participant_metadata_json = None
-                participant_metadata_csv = None
+                # participant_metadata_csv = None
                 # print(participant_gesture_metadata)
-                if participant_gesture_metadata is not None:
-                    participant_metadata_json = participant_gesture_metadata[0]
-                    participant_metadata_csv = participant_gesture_metadata[1]
                 
                 if participant_metadata_json is None or len(participant_metadata_json) < 1:
                     console.print(f"[red]Unable to aggregate data for participant: {participant_id} - {msg}[/red]")
@@ -1367,8 +1363,7 @@ with ThreadPoolExecutor(max_workers=4) as executor:
                     }
                 
                 #  Write a file covering the stats for excluded trials, coverage, etc...
-                if metadata_json is not None:
-                    
+                if len(metadata_json) > 0:
                     os.replace(metadata_json_path, f"{metadata_json_path}.bk") # make a backup
 
                     if participant_metadata_json is not None:
@@ -1383,18 +1378,18 @@ with ThreadPoolExecutor(max_workers=4) as executor:
                     with open(metadata_json_path, "w") as gesture_encodings_file:
                         json.dump(metadata_json, gesture_encodings_file, cls=json_serialize)
 
-                if metadata_csv is not None:
-                    if participant_metadata_csv is not None:
-                        metadata_csv = metadata_csv.drop(metadata_csv[metadata_csv["PARTICIPANT"] == participant_id].index)
-                        metadata_csv = pd.concat([metadata_csv, pd.DataFrame(participant_metadata_csv)])
-                        metadata_csv.reset_index()
+                # if metadata_csv is not None:
+                #     if participant_metadata_csv is not None:
+                #         metadata_csv = metadata_csv.drop(metadata_csv[metadata_csv["PARTICIPANT"] == participant_id].index)
+                #         metadata_csv = pd.concat([metadata_csv, pd.DataFrame(participant_metadata_csv)])
+                #         metadata_csv.reset_index()
 
-                else:
-                    if participant_metadata_csv is not None:
-                        metadata_csv = pd.DataFrame(participant_metadata_csv)
+                # else:
+                #     if participant_metadata_csv is not None:
+                #         metadata_csv = pd.DataFrame(participant_metadata_csv)
 
                 
-                if metadata_csv is not None:
-                    metadata_csv.to_csv(metadata_csv_path, index=True, index_label="index")
+                # if metadata_csv is not None:
+                #     metadata_csv.to_csv(metadata_csv_path, index=True, index_label="index")
             
                 p_bar.update(c_task, advance=1)
