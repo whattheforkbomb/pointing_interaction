@@ -122,8 +122,9 @@ def fill_nan(df, in_features, out_features, expected_sequence_length):
     if np.any(nan_index):
         df.loc[:, features_in_dataset] = df[features_in_dataset].ffill(axis=0, inplace=False).values
 
-    if np.any(df[features_in_dataset].isnull().values):
-        print(f"Unable to fill missing data")
+    still_nan_index = df[features_in_dataset].isnull()
+    if np.any(still_nan_index):
+        print(f"Unable to fill missing data\n{df.loc[still_nan_index, features_in_dataset]}")
         return None
     
     return df
@@ -156,20 +157,9 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     else:
         filtered_dataframe = dataframe
 
-    if "POINTING_PHASE" in out_features:
-        phase = filtered_dataframe.loc[:, "POINTING_PHASE"].values #.astype('int16').values
-        shape_logs.append(f"output length prior to dataframe {phase.shape}")
-        encoded_phase = np.zeros((filtered_dataframe.shape[0]), dtype=np.int64)
-        # encoded_phase[(phase[:] != "HOLD_PHASE") & (phase[:] != "START_PHASE")] = 0
-        # encoded_phase[(phase[:] == "START_PHASE")] = 1
-        encoded_phase[(phase[:] != "HOLD_PHASE")] = 0
-        encoded_phase[(phase[:] == "HOLD_PHASE")] = 1
-        output_frame = pd.DataFrame(encoded_phase, columns=["POINTING_PHASE"], index=filtered_dataframe.index.copy())
-        # print(f"window_size = {phase.shape}, output size={encoded_phase.shape}, output_frame={output_frame}")
-    else:
-        output_frame = filtered_dataframe.loc[:, out_features]
+    output_frame = filtered_dataframe.loc[:, out_features]
     output_frame = output_frame.astype('int64')
-    shape_logs.append(f"output frame shape {phase.shape}")
+    shape_logs.append(f"output frame shape {output_frame.shape}")
 
     input_frame = filtered_dataframe.loc[:, in_features]
 
@@ -222,9 +212,8 @@ def to_1d(y):
         return np.concatenate([np.asarray(a).ravel() for a in y], axis=0)
     return np.asarray(y).ravel()
 
-
 ## Eval
-def confusion_matrix_3(y_true, y_pred, n_classes=3):
+def confusion_matrix(y_true, y_pred, n_classes):
     """Simple confusion matrix: rows = true class, cols = predicted class."""
     y_true = to_1d(y_true)
     y_pred = to_1d(y_pred)
@@ -233,14 +222,14 @@ def confusion_matrix_3(y_true, y_pred, n_classes=3):
         C[t, p] += 1
     return C
 
-def per_state_prf(y_true, y_pred, n_classes=3, eps=1e-12):
+def per_state_prf(y_true, y_pred, n_classes, eps=1e-12):
     """
     Returns dicts for precision, recall, F1 per state.
     Precision_k = TP_k / (TP_k + FP_k)
     Recall_k    = TP_k / (TP_k + FN_k)
     F1_k        = 2 * P * R / (P + R)
     """
-    C = confusion_matrix_3(y_true, y_pred, n_classes)  # rows=true, cols=pred
+    C = confusion_matrix(y_true, y_pred, n_classes)  # rows=true, cols=pred
     TP = np.diag(C).astype(float)
     FP = C.sum(axis=0) - TP
     FN = C.sum(axis=1) - TP
@@ -267,12 +256,12 @@ def pretty_print_prf(metrics):
     print("\n".join(logs))
     return logs
 
-def per_state_accuracy(y_true, y_pred, n_classes=3):
+def per_state_accuracy(y_true, y_pred, n_classes):
     """
     Per-state accuracy = correctly predicted frames for that state / total frames of that state (support).
     This is equivalent to per-class recall on frames.
     """
-    C = confusion_matrix_3(y_true, y_pred, n_classes)
+    C = confusion_matrix(y_true, y_pred, n_classes)
     support = C.sum(axis=1)   # frames per true class
     correct = np.diag(C)
     with np.errstate(divide='ignore', invalid='ignore'):
@@ -422,7 +411,7 @@ annotations_file = "D:/OLDPointingData/Annotations.json"
 cache_limit = -1
 resample = 5 # 20Hz
 window_size = 20
-expected_sequence_length = 350
+expected_sequence_length = 450
 dataset_builder = PointingDatasetBuilder(
     training_data_dir, 
     annotations_file, 
@@ -488,11 +477,11 @@ print(f"{overall_accuracy}, true_pos size: {true_pos.shape}")
 # print("Segments:", pretty_segments(segments_from_states(y_hat)))
 
 # Single sequence:
-acc_per_state, overall_acc, C = per_state_accuracy(y_test, y_hat)
+acc_per_state, overall_acc, C = per_state_accuracy(y_test, y_hat, POINTING_STATES)
 state_accuracy = pretty_print_per_state_accuracy(acc_per_state, overall_acc, C)
 logs.extend(state_accuracy)
 
-metrics = per_state_prf(y_test, y_hat, n_classes=3)
+metrics = per_state_prf(y_test, y_hat, POINTING_STATES)
 prf = pretty_print_prf(metrics)
 logs.extend(prf)
 with open(f'{output_path.split(".")[0]}_Metrics.txt', 'w') as metrics_file:
