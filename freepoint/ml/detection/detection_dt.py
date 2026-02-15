@@ -149,15 +149,13 @@ if len(input_features) < 1:
 output_features = ["POINTING_PHASE"]
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 output_path = f"C:/Users/james/OneDrive - University of Bath/casual_pointing/interaction_study/training/ensemble_models/AdaBoost_{timestamp}.pkl"
-training_data_dir = "C:/Users/james/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/AUGMENTED"
-annotations_file = "C:/Users/james/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/Annotations.json"
+training_data_dir = ["C:/Users/james/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/AUGMENTED"]
 cache_limit = 12000
 resample = 5 # 20Hz
 window_size = 5
 expected_sequence_length = 350
 dataset_builder = PointingDatasetBuilder(
     training_data_dir, 
-    annotations_file, 
     data_cache,
     lambda df, trial_key: fill_nan(df, input_features, output_features, expected_sequence_length),
     lambda df, trial_key: get_features(df, input_features, output_features, None), 

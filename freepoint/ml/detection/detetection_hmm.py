@@ -417,15 +417,13 @@ if len(input_features) < 1:
     print(f"Not input features found at: {input_feature_path}")
     exit(2)
 output_features = ["POINTING_PHASE"]
-training_data_dir = "D:/OLDPointingData/AUGMENTED"
-annotations_file = "D:/OLDPointingData/Annotations.json"
+training_data_dir = ["D:/OLDPointingData/AUGMENTED"]
 cache_limit = -1
 resample = 5 # 20Hz
 window_size = 20
 expected_sequence_length = 350
 dataset_builder = PointingDatasetBuilder(
-    training_data_dir, 
-    annotations_file, 
+    training_data_dir,
     data_cache,
     lambda df, trial_key: fill_nan(df, input_features, output_features, expected_sequence_length),
     lambda df, trial_key: get_features(df, input_features, output_features, None), 
