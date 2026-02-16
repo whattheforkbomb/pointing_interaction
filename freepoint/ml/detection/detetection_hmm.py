@@ -306,31 +306,35 @@ def estimate_supervised_hmm_params(data_loader,
     else:
         sumsq = np.zeros((state_count, feature_count))  # diag
     
-    for X, y, size, metadata in data_loader:
-        samples = X.numpy()[0,...]
-        labels = y.numpy()[0,...]
-        # print(f"data shapes: {samples.shape}, {labels.shape}")
-        assert samples.shape[0] == labels.shape[0]
-        start_counts[labels[0]] += 1
-        # transitions
-        for t in range(len(labels) - 1):
-            i, j = labels[t], labels[t+1]
-            transitions_count[i, j] += 1
-        # emissions
-        for k in range(state_count):
-            mask = (labels[:, 0] == k)
-            # print(f"Mask: {mask}")
-            if mask.any():
-                Xk = samples[mask, :]
-                # print(f"Xk: {Xk.shape}\nsums: {sums.shape}")
-                # print(f"Xk sum: {Xk.sum(axis=0).shape}")
-                counts[k] += Xk.shape[0]
-                sums[k]   = sums[k] + Xk.sum(axis=0)
-                if covariance_type == 'full':
-                    sumsq[k] += np.einsum('ti,tj->ij', Xk, Xk)
-                else:
-                    sumsq[k] += (Xk**2).sum(axis=0)
+    with Progress() as t_bar: 
+        t_task = t_bar.add_task(f"Creating Sample Windows From Trials", total=len(data_loader))
+        for X, y, size, metadata in data_loader:
+            samples = X.numpy()[0,...]
+            labels = y.numpy()[0,...]
+            # print(f"data shapes: {samples.shape}, {labels.shape}")
+            assert samples.shape[0] == labels.shape[0]
+            start_counts[labels[0]] += 1
+            # transitions
+            for t in range(len(labels) - 1):
+                i, j = labels[t], labels[t+1]
+                transitions_count[i, j] += 1
+            # emissions
+            for k in range(state_count):
+                mask = (labels[:, 0] == k)
+                # print(f"Mask: {mask}")
+                if mask.any():
+                    Xk = samples[mask, :]
+                    # print(f"Xk: {Xk.shape}\nsums: {sums.shape}")
+                    # print(f"Xk sum: {Xk.sum(axis=0).shape}")
+                    counts[k] += Xk.shape[0]
+                    sums[k]   = sums[k] + Xk.sum(axis=0)
+                    if covariance_type == 'full':
+                        sumsq[k] += np.einsum('ti,tj->ij', Xk, Xk)
+                    else:
+                        sumsq[k] += (Xk**2).sum(axis=0)
+            t_bar.advance(t_task)
     
+    print("Computing transitions")
     # Start probs with Laplace smoothing
     pi = (start_counts + laplace) / (start_counts.sum() + laplace * state_count)
     
@@ -343,6 +347,7 @@ def estimate_supervised_hmm_params(data_loader,
     # normalize rows
     A = normalize_rows(A)
     
+    print("Computing Emissions")
     # Emissions
     mus = np.zeros((state_count, feature_count))
     if covariance_type == 'full':
@@ -394,7 +399,7 @@ def viterbi_decode(model, X):
 
 ## Program Start
 data_cache = OrderedDict()
-input_feature_path = "D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/pointing_dataset/TRAD_ML_FEATURES/motion.txt"
+input_feature_path = "D:/TRAD_ML_FEATURES/fingerless.txt"
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 output_path = f"D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/hmm_models/HMM_{timestamp}.npz"
 input_features = []
@@ -405,9 +410,9 @@ if isfile(input_feature_path):
 if len(input_features) < 1:
     print(f"Not input features found at: {input_feature_path}")
     exit(2)
-output_features = ["POINTING_PHASE"]
-training_data_dir = ["D:/OLDPointingData/AUGMENTED"]
-cache_limit = -1
+output_features = ["HANDED_POINTING_PHASE_NUMERIC"]
+training_data_dir = ["D:/OLDPointingData/AUGMENTED", "D:/NewPointingData/AUGMENTED"]
+cache_limit = 240000
 resample = 5 # 20Hz
 window_size = 20
 expected_sequence_length = 450
