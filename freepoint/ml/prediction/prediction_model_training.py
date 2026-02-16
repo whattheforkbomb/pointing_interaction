@@ -85,6 +85,7 @@ import scipy.stats as stats
 #     - run backprop after each batch
 #   - validate after training set, using v_loss for early termination and model selection
 #   - once trained, evaluate over testing set to determine model accuracy and performance.
+# - Update models to provide hyperparameter grid, nan_strategy, padding bool (whether they need to be packed and padded for batching), and builder (from hyperparam grid)
 
 # Provide ability to pass in multiple datasets to load, will need to update Pointing dataset for this.
 
@@ -94,18 +95,11 @@ import scipy.stats as stats
 # 1:  Bayesian-torch (bayesian by backpropogation), just call function from lib to convert model to use distributions for weights and outputs
 # 2:  Have model predict mean and variance for Gaussians representing the ray pitch and yaw, then use a loss function which samples from the prediction to see if the actual ray is likely.
 # Only downsides are that these will only produce unimodal distributions, but should help to cover spread due to pose uncertainty.
-
-
-import numpy as np
-from sklearn.base import BaseEstimator, ClassifierMixin
-from sklearn.utils.validation import check_array, check_is_fitted
-import torch
-import torch.nn as nn
-from torch.utils.data import DataLoader, TensorDataset
-
 class LSTMPointingPrediction(nn.Module):
+    _ALLOWED_KEYS = set(["input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_distribution"])
+
     @staticmethod
-    def get_hyperparameter_grid(feature_lists, sample_rate):    
+    def get_hyperparameter_grid(feature_lists, max_window_length):    
         return {
             # parameter - ((sample_ranges), num_samples)
             "input_features": lambda fl=feature_lists: fl[stats.randint(0, len(feature_lists))], 
@@ -116,27 +110,49 @@ class LSTMPointingPrediction(nn.Module):
             "fcn_width": stats.randint(8, 128),
         }
 
-    def __init__(self, input_size, output_distribution, hidden_size, lstm_layers, fcn_layers, fcn_width, dropout=0.2, device="cuda"):
+    @property
+    def packed():
+        return True
+    
+    def from_hyperparams(self, **hyperparams):    
+        invalid_params = []
+        for k, v in hyperparams.items():
+            if k in LSTMPointingPrediction._ALLOWED_KEYS:
+                match k:
+                    case "input_features":
+                        self.__dict__["_input_size"] = len(v)
+                    case "output_distribution":
+                        self.__dict__[f"_{k}"] = v
+                        self.__dict__[f"_output_channels"] = 4 if v else 2
+                    case _:
+                        self.__dict__[f"_{k}"] = v
+            else:
+                invalid_params.append(k)
+        if len(invalid_params) > 0:
+            print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
+
+    def build_model(self):
+        self.lstm = nn.LSTM(input_size=self.input_size, hidden_size=self.hidden_size,
+                            num_layers=self.lstm_layers, batch_first=True, device=self.device, bidirectional=False, dropout=self.dropout)
+
+        if self.fcn_layers < 2:
+            self.fc = nn.Linear(self.fcn_width, self.output_channels, device=self.device)
+        else:
+            seq = [nn.Linear(self.hidden_size, self.fcn_width, device=self.device)]
+            if self.fcn_layers > 2:
+                seq.extend([nn.Linear(self.fcn_width, self.fcn_width, device=self.device) for _ in range(self.fcn_layers-2)])
+            self.fc = nn.Sequential(*seq, nn.Linear(self.fcn_width, self.output_channels, device=self.device))
+
+
+    def __init__(self, output_distribution, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
-        self.input_size = input_size
-        self.output_distribution = output_distribution
-        self.output_channels = 4 if output_distribution else 2 # 2x2 for distribution (mean and std.dev. for yaw and pitch) or 2x1 for point values (yaw and pitch)
-        self.hidden_size = hidden_size
-        self.num_layers = lstm_layers
         self.name = "LSTM"
         self.output_window_size = -1
-        
-        self.lstm = nn.LSTM(input_size=input_size, hidden_size=hidden_size,
-                            num_layers=lstm_layers, batch_first=True, device=device, bidirectional=False, dropout=dropout)
-        
-        if fcn_layers < 2:
-            self.fc = nn.Linear(fcn_width, self.output_channels, device=device)
-        else:
-            seq = [nn.Linear(hidden_size, fcn_width, device=device)]
-            if fcn_layers > 2:
-                seq.extend([nn.Linear(fcn_width, fcn_width, device=device) for _ in range(fcn_layers-2)])
-            self.fc = nn.Sequential(*seq, nn.Linear(fcn_width, self.output_channels, device=device))
+        self.device = device
+        self.dropout = dropout
+        self.from_hyperparams({"output_distribution": output_distribution} | kwargs)
 
+        
     def forward(self, x, seq_lengths=None):
         # h_0 = Variable(torch.zeros(
         #     (self.num_layers, x.size(0), self.hidden_size), dtype=np.float64))
@@ -203,47 +219,70 @@ class TCNBlockLayer(nn.Module):
         return self.relu(out)
 
 class TCNPointingPrediction(nn.Module):
+    _ALLOWED_KEYS = set(["input_size", "window_size", "channel_base", "kernel_size", "dilation_base", "dilation_base", "output_distribution"])
+    
     @staticmethod
     def get_hyperparameter_grid(feature_lists, max_window_length):    
         return {
             # parameter - ((sample_ranges), num_samples)
             "input_features": lambda fl=feature_lists: fl[stats.randint(0, len(feature_lists))], 
-            # "hidden_size": sorted(prng.choice(np.arange(8, 64, dtype=int), size=8, replace=False).tolist(), reverse=True),
-            "hidden_size": stats.randint(8, 64),
-            "lstm_layers": stats.randint(2, 16),
-            "fcn_layers": stats.randint(2, 8),
-            "fcn_width": stats.randint(8, 128),
-            # parameter - ((sample_ranges), num_samples)
-            "input_features": lambda fl=feature_lists: fl[stats.randint(0, len(feature_lists))], 
             # "window_size": sorted(prng.choice(np.arange(np.max([2, 10 // (dataset_args.resample if dataset_args.resample is not None else 1)]), np.max([6, 20 // (dataset_args.resample if dataset_args.resample is not None else 1)]), dtype=int), size=16, replace=False).tolist(), reverse=True),
             "window_size": stats.randint(2, max_window_length),
             "channel_base": lambda rvs=stats.randint(6,9): 2**rvs(), #sorted([2**x for x in range(6,9)], reverse=True),
+            "predicted_frames": stats.randint(-1, max_window_length//2),
             "kernel_size": stats.randint(6, 24),
             "dilation_base": stats.randint(2, 4),
-            "depth": stats.randint(2, 5),
+            "dilation_base": stats.randint(2, 5),
             "residual_blocks": lambda: False,
             "one_by_one_conv": lambda: False
         }
 
-    def __init__(self, in_channels, channel_base, out_channels, output_distribution, window_size, predicted_frames, depth, kernel_size, device, dilation_base=2, residual_blocks=False, one_by_one_conv=False, dropout=0.2):
-        super().__init__()
-        self.name = "TCN"
-        self.output_distribution = output_distribution
+    @property
+    def packed():
+        return False
+    
+    def from_hyperparams(self, **hyperparams):    
+        invalid_params = []
+        for k, v in hyperparams.items():
+            if k in LSTMPointingPrediction._ALLOWED_KEYS:
+                match k:
+                    case "input_features":
+                        self.__dict__["_input_size"] = len(v)
+                    case "output_distribution":
+                        self.__dict__[f"_{k}"] = v
+                        self.__dict__[f"_output_channels"] = 4 if v else 2
+                    case _:
+                        self.__dict__[f"_{k}"] = v
+            else:
+                invalid_params.append(k)
+        if len(invalid_params) > 0:
+            print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
+
+    def build_model(self):
         layers = []
-        mid_layer = (depth-1) / 2
-        layer_in = in_channels
-        for i in range(depth):
-            dilation_size = dilation_base ** i
-            padding = (kernel_size-1) * dilation_size
-            layer_out = channel_base // int(np.abs(mid_layer - i)+1)# if i < depth else window_size
-            print(f"Block-{i}, in_channels: {layer_in}, channel_base: {layer_out}, dilation: {dilation_size}, kernel: {kernel_size}, padding: {padding}")
-            layers.append(TCNBlockLayer(layer_in, layer_out, kernel_size, stride=1, dilation=dilation_size,
-                                     padding=padding, dropout=dropout, device=device))
+        mid_layer = (self.depth-1) / 2
+        layer_in = self.input_size
+        for i in range(self.depth):
+            dilation_size = self.dilation_base ** i
+            padding = (self.kernel_size-1) * dilation_size
+            layer_out = self.channel_base // int(np.abs(mid_layer - i)+1)# if i < depth else window_size
+            print(f"Block-{i}, in_channels: {layer_in}, channel_base: {layer_out}, dilation: {dilation_size}, kernel: {self.kernel_size}, padding: {padding}")
+            layers.append(TCNBlockLayer(layer_in, layer_out, self.kernel_size, stride=1, dilation=dilation_size,
+                                     padding=padding, dropout=self.dropout, device=self.device))
             layer_in = layer_out
         # layers.append(nn.Conv1d(layer_out, layer_out, 1, device=device))
-        print(f"Decoder, window_size = {window_size}, last_layer_channels: {layer_out}, last_layer_size: {layer_out*window_size}, output: ({predicted_frames}, {out_channels})")
-        self.decoder = nn.Sequential(nn.Flatten(), nn.Linear(layer_out*window_size, layer_out, device=device), nn.Linear(layer_out, out_channels*predicted_frames, device=device), nn.Unflatten(1, (predicted_frames, out_channels)))
+        print(f"Decoder, window_size = {self.window_size}, last_layer_channels: {layer_out}, last_layer_size: {layer_out*self.window_size}, output: ({self.predicted_frames}, {self.out_channels})")
+        self.decoder = nn.Sequential(nn.Flatten(), nn.Linear(layer_out*self.window_size, layer_out, device=self.device), nn.Linear(layer_out, self.out_channels*self.predicted_frames, device=self.device), nn.Unflatten(1, (self.predicted_frames, self.out_channels)))
         self.network = nn.Sequential(*layers)
+
+
+    def __init__(self, output_distribution, dropout=0.2, device="cuda", **kwargs):
+        super().__init__()
+        self.name = "TCN"
+        self.device = device
+        self.dropout = dropout
+        self.from_hyperparams({"output_distribution": output_distribution} | kwargs)
+        
 
     def forward(self, x, features_first=False):
         # print(f"Model Input Tensor shape: {x.shape}")
