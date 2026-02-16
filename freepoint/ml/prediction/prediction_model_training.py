@@ -756,6 +756,11 @@ def hyperparam_grid_search(model_builder, batch_size, expected_sequence_length, 
     gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs.tsv")
     dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames"])
 
+    # TODO
+    # - Calc samples
+    # - determine budget (e.g. how much limit should increase, how many epochs, etc)
+    # - update logging and tracking for halving
+
 
     def search_grid(grid, last_grid_idx, best_loss, default_hyperparams, grid_name, limit):
         hyperparams = None
