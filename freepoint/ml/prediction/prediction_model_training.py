@@ -87,8 +87,75 @@ import scipy.stats as stats
 #   - once trained, evaluate over testing set to determine model accuracy and performance.
 # - Update models to provide hyperparameter grid, nan_strategy, padding bool (whether they need to be packed and padded for batching), and builder (from hyperparam grid)
 
-### Models
+### Util - Should be able to extract to core model tuning script
+def save_logs(log, level, msg):
+    if log is not None:
+        with open(log[0], 'a') as gap_fill_logs:
+            gap_fill_logs.write(f"{level}\t{log[1]}\t{msg}\n")
 
+def plot_halving_loss(iterations, cvloss, output_dir):
+    labels = []
+    losses = []
+    for k in cvloss.keys():
+        loss = cvloss[k]
+        omitted_iterations = len(loss[k]) - iterations+1
+        if omitted_iterations > 0:
+            loss.extend([np.nan for _ in range(omitted_iterations)])
+        labels.append(k)
+        losses.append(loss)
+
+    fig, ax = plt.subplots(figsize=(16,9))        # tloss = tloss.groupby("Epoch")
+    
+    
+    ax.plot(labels, losses)
+    ax.set_title(f"Cross Validation Loss for each sample during each halving iteration")
+    ax.set_xlabel("Halving Iteration")
+    ax.set_ylabel("Cross Validation Loss")
+
+    fig.savefig(join(output_dir, f"Losses.png"))
+    plt.close(fig)
+
+def plot_stats(cms, tloss, vloss, output_dir):
+    ## Plotting confusion matrix
+    cols = len(cms)
+    if tloss is not None and vloss is not None:
+        cols += 2
+
+    fig, axes = plt.subplots(ncols=cols, figsize=(16,9))
+    fig.suptitle("Model Performance")
+    
+    for i, k in enumerate(cms.keys()):
+        err = root_mean_squared_log_error(cms[k]["ACTUAL"], cms[k]["PREDICTION"])
+        axes[i].text(0, 0, f"{err}mm(log)", size="large")
+        axes[i].set_title(f"{k} Root Mean Squared Log Error")
+
+    fig.savefig(join(output_dir, f"ModelErrors.png"))
+
+    if tloss is not None and vloss is not None:
+        # tloss = tloss.groupby("Epoch")
+        batch_count = tloss["Batch"].unique().shape[0]
+        tloss["Label"] = tloss.apply(lambda row: row["Batch"]+(int(row["Epoch"][1:])*(batch_count*100)), axis=1).values
+        # for e, l in tloss:
+        #     batches.append(np.array([f"{e}_{b}" for b in l["Batch"].values.tolist()]))
+        #     losses.append(l["Loss"].values)
+        #     if batch_count == 0:
+        #         batch_count = l.shape[0]
+        # batches = np.concatenate(batches)
+        # losses = np.concatenate(losses)
+        # print(batches, losses)
+        axes[cols-2].plot(tloss["Label"].values, tloss["Loss"].values)
+        axes[cols-2].set_title(f"Training loss per 100 batches (n={batch_count} per epoch)")
+        axes[cols-2].set_xlabel("Batch")
+        axes[cols-2].set_ylabel("Loss")
+
+        axes[cols-1].plot(vloss["Epoch"].values, vloss["Loss"])
+        axes[cols-1].set_title("Validation loss per Epoch")
+        axes[cols-1].set_xlabel("Epoch")
+        axes[cols-1].set_ylabel("Loss")
+    fig.savefig(join(output_dir, f"Losses.png"))
+    plt.close(fig)
+
+### Models
 ## Can change to bayesian using:
 # 1:  Bayesian-torch (bayesian by backpropogation), just call function from lib to convert model to use distributions for weights and outputs
 # 2:  Have model predict mean and variance for Gaussians representing the ray pitch and yaw, then use a loss function which samples from the prediction to see if the actual ray is likely.
@@ -97,16 +164,16 @@ class LSTMPointingPrediction(nn.Module):
     _ALLOWED_KEYS = set(["input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_distribution"])
 
     @staticmethod
-    def get_hyperparameter_grid(feature_lists, max_window_length):    
-        return {
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):    
+        return [
             # parameter - ((sample_ranges), num_samples)
-            "input_features": lambda fl=feature_lists: fl[stats.randint(0, len(feature_lists))], 
+            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists))]), 
             # "hidden_size": sorted(prng.choice(np.arange(8, 64, dtype=int), size=8, replace=False).tolist(), reverse=True),
-            "hidden_size": stats.randint(8, 64),
-            "lstm_layers": stats.randint(2, 16),
-            "fcn_layers": stats.randint(2, 8),
-            "fcn_width": stats.randint(8, 128),
-        }
+            ("hidden_size", lambda hp: stats.randint(8, 64)),
+            ("lstm_layers", lambda hp: stats.randint(2, 16)),
+            ("fcn_layers", lambda hp: stats.randint(2, 8)),
+            ("fcn_width", lambda hp: stats.randint(8, 128)),
+        ]
 
     @property
     def packed(self):
@@ -115,6 +182,10 @@ class LSTMPointingPrediction(nn.Module):
     @property
     def built(self):
         return self._built
+    
+    @property
+    def loss(self):
+        return negative_log_likelihood_loss if self.output_distribution else torch.nn.MSELoss()
     
     def from_hyperparams(self, **hyperparams):    
         invalid_params = []
@@ -133,7 +204,10 @@ class LSTMPointingPrediction(nn.Module):
         if len(invalid_params) > 0:
             print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
 
-    def build_model(self):
+    def build_network(self, hyperparams = None):
+        if hyperparams is not None:
+            self.from_hyperparams(hyperparams)
+
         self.lstm = nn.LSTM(input_size=self.input_size, hidden_size=self.hidden_size,
                             num_layers=self.lstm_layers, batch_first=True, device=self.device, bidirectional=False, dropout=self.dropout)
 
@@ -150,14 +224,15 @@ class LSTMPointingPrediction(nn.Module):
     def __init__(self, output_distribution, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
         self._built = False
+        self.window_size = None
         self.name = "LSTM"
         self.output_window_size = -1
         self.device = device
         self.dropout = dropout
         self.from_hyperparams({"output_distribution": output_distribution} | kwargs)
 
-    def nan_strategy(self, params, gap_fill_log_file, expected_sequence_length):
-        return lambda df, trial_key: drop_nan(df, params["input_features"], params["output_features"], log=(gap_fill_log_file, trial_key)),
+    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+        return lambda df, trial_key: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key)),
         
     def forward(self, x, seq_lengths=None):
         assert self._built
@@ -229,26 +304,25 @@ class TCNBlockLayer(nn.Module):
         return self.relu(out)
 
 class TCNPointingPrediction(nn.Module):
-    _ALLOWED_KEYS = set(["input_size", "window_size", "channel_base", "kernel_size", "dilation_base", "dilation_base", "output_distribution"])
+    _ALLOWED_KEYS = set(["input_size", "window_size", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_distribution"])
     
     @staticmethod
-    def get_hyperparameter_grid(feature_lists, max_window_length):    
-        return {
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):    
+        return [
             # parameter - ((sample_ranges), num_samples)
-            "input_features": lambda fl=feature_lists: fl[stats.randint(0, len(feature_lists))], 
-            # "window_size": sorted(prng.choice(np.arange(np.max([2, 10 // (dataset_args.resample if dataset_args.resample is not None else 1)]), np.max([6, 20 // (dataset_args.resample if dataset_args.resample is not None else 1)]), dtype=int), size=16, replace=False).tolist(), reverse=True),
-            "window_size": stats.randint(2, max_window_length),
-            "channel_base": lambda rvs=stats.randint(6,9): 2**rvs(), #sorted([2**x for x in range(6,9)], reverse=True),
-            "predicted_frames": stats.randint(-1, max_window_length//2),
-            "kernel_size": stats.randint(6, 24),
-            "dilation_base": stats.randint(2, 4),
-            "dilation_base": stats.randint(2, 5),
-            "residual_blocks": lambda: False,
-            "one_by_one_conv": lambda: False
-        }
+            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists))]), 
+            ("window_size", lambda hp: stats.randint(50//sample_rate, np.min([300//sample_rate, expected_trial_length//sample_rate]))), # pick between 0.5 - 3s for window size
+            ("predicted_frames", lambda hp: stats.randint(-1, np.floor(hp["window_size"] * 0.75))), # this is dependent on the window size...
+            ("depth", lambda hp: stats.randint(2, 5)),
+            ("channel_base", lambda hp, rvs=stats.randint(6,9): 2**rvs()), #sorted([2**x for x in range(6,9)], reverse=True),
+            ("kernel_size", lambda hp: stats.randint(6, 24)),
+            ("dilation_base", lambda hp: stats.randint(2, 4)),
+            ("residual_blocks", lambda hp: False),
+            ("one_by_one_conv", lambda hp: False)
+        ]
     
-    def nan_strategy(self, params, gap_fill_log_file, expected_sequence_length):
-        return lambda df, trial_key: fill_nan(df, params["input_features"], params["output_features"], expected_sequence_length, log=(gap_fill_log_file, trial_key)),
+    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+        return lambda df, trial_key: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key)),
 
     @property
     def packed(self):
@@ -257,6 +331,10 @@ class TCNPointingPrediction(nn.Module):
     @property
     def built(self):
         return self._built
+    
+    @property
+    def loss(self):
+        return negative_log_likelihood_loss if self.output_distribution else torch.nn.MSELoss()
     
     def from_hyperparams(self, **hyperparams):    
         invalid_params = []
@@ -275,7 +353,10 @@ class TCNPointingPrediction(nn.Module):
         if len(invalid_params) > 0:
             print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
 
-    def build_model(self):
+    def build_network(self, hyperparams = None):
+        if hyperparams is not None:
+            self.from_hyperparams(hyperparams)
+            
         layers = []
         mid_layer = (self.depth-1) / 2
         layer_in = self.input_size
@@ -294,7 +375,7 @@ class TCNPointingPrediction(nn.Module):
         self._built = True
 
 
-    def __init__(self, output_distribution, gap_fill_log_file, dropout=0.2, device="cuda", **kwargs):
+    def __init__(self, output_distribution, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
         self._built = False
         self.name = "TCN"
@@ -329,130 +410,17 @@ class TCNPointingPrediction(nn.Module):
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
 
+### Training - Should be able to extract to core model tuning script
 
-### Logic
-def negative_log_likelihood_loss(observations, dists):
+## Training Util
+def negative_log_likelihood_loss(dists, observations):
     return -dists.log_prob(observations).sum()
 
-def main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args):
-    print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
-
-    trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
-    gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
-
-    data_cache = OrderedDict()
-    # TODO: We want to ignore any left handed pointing trials (since all data is mirrored, all trials have a right handed copy), then we can just train on the pointing hand, torso, and head features, reducing model input and hopefully complexity. Otherwise it needs to estimate direction with both hands.
-    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, exclude = lambda key, _: "mirror" in key)
-    # with Progress() as p_bar:
-    #     c_task = p_bar.add_task(f"Initialising data cache", total=len(trials))
-    #     for trial_key, (trial_file, trial_annotations) in trials.items():
-    #         df = pd.read_csv(trial_file)
-    #         if df is None:
-    #             print(f"Unable to locate trial: {trial_key}")
-    #             continue
-    #         data_cache[trial_key] = df.copy(deep=True)
-    #         p_bar.advance(c_task)
-
-    model = None
-    output_distribution = args.distribution
-    match architecture:
-        case "LSTM":
-            model = LSTMPointingPrediction(output_distribution)
-        case "TCN":
-            model = TCNPointingPrediction(output_distribution)
-    
-    if not skip_training and checkpoint_path is None:
-        hyperparams, model = hyperparam_grid_search(model, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache, trials = trials)
-    
-    input_features = hyperparams.get("input_features", input_features[0])
-    print(f"  | Using {len(input_features)} input features")
-    output_channels = hyperparams["output_channels"]
-    output_length = hyperparams.get("output_length", -1)
-
-    if not model.built:
-        model.from_hyperparams(hyperparams)
-        model.build_model()
-    padding = model.packed
-    nan_strategy = model.nan
-    
-    # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
-    resample = resample if resample else 1
-    dataset_builder = PointingDatasetBuilder(
-        args.training_data_dir,
-        data_cache,
-        nan_strategy,
-        lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, expected_sequence_length if architecture == "LSTM" else None, log=(trial_extraction_log_file, trial_key)), 
-        hyperparams.get("predicted_frames", -1), 
-        hyperparams.get("window_size", -1), 
-        args.cache_limit,
-        pointing_only=True,
-        sample_rate=resample,
-        trials=trials
-    )
-    with Progress() as p_bar:
-        dataset = dataset_builder.build(progress_bar=p_bar)
-
-    # nan_frame_count = 0
-    # frame_count = 0
-    # padded_trials = 0
-    # nan_feature_counts = {}
-    # with Progress() as p_bar:
-    #     c_task = p_bar.add_task(f"Checking Dataset data dropout", total=len(dataset))
-    #     for i in range(len(dataset)):
-    #         td, tlabels, seq_length, annotations = dataset[i]
-    #         features = input_features
-    #         nan_cells = np.isnan(td)
-    #         nan_frames = np.any(nan_cells, axis = 0)
-    #         if seq_length != td.shape[0]:
-    #             print(f"Trial sequence length shorter than expected length, padded with {td.shape[0] - seq_length} frames.")
-    #             padded_trials += 1
-    #         if np.any(nan_frames):
-    #             nan_frame_count += np.sum(nan_frames)
-    #             frame_count += td.shape[0]
-    #             for fidx, feature in enumerate(features):
-    #                 if np.any(nan_cells[:, fidx]):
-    #                     nf = nan_feature_counts.get(feature, (0,0))
-    #                     new_tot = nf[1] + td.shape[0]
-    #                     avg = ((nf[0]*nf[1]) + np.sum(nan_cells[:, fidx])) / new_tot
-    #                     nan_feature_counts[feature] = (avg, new_tot)
-    #         p_bar.update(c_task, advance=1)
-    
-    # if frame_count == 0:
-    #     frame_count = 1
-    # print(f"Missing Data Analysis | Padded Trials: {padded_trials} ({padded_trials/len(dataset):.5f}%), NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%, NaN Frame Percentage by Feature:\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
-    # exit()
-
-    # we want to ensure that data is stratified such that we have the same ratio of trials from each provided dataset within the subsets and the same ratio of behaviours.
-    train_indices, validation_indices, test_indices = dataset.tvt_split_dataset(0.8, 0.8, [
-        lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
-        lambda a: a[PointingDatasetBuilder.DATASET_ID],
-        # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
-    ])
-
-    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
-    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
-    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
-
-    print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])))
-    # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
-
-    if checkpoint_path is not None:
-        model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
-
-    loss = negative_log_likelihood_loss if args.distribution else torch.nn.MSELoss()
-    optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-
-    epoch_count = 100
-
-    if not skip_training:
-        _, output_dir = train_model(model, (train_loader, validation_loader), loss, optimiser, checkpoint_dir, padding, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir)
-    else:
-        output_dir = dirname(checkpoint_path)
-        print("  | Skipping model training")
-
+def test_model(model, test_dataset, padding, loss_function):
+    model.eval()
+                
     hipfire_eval = {
-        "PREDICTION": [],
-        "ACTUAL": []
+        "LOSS": [],
     }
     proximal_eval = {
         "PREDICTION": [],
@@ -462,42 +430,32 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
         "PREDICTION": [],
         "ACTUAL": []
     }
-    
     cm = {
         "PREDICTION": [],
         "ACTUAL": []
     }
-
-    model.eval()
-    average_test_loss = 1_000_000
-    running_tloss = 0
+    
+    # Can probably extract this
     with torch.no_grad(), Progress() as p_bar:
-        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
+        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_dataset))
 
-        for i, tdata in enumerate(test_loader):
+        for i, tdata in enumerate(test_dataset):
             tinputs, tlabels, tseq_lengths, annotations = tdata
             tinputs = tinputs.to("cuda:0")
             tlabels = tlabels.to("cuda:0")
 
             if padding:
                 toutputs = model(tinputs, tseq_lengths)
-            else:
-                toutputs = model(tinputs)
-
-            # excluding padded frames from loss calc if needed (derived from copilot generated code) and deriving labels for behaviour confusion matrices
-            if padding:
                 toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
                 tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
                 toutputs_list = torch.argmax(toutputs.to("cpu"), dim=1).numpy().tolist()
                 tlabels_list = tlabels.to("cpu").numpy().tolist()
             else:
-                tlabels = tlabels.view(-1)
+                toutputs = model(tinputs)
                 toutputs = toutputs.view(-1, toutputs.size(-1))
+                tlabels = tlabels.view(-1)
                 toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
                 tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
-            tloss = loss(toutputs, tlabels)
-            running_tloss += tloss
-            
             match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:
                 case "OUTSTRETCHED":
                     outstretched_eval["ACTUAL"].extend(tlabels_list)
@@ -510,17 +468,206 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
                     hipfire_eval["PREDICTION"].extend(toutputs_list)
             cm["ACTUAL"].extend(tlabels_list)
             cm["PREDICTION"].extend(toutputs_list)
+            with open(join(model_tuning_dir, f'CVLoss.csv'), 'a') as validation_logs:
+                cv_loss = loss_function(tlabels_list, toutputs_list)
+                validation_logs.write(f"{grid_name},E{i},{cv_loss:.6f}\n")
+            p_bar.advance(t_task)
+        plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, None, None, model_tuning_dir)
 
-            running_tloss += tloss
-            p_bar.advance(t_task, advance=1)
+## Parameter Tuning
+def halving_random_parameter_search(
+    model, training_data_dirs, input_feature_lists, output_features, expected_trial_length,
+    sample_rate, checkpoint_dir, cache_limit, 
+    trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, epsilon=5e-3
+):
+    model_tuning_dir = join(checkpoint_dir, "Tuning")
+    if not isdir(model_tuning_dir):
+        mkdir(model_tuning_dir)
+    feature_processing_log_file = join(model_tuning_dir, "trial_extraction_logs.tsv")
+    gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs.tsv")
+    dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames"])
+    
+    def calculate_budget(sample_count):
+        final_training_budget = int(len(trials) * max_dataset_ratio)
+        budget = [(final_training_budget, max_epoch_count)]
+        for _ in range(2, np.floor(np.log2(sample_count))+1):
+            budget.append((int(budget[-1][0] / 1.5), max_epoch_count))
 
-    average_test_loss = running_tloss / (i+1)
-    print(f"    | Loss - test: {average_test_loss:.6f}")
+        return budget
 
-    batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
-    validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
-    plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, batch_losses, validation_losses, output_dir)
+    # TODO: potentially adjust budget to produce dataset size and epoch count pairs, rather than just halving the dataset size
+    #   We can then limit to only 25% of data, but just increase epoch count after certain point, ensuring a minimum 5% dataset count.
+    def sample_hyperparameters():
+        # sort functions for ordering the samples to reduce dataset reloading
+        def input_feature_sort(sample): # for lstms (don't use windows)
+            return len(sample["input_features"])
+        def input_output_feature_sort(sample): # for tcns (require window input and output)
+            return (input_feature_sort(sample), sample["window_size"], sample["predicted_frames"])
 
+        parameter_grid = model.get_hyperparameter_grid(input_feature_lists, expected_trial_length, sample_rate)
+        
+        if halving_rounds < 1:
+            halving_rounds = 1
+        
+        # Get Samples:
+        samples = set()
+        initial_sample_count = 2^halving_rounds
+        for _ in range(initial_sample_count):
+            grid_sample = {}
+            
+            # due to some parameters being dependent on others (such as output frames being limited by input size) we run linearly
+            for parameter, parameter_sampler in parameter_grid:
+                grid_sample[parameter] = parameter_sampler(grid_sample)
+
+            samples.add(grid_sample.copy())
+        
+        # Calculate Budget
+        budget = calculate_budget(len(samples))
+
+        # sample (params, loss), budget
+        return sorted(list(samples), input_output_feature_sort if "predicted_frames" in samples[0] else input_feature_sort), budget
+    
+    # for a given grid of samples, run leave n out cross validation for each sample
+    def search_halving_grid(grid, sample_indices, halving_iteration, dataset_limit, epoch_count):
+        previous_hp = {}
+        dataset = None
+        grid_name = f"{halving_iteration}-halving"
+        halving_logs_path = join(checkpoint_dir, f"{grid_name}.log")
+        last_grid_idx = 0
+        best_loss = 1_00_000
+        hpg_logs = []
+
+        if isfile(halving_logs_path):
+            hpg_logs = pd.read_csv(halving_logs_path, names=["parameter_idx", "vloss"])
+            best_loss = np.nanmin(hpg_logs["vloss"].values)
+            last_grid_idx = hpg_logs.shape[0]
+            hpg_logs = hpg_logs.values.tolist()
+            print(f"    | {grid_name} processing previously attempted ({last_grid_idx} iteration/s)")
+
+        for hpg_idx in sample_indices[last_grid_idx:]:
+            hp = grid[hpg_idx]
+            print(f"    | HyperParams-{hpg_idx}")
+            padding = model.packed
+            nan_strategy = model.nan_strategy(hp["input_features"], output_features, gap_filling_log_file, expected_trial_length)
+            loss_function = model.loss
+
+            # Avoid reloading the cached data if the dataset i/o hasn't changed.
+            different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
+            if len(different_params) > 0:
+                data_cache = OrderedDict()
+                dataset = PointingDatasetBuilder(
+                    training_data_dirs, 
+                    data_cache,
+                    nan_strategy(hp["input_features"]),
+                    lambda df, trial_key: get_features(df, hp["input_features"], output_features, hp.get("window_size", None), log=(feature_processing_log_file, trial_key)), 
+                    hp.get("predicted_frames", -1), 
+                    hp.get("window_size", -1),
+                    cache_limit,
+                    pointing_only=True,
+                    sample_rate=sample_rate,
+                    trials=trials
+                )
+                print(f"    | Building Dataset with new parameters.")
+                
+                with Progress() as p_bar:
+                    dataset = dataset.build(progress_bar=p_bar)
+            else:
+                print(f"    | Reusing dataset as no relevant parameters adjusted.")
+            previous_hp = {**hp}
+
+            print(f"    | Splitting Dataset for Leave N Out Cross Validation.")
+            cv_folds = dataset.cv_split_dataset(
+                3, 
+                [lambda a: a[PointingDatasetBuilder.CLUSTER]], 
+                (dataset_limit, [lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1], lambda a: a[PointingDatasetBuilder.DATASET_ID]])
+            )
+
+            cv_losses = []
+            for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
+                print(f"    |\n    | Leave N Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})\n      | {fields}")
+                # update the model to use the new parameters
+                model.from_hyperparams(hp)
+                model.build_network()
+                optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
+                train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
+                validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
+                
+                v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss_function, optimiser, None, padding, epoch_count, epsilon = epsilon, patience=3)
+                cv_losses.append(v_loss)
+            avg_cv_loss = np.nanmean(cv_losses)
+            hpg_logs.append([hpg_idx, avg_cv_loss])
+            with open(halving_logs_path, 'a') as hpg_log_file:
+                hpg_log_file.write(f"{hpg_idx},{avg_cv_loss}\n")
+
+            if avg_cv_loss < best_loss:
+                print(f"    | New Optimal {grid_name} Identified (Last Best: {best_loss:.4f} Vs New Best: {avg_cv_loss:.4f})")
+                                
+                feature_file  = join(checkpoint_dir, f"{grid_name}.json")
+                with open(feature_file , 'w') as hpf:
+                    json.dump(hyperparams, hpf)
+        
+        return hpg_logs
+
+    hyperparams_path = join(checkpoint_dir, "hyperparams.json")
+    hpg_path = join(checkpoint_dir, "hyperparam_grid.json")
+
+    # check to see if this has already been performed, e.g. if resuming from a terminated session
+    if isfile(hyperparams_path):
+        hyperparams = None
+        try:
+            with open(hyperparams_path, 'r') as hyperparams_file:
+                hyperparams = json.load(hyperparams_file)
+        except Exception as e:
+            print(f"Failed to load hyperparams from: {hyperparams_path} - {''.join(traceback.format_exception(e))}")
+        if hyperparams is not None:
+            print(f"Skipping as hyperparameters already tuned - {hyperparams_path}")
+            model.from_hyperparameters(hyperparams)
+            model.build_network()
+            return hyperparams, model
+        
+    samples = None
+    if isfile(hpg_path):
+        with open(hpg_path, 'r') as hpg_file:
+            print(f"Loading previous parameter samples from: {hpg_path}")
+            samples = json.load(hpg_file)
+            budget = calculate_budget(len(samples))
+    
+    if samples is not None:
+        print(f"No previous samples found/loaded, generating parameter samples: {halving_rounds}")
+        samples, budget = sample_hyperparameters()
+        with open(hpg_path, 'w') as hpg_file:
+            json.dump(samples, hpg_file, cls=core.json_serialize)
+    
+    sample_indices = [i for i in range(len(samples))]
+    halving_losses = {k: [] for k in sample_indices}
+    for idx, (dataset_size, epoch_count) in enumerate(budget):#
+        if len(sample_indices) < 2:
+            print(f"Somehow ended-up with only one sample, skipping halving iteration {idx}")
+            break
+        cv_losses = search_halving_grid(samples, sample_indices, idx, dataset_size, epoch_count)
+        for k, cv in cv_losses:
+            halving_losses[k].append(cv)
+
+        cv_losses = sorted(cv_losses, lambda x: x[1])
+        top_half = cv_losses[:len(cv_losses) // 2]
+        print(f"Next half: {top_half}")
+        sample_indices = [l[0] for l in top_half]
+
+    plot_halving_loss(len(budget), halving_losses, model_tuning_dir)
+    
+    best_parameter_sample = samples[sample_indices[0]]
+    print(f"Halving Random Grid Search parameter tuning found the below parameters with loss: {halving_losses[sample_indices[0]][-1]}")
+    for k, v in best_parameter_sample.items():
+        if k == "input_features":
+            print(f"\t | {k} - {len(v)} features")
+        else:
+            print(f"\t | {k} - {v}")
+    
+    return best_parameter_sample
+        
+    
+
+## Training Loops
 def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, padded_data=False):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
@@ -677,12 +824,8 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
 
     return best_vloss, checkpoint_dir
 
-####  Data loading and pre-processing  ####
-def save_logs(log, level, msg):
-    if log is not None:
-        with open(log[0], 'a') as gap_fill_logs:
-            gap_fill_logs.write(f"{level}\t{log[1]}\t{msg}\n")
 
+### Dataset Util - Should be able to extract to core model tuning script
 def pad(df, expected_sequence_length, axis=0, columns=None, dtype=np.float32):
         padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
         padding.fill(0.)
@@ -794,300 +937,198 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
-# TODO: Adjust to a randomly sampled Halving grid search.
-#  1. Sample across randomly sampled points (defined by n_samples), where model params are given as distributions.
-#  2. train initially on small subset of data (say 5%)
-#  3. select top 50% of feature selections, based on cross validation loss
-#  4. rerun with current half of selections on twice the data
-#  5. repeat until final feature
-#  6. May want to limit epochs, as may run indefinately...
-def hyperparam_grid_search(model_builder, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, trials=None, epsilon=5e-3):
-    # ensure meta-param gridsearch is consistent between runs if using randomly sampled data
-    prng = np.random.RandomState(314159)
-    model_tuning_dir = join(checkpoint_dir, "Tuning")
-    if not isdir(model_tuning_dir):
-        mkdir(model_tuning_dir)
-    feature_processing_log_file = join(model_tuning_dir, "trial_extraction_logs.tsv")
-    gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs.tsv")
-    dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames"])
+### Program Setup and Start
+def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input_feature_lists, output_features, skip_training, checkpoint_path, args):
+    print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
 
-    # TODO
-    # - Calc samples
-    # - determine budget (e.g. how much limit should increase, how many epochs, etc)
-    # - update logging and tracking for halving
+    trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
+    gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
 
+    # TODO: We want to ignore any left handed pointing trials (since all data is mirrored, all trials have a right handed copy), then we can just train on the pointing hand, torso, and head features, reducing model input and hopefully complexity. Otherwise it needs to estimate direction with both hands.
+    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, exclude = lambda key, _: "mirror" in key)
 
-    def search_grid(grid, last_grid_idx, best_loss, default_hyperparams, grid_name, limit):
-        hyperparams = None
-        optimal_model = None
-        previous_hp = {}
-        dataset = None
-        for hpg_idx, hp in enumerate(grid[last_grid_idx:]):
-            # try:
-                hp = hp | default_hyperparams
-                if "predict_last_frame" in hp and hp["predict_last_frame"]:
-                    hp["predicted_frames"] = hp["window_size"] - hp["window_overlap"]
-                elif "predicted_frames" in hp:
-                    del hp["predicted_frames"]
-                print(f"    | HyperParams-{hpg_idx}: {hp}")
-                different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
-                if len(different_params) > 0:
-                    resample = dataset_args.resample if dataset_args.resample else 1
-                    dataset = PointingDatasetBuilder(
-                        dataset_args.training_data_dir, 
-                        cache,
-                        nan_strategy(hp["input_features"]),
-                        lambda df, trial_key: get_features(df, hp["input_features"], output_features, expected_sequence_length if nan_strategy == "LSTM" else None, log=(feature_processing_log_file, trial_key)), 
-                        hp.get("predicted_frames", -1), 
-                        hp.get("window_size", -1),
-                        dataset_args.cache_limit,
-                        pointing_only=True,
-                        sample_rate=resample,
-                        trials = trials
-                    )
-                    print(f"    | Building Dataset with new parameters.")
-                    
-                    with Progress() as p_bar:
-                        dataset = dataset.build(progress_bar=p_bar)
-                else:
-                    print(f"    | Reusing dataset as no relevant parameters adjusted.")
-                previous_hp = {**hp}
-
-                # grab half the dataset, ensuring we keep trials which belong to important / undersampled gestures, then perform leave p out cross validation (creating folds of train-validate data wherein a subset of participants and targets are omitted).
-                
-                print(f"    | Splitting Dataset (50:50) for Cross Validation.")
-                cv_folds = dataset.cv_split_dataset(
-                    4, 
-                    [lambda a: a[PointingDatasetBuilder.CLUSTER]], 
-                    (limit, [lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1], lambda a: a[PointingDatasetBuilder.DATASET_ID]])
-                )
-
-                # We want 2 folds, but doing so will result in training set having about a third the size of the validation set, since removing multiple independent groups, e.g. participant and target.
-                # So we instead generate 4 folds, which should be more reasonable in terms of distribution, and then just run the first 2.
-                # cv_folds = cv_folds[:2]
-
-                cv_loss = []
-                for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
-                    print(f"    |\n    | Leave P Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})\n      | {fields}")
-
-                    model = make_model(hp)
-                    optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-                    train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
-                    validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices))
-
-                    v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss, optimiser, None, padding, epoch_count, epsilon = epsilon, patience=3)
-                    cv_loss.append(v_loss)
-                avg_cv_loss = np.nanmean(cv_loss)
-                with open(join(checkpoint_dir, f"{grid_name}_grid.log"), 'a') as hpg_log:
-                    hpg_log.write(f"{hpg_idx},{avg_cv_loss}\n")
-
-                if avg_cv_loss < best_loss:
-                    print(f"    | New Optimal {grid_name} Identified (Last Best: {best_loss:.4f} Vs New Best: {avg_cv_loss:.4f})")
-                    best_loss = avg_cv_loss
-                    optimal_model = model
-                    optimal_model.eval()
-                    
-                    hipfire_eval = {
-                        "PREDICTION": [],
-                        "ACTUAL": []
-                    }
-                    proximal_eval = {
-                        "PREDICTION": [],
-                        "ACTUAL": []
-                    }
-                    outstretched_eval = {
-                        "PREDICTION": [],
-                        "ACTUAL": []
-                    }
-                    cm = {
-                        "PREDICTION": [],
-                        "ACTUAL": []
-                    }
-                    
-                    with torch.no_grad(), Progress() as p_bar:
-                        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(validate_dataset))
-
-                        for i, tdata in enumerate(validate_dataset):
-                            tinputs, tlabels, tseq_lengths, annotations = tdata
-                            tinputs = tinputs.to("cuda:0")
-                            tlabels = tlabels.to("cuda:0")
-
-                            if padding:
-                                toutputs = model(tinputs, tseq_lengths)
-                                toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
-                                tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
-                                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=1).numpy().tolist()
-                                tlabels_list = tlabels.to("cpu").numpy().tolist()
-                            else:
-                                toutputs = model(tinputs)
-                                toutputs = toutputs.view(-1, toutputs.size(-1))
-                                tlabels = tlabels.view(-1)
-                                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
-                                tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
-                            match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:
-                                case "OUTSTRETCHED":
-                                    outstretched_eval["ACTUAL"].extend(tlabels_list)
-                                    outstretched_eval["PREDICTION"].extend(toutputs_list)
-                                case "PROXIMAL":
-                                    proximal_eval["ACTUAL"].extend(tlabels_list)
-                                    proximal_eval["PREDICTION"].extend(toutputs_list)
-                                case "HIP-FIRE":
-                                    hipfire_eval["ACTUAL"].extend(tlabels_list)
-                                    hipfire_eval["PREDICTION"].extend(toutputs_list)
-                            cm["ACTUAL"].extend(tlabels_list)
-                            cm["PREDICTION"].extend(toutputs_list)
-                            with open(join(model_tuning_dir, f'VRMSLE.csv'), 'a') as validation_logs:
-                                rmsle = root_mean_squared_log_error(tlabels_list, toutputs_list)
-                                validation_logs.write(f"{grid_name},E{i},{rmsle:.6f}\n")
-                            p_bar.advance(t_task)
-                        plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, None, None, model_tuning_dir)
-                    hyperparams = {k: v for k, v in hp.items()}
-                    feature_file  = join(checkpoint_dir, f"{grid_name}.json")
-                    with open(feature_file , 'w') as hpf:
-                        json.dump(hyperparams, hpf)
-            # except Exception as e:
-            #     print(f"    | Failed to process current hyperparameters due to {e}")
-        return hyperparams, optimal_model
-
-    # meta_params
-    epoch_count = 10
-    hyperparams = {}
-    default_hyperparams = {}
+    model = None
+    output_distribution = args.distribution
+    match architecture:
+        case "LSTM":
+            model = LSTMPointingPrediction(output_distribution)
+        case "TCN":
+            model = TCNPointingPrediction(output_distribution)
     
+    # Perform parameter tuning, or load last hyper_params.
+    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, trials, args.batch_size, args.halving_rounds, args.halving_ratio, args.halving_epochs)
     
-    loss = torch.nn.MSELoss()
-    default_hyperparams["output_channels"] = len(output_features)
-        
-    hyperparam_grid, padding, nan_strategy, make_model = model_builder
+    input_features = hyperparams.get("input_features", input_feature_lists[0])
+    print(f"  | Using {len(input_features)} input features")
+
+    if not model.built:
+        model.from_hyperparams(hyperparams)
+        model.build_network()
+    padding = model.packed
+    nan_strategy = model.nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length)
     
-    best_validation_loss = 1_000_000
-    last_grid_idx=0
-    hyperparams_file = join(checkpoint_dir, "hyperparams.json")
-    hpg_file = join(checkpoint_dir, "hyperparam_grid.json")
+    # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
+    sample_rate = sample_rate if sample_rate else 1
+    data_cache = OrderedDict()
+    dataset_builder = PointingDatasetBuilder(
+        args.training_data_dir,
+        data_cache,
+        nan_strategy,
+        lambda df, trial_key: get_features(df, input_features, output_features, model.window_size, log=(trial_extraction_log_file, trial_key)), 
+        hyperparams.get("predicted_frames", -1), 
+        hyperparams.get("window_size", -1), 
+        args.cache_limit,
+        pointing_only=True,
+        sample_rate=sample_rate,
+        trials=trials
+    )
+    with Progress() as p_bar:
+        dataset = dataset_builder.build(progress_bar=p_bar)
+
+    # nan_frame_count = 0
+    # frame_count = 0
+    # padded_trials = 0
+    # nan_feature_counts = {}
+    # with Progress() as p_bar:
+    #     c_task = p_bar.add_task(f"Checking Dataset data dropout", total=len(dataset))
+    #     for i in range(len(dataset)):
+    #         td, tlabels, seq_length, annotations = dataset[i]
+    #         features = input_features
+    #         nan_cells = np.isnan(td)
+    #         nan_frames = np.any(nan_cells, axis = 0)
+    #         if seq_length != td.shape[0]:
+    #             print(f"Trial sequence length shorter than expected length, padded with {td.shape[0] - seq_length} frames.")
+    #             padded_trials += 1
+    #         if np.any(nan_frames):
+    #             nan_frame_count += np.sum(nan_frames)
+    #             frame_count += td.shape[0]
+    #             for fidx, feature in enumerate(features):
+    #                 if np.any(nan_cells[:, fidx]):
+    #                     nf = nan_feature_counts.get(feature, (0,0))
+    #                     new_tot = nf[1] + td.shape[0]
+    #                     avg = ((nf[0]*nf[1]) + np.sum(nan_cells[:, fidx])) / new_tot
+    #                     nan_feature_counts[feature] = (avg, new_tot)
+    #         p_bar.update(c_task, advance=1)
     
-    if isfile(hpg_file):
-        hyperparam_grid = {}
-        with open(hpg_file, 'r') as hpg_json:
-            hyperparam_grid = json.load(hpg_json)
+    # if frame_count == 0:
+    #     frame_count = 1
+    # print(f"Missing Data Analysis | Padded Trials: {padded_trials} ({padded_trials/len(dataset):.5f}%), NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%, NaN Frame Percentage by Feature:\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
+    # exit()
+
+    # we want to ensure that data is stratified such that we have the same ratio of trials from each provided dataset within the subsets and the same ratio of behaviours.
+    train_indices, validation_indices, test_indices = dataset.tvt_split_dataset(0.8, 0.8, [
+        lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
+        lambda a: a[PointingDatasetBuilder.DATASET_ID],
+        # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
+    ])
+
+    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
+    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
+    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
+
+    print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v if k != "input_features" else len(v)}' for k, v in hyperparams.items()])))
+    # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
+
+    if checkpoint_path is not None:
+        model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
+
+    loss = model.loss
+    optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
+
+    epoch_count = 100
+
+    if not skip_training:
+        _, output_dir = train_model(model, (train_loader, validation_loader), loss, optimiser, checkpoint_dir, padding, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir)
     else:
-        with open(hpg_file, 'w') as hpg_json:
-            json.dump(hyperparam_grid, hpg_json, cls=core.json_serialize)
+        output_dir = dirname(checkpoint_path)
+        print("  | Skipping model training")
 
-    # We want to process the input features first with the simplest model before proceeding to refine a more complicated model.
-    feature_grid = [dict(zip(hyperparam_grid.keys(), v)) for v in product(hyperparam_grid["input_features"], *[[v[-1]] for k, v in hyperparam_grid.items() if k != "input_features"])]
-    print(f"  | Performing Feature Optimisation (n={len(feature_grid)})")
-    oif, _ = search_grid(feature_grid, last_grid_idx, best_validation_loss, default_hyperparams, "features")
-    if oif is not None:
-        optimal_input_features = oif["input_features"]
-
-    if isfile(hyperparams_file):
-        with open(hyperparams_file, 'r') as f_file:
-            processed_parameters = json.load(f_file)
-        print(f"  | Previous Processed Parameters Loaded: {processed_parameters}")
-    else:
-        processed_parameters = { "input_features": optimal_input_features }
-        with open(hyperparams_file, 'w') as f_file:
-            json.dump(processed_parameters, f_file)
-
-    # Linear search
-    print("  | Performing Linear Search Hyper-parameter Optimisation For Remaining Features")
-    final_model = None
-    for parameter_key in hyperparam_grid.keys():
-        if parameter_key in processed_parameters:
-            print(f"  | {parameter_key} already processed ({processed_parameters[parameter_key]}), skipping...")
-            continue
-
-        hpg_log_file = join(checkpoint_dir, f"{parameter_key}_grid.log")
-        current_parameter = hyperparam_grid[parameter_key]
-        unprocessed_parameters = {k: v[0] for k, v in hyperparam_grid.items() if k != parameter_key and k not in processed_parameters}
-        if len(current_parameter) < 2:
-            processed_parameters[parameter_key] = current_parameter[0].copy()
-            print(f"    | {parameter_key} only has one option, skipping and defaulting to: {processed_parameters[parameter_key]}")
-            continue
-
-        print(f"  | Performing Hyper-parameter Optimisation for {parameter_key} (n={len(current_parameter)})")
-        if isfile(hpg_log_file):
-            hpg_logs = pd.read_csv(hpg_log_file, index_col=0, names=["vloss"])["vloss"].values
-            best_validation_loss = np.nanmin(hpg_logs)
-            last_grid_idx = hpg_logs.shape[0]
-            print(f"    | {parameter_key} processing previously attempted ({last_grid_idx} interation/s)")
-        else:
-            best_validation_loss = 1_000_000
-            last_grid_idx = 0
-        
-        print(f"  | Performing Hyper-parameter Optimisation for {parameter_key} (n={len(current_parameter)})")
-        current_grid = [processed_parameters | unprocessed_parameters | {parameter_key: v} for v in current_parameter]
-        if last_grid_idx == len(current_grid):
-            optimal_feature_params = join(checkpoint_dir, f"{parameter_key}.json")
-            print(f"    | {parameter_key} previously processed but not saved. Fetching optimal value from: {optimal_feature_params}")
-            with open(optimal_feature_params, 'r') as optimal_feature_file:
-                optimal_feature_value = json.load(optimal_feature_file)
-                processed_parameters[parameter_key] = optimal_feature_value[parameter_key]
-                print(f"    | Setting {parameter_key} to loaded optimal value: {processed_parameters[parameter_key]}")
-            continue
-
-        hp, final_model = search_grid(current_grid, last_grid_idx, best_validation_loss, default_hyperparams, parameter_key)
-        if hp is not None:
-            processed_parameters[parameter_key] = hp[parameter_key]
-        else:
-            processed_parameters[parameter_key] = hyperparam_grid[parameter_key][0]
-            print(f"    | Unable to find optimal value for model parameter '{parameter_key}', setting to default: {processed_parameters[parameter_key]}.")
-
-        with open(hyperparams_file, 'w') as f_file:
-            json.dump(processed_parameters, f_file)
-
-    return processed_parameters, final_model
-
-def plot_stats(cms, tloss, vloss, output_dir):
-    ## Plotting confusion matrix
-    cols = len(cms)
-    if tloss is not None and vloss is not None:
-        cols += 2
-
-    fig, axes = plt.subplots(ncols=cols, figsize=(16,9))
-    fig.suptitle("Model Performance")
+    hipfire_eval = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
+    proximal_eval = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
+    outstretched_eval = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
     
-    for i, k in enumerate(cms.keys()):
-        err = root_mean_squared_log_error(cms[k]["ACTUAL"], cms[k]["PREDICTION"])
-        axes[i].text(0, 0, f"{err}mm(log)", size="large")
-        axes[i].set_title(f"{k} Root Mean Squared Log Error")
+    cm = {
+        "PREDICTION": [],
+        "ACTUAL": []
+    }
 
-    fig.savefig(join(output_dir, f"ModelErrors.png"))
+    model.eval()
+    average_test_loss = 1_000_000
+    running_tloss = 0
+    with torch.no_grad(), Progress() as p_bar:
+        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
 
-    if tloss is not None and vloss is not None:
-        # tloss = tloss.groupby("Epoch")
-        batch_count = tloss["Batch"].unique().shape[0]
-        tloss["Label"] = tloss.apply(lambda row: row["Batch"]+(int(row["Epoch"][1:])*(batch_count*100)), axis=1).values
-        # for e, l in tloss:
-        #     batches.append(np.array([f"{e}_{b}" for b in l["Batch"].values.tolist()]))
-        #     losses.append(l["Loss"].values)
-        #     if batch_count == 0:
-        #         batch_count = l.shape[0]
-        # batches = np.concatenate(batches)
-        # losses = np.concatenate(losses)
-        # print(batches, losses)
-        axes[cols-2].plot(tloss["Label"].values, tloss["Loss"].values)
-        axes[cols-2].set_title(f"Training loss per 100 batches (n={batch_count} per epoch)")
-        axes[cols-2].set_xlabel("Batch")
-        axes[cols-2].set_ylabel("Loss")
+        for i, tdata in enumerate(test_loader):
+            tinputs, tlabels, tseq_lengths, annotations = tdata
+            tinputs = tinputs.to("cuda:0")
+            tlabels = tlabels.to("cuda:0")
 
-        axes[cols-1].plot(vloss["Epoch"].values, vloss["Loss"])
-        axes[cols-1].set_title("Validation loss per Epoch")
-        axes[cols-1].set_xlabel("Epoch")
-        axes[cols-1].set_ylabel("Loss")
-    fig.savefig(join(output_dir, f"Losses.png"))
-    plt.close(fig)
+            if padding:
+                toutputs = model(tinputs, tseq_lengths)
+            else:
+                toutputs = model(tinputs)
+
+            # excluding padded frames from loss calc if needed (derived from copilot generated code) and deriving labels for behaviour confusion matrices
+            if padding:
+                toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
+                tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
+                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=1).numpy().tolist()
+                tlabels_list = tlabels.to("cpu").numpy().tolist()
+            else:
+                tlabels = tlabels.view(-1)
+                toutputs = toutputs.view(-1, toutputs.size(-1))
+                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
+                tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
+            tloss = loss(toutputs, tlabels)
+            running_tloss += tloss
+            
+            match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:
+                case "OUTSTRETCHED":
+                    outstretched_eval["ACTUAL"].extend(tlabels_list)
+                    outstretched_eval["PREDICTION"].extend(toutputs_list)
+                case "PROXIMAL":
+                    proximal_eval["ACTUAL"].extend(tlabels_list)
+                    proximal_eval["PREDICTION"].extend(toutputs_list)
+                case "HIP-FIRE":
+                    hipfire_eval["ACTUAL"].extend(tlabels_list)
+                    hipfire_eval["PREDICTION"].extend(toutputs_list)
+            cm["ACTUAL"].extend(tlabels_list)
+            cm["PREDICTION"].extend(toutputs_list)
+
+            running_tloss += tloss
+            p_bar.advance(t_task, advance=1)
+
+    average_test_loss = running_tloss / (i+1)
+    print(f"    | Loss - test: {average_test_loss:.6f}")
+
+    batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
+    validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
+    plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, batch_losses, validation_losses, output_dir)
 
 def process_args():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
-    parser.add_argument("-d", "--training_data_dir",        type=Path, nargs="+",     help="Path to directory containing training data.")
-    parser.add_argument("-i", "--input_features",           type=Path, nargs="?",   help="Path to file containing list of input features",  default=None)
-    parser.add_argument("-o", "--output_features",          type=Path, nargs="?",   help="Path to file containing list of output features", default=None)
+    parser.add_argument("-d", "--training_data_dir",        type=Path, nargs="+",   help="Path to directory containing training data.")
+    parser.add_argument("-i", "--input_features",           type=Path, nargs="+",   help="Paths to files containing input features",        default=None)
+    parser.add_argument("-o", "--output_features",          type=Path, nargs="?",   help="Path to file containing output features",         default=None)
     parser.add_argument("-e", "--export_dir",               type=Path, nargs="?",   help="Path to directory to save checkpoints",           default=None)
     parser.add_argument("-s", "--split",                    type=int,  nargs="?",   help="Percentage of trials for training.",              default=80)
     parser.add_argument("-c", "--cache_limit",              type=int,               help="Size of cache for trial data.",                   default=1024)
     parser.add_argument("-b", "--batch_size",               type=int,               help="Size of batches for training",                    default=128)
     parser.add_argument("-r", "--resample",                 type=int,  nargs="?",   help="Factor with which to downsample data.",           default=None)
+    parser.add_argument("--training_epochs",                type=int,  nargs="?",   help="How many epochs to train for",                    default=100)
+    parser.add_argument("--halving_rounds",                 type=int,  nargs="?",   help="How many halving rounds to run during parameter optimisation.",           default=5)
+    parser.add_argument("--halving_ratio",                  type=float,nargs="?",   help="How much of the dataset to use during parameter tuning",           default=0.4)
+    parser.add_argument("--halving_epochs",                 type=int,  nargs="?",   help="How many epochs during parameter tuning",         default=10)
+    parser.add_argument("--learning_rate",                  type=float,nargs="?",   help="Learning rate for model training",                default=0.01)
     parser.add_argument("-1", "--predict_last_frame_only",                          help="Model predict last frame only?",                  default=False, action='store_const', const=True)
     parser.add_argument("--lstm",                                                   help="Use LSTM network",                                default=False, action='store_const', const=True)
     parser.add_argument("--tcn",                                                    help="Use TCN network",                                 default=False, action='store_const', const=True)
@@ -1123,19 +1164,23 @@ def process_args():
     if checkpoint_dir is not None:
         args_file = join(checkpoint_dir, "args.txt")
         args = parser.parse_args([f'@{args_file}'])
-        hyperparam_file = join(checkpoint_dir, "param.json")
-        if isfile(hyperparam_file):
-            with open(hyperparam_file, 'r') as hpf:
-                hyperparams = json.load(hpf)
 
     # if empty_model_dir:
     #     rmdir(empty_model_dir)
 
-    input_features = []
-    if args.input_features and isfile(args.input_features):
-        with open(args.input_features, 'r') as input_features_file:
-            for line in input_features_file:
-                input_features.append(line.rstrip("\n"))
+    input_feature_lists = []
+    if args.input_features:
+        for feature_list_path in args.input_features:
+            input_features = []
+            if isfile(feature_list_path):
+                with open(feature_list_path, 'r') as input_features_file:
+                    for line in input_features_file:
+                        input_features.append(line.rstrip("\n"))
+            if len(input_features) > 0:
+                input_feature_lists.append(input_features)
+    
+    if len(input_feature_lists) < 1:
+        parser.exit(1, f"Unable to locate input feature lists at given path/s: {args.input_features}")
 
     output_features = []
     if args.output_features :
@@ -1146,28 +1191,20 @@ def process_args():
         else:
             print("Unable to locate output features file")
 
-    hyperparams = {
-        "input_features": input_features,
-        "output_channels": 3,
-        "hidden_size": 16,
-        "lstm_layers": 16,
-        "fcn_layers": 2,
-        "fcn_width": 15,
-    }
-    
     if args.export_dir is None:
         print("Export dir not given.")
         parser.print_help()
         exit(1)
 
     architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
-    expected_sequence_length = 450 // args.resample if args.resample else 450
+    expected_trial_length = 450
 
     if architecture == "TCN":
-        if "Frame" in input_features:
-            input_features.remove("Frame")
-        if "Time" in input_features:
-            input_features.remove("Time")
+        for feature_list in input_feature_lists:
+            if "Frame" in feature_list:
+                feature_list.remove("Frame")
+            if "Time" in feature_list:
+                feature_list.remove("Time")
 
     if checkpoint_dir is None:
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -1176,12 +1213,12 @@ def process_args():
         with open(join(checkpoint_dir, "args.txt"), "w") as args_file:
             args_file.write('\n'.join(sys.argv[1:]))
 
-    return checkpoint_dir, args.resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, args.eval_only, checkpoint_path, args
+    return checkpoint_dir, args.resample, architecture, expected_trial_length, input_feature_lists, output_features, args.eval_only, checkpoint_path, args
 
 if __name__ == '__main__':
-    checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args = process_args()
+    checkpoint_dir, resample, architecture, expected_trial_length, input_feature_lists, output_features, skip_training, checkpoint_path, args = process_args()
     try:
-        main(checkpoint_dir, resample, architecture, expected_sequence_length, input_features, output_features, hyperparams, skip_training, checkpoint_path, args)
+        main(checkpoint_dir, resample, architecture, expected_trial_length, input_feature_lists, output_features, skip_training, checkpoint_path, args)
     except Exception as pkmn_ex:
         trace_file = join(checkpoint_dir, "err.log")
         print(f"Unexpected error encountered. Writing trace to: {trace_file}")
