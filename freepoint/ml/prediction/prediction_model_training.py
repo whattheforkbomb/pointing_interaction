@@ -15,6 +15,7 @@ import json
 import matplotlib
 matplotlib.use('agg')
 import matplotlib.pyplot as plt
+import math
 # from torchsummary import summary
 
 ## Data
@@ -167,12 +168,12 @@ class LSTMPointingPrediction(nn.Module):
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):    
         return [
             # parameter - ((sample_ranges), num_samples)
-            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists))]), 
+            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
             # "hidden_size": sorted(prng.choice(np.arange(8, 64, dtype=int), size=8, replace=False).tolist(), reverse=True),
-            ("hidden_size", lambda hp: stats.randint(8, 64)),
-            ("lstm_layers", lambda hp: stats.randint(2, 16)),
-            ("fcn_layers", lambda hp: stats.randint(2, 8)),
-            ("fcn_width", lambda hp: stats.randint(8, 128)),
+            ("hidden_size", lambda hp: stats.randint(8, 64).rvs()),
+            ("lstm_layers", lambda hp: stats.randint(2, 16).rvs()),
+            ("fcn_layers", lambda hp: stats.randint(2, 8).rvs()),
+            ("fcn_width", lambda hp: stats.randint(8, 128).rvs()),
         ]
 
     @property
@@ -183,11 +184,11 @@ class LSTMPointingPrediction(nn.Module):
     def built(self):
         return self._built
     
-    @property
-    def loss(self):
-        return negative_log_likelihood_loss if self.output_distribution else torch.nn.MSELoss()
+    def loss_func(self, labels, predictions):
+        return negative_log_likelihood_loss(labels, predictions) if self.output_distribution else torch.nn.MSELoss()(labels, predictions)
     
-    def from_hyperparams(self, **hyperparams):    
+    def from_hyperparams(self, **hyperparams):
+        self._built = False
         invalid_params = []
         for k, v in hyperparams.items():
             if k in LSTMPointingPrediction._ALLOWED_KEYS:
@@ -229,10 +230,10 @@ class LSTMPointingPrediction(nn.Module):
         self.output_window_size = -1
         self.device = device
         self.dropout = dropout
-        self.from_hyperparams({"output_distribution": output_distribution} | kwargs)
+        self.from_hyperparams(**{"output_distribution": output_distribution} | kwargs)
 
     def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
-        return lambda df, trial_key: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key)),
+        return lambda df, trial_key: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key))
         
     def forward(self, x, seq_lengths=None):
         assert self._built
@@ -307,22 +308,22 @@ class TCNPointingPrediction(nn.Module):
     _ALLOWED_KEYS = set(["input_size", "window_size", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_distribution"])
     
     @staticmethod
-    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):    
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):
         return [
             # parameter - ((sample_ranges), num_samples)
-            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists))]), 
-            ("window_size", lambda hp: stats.randint(50//sample_rate, np.min([300//sample_rate, expected_trial_length//sample_rate]))), # pick between 0.5 - 3s for window size
-            ("predicted_frames", lambda hp: stats.randint(-1, np.floor(hp["window_size"] * 0.75))), # this is dependent on the window size...
-            ("depth", lambda hp: stats.randint(2, 5)),
-            ("channel_base", lambda hp, rvs=stats.randint(6,9): 2**rvs()), #sorted([2**x for x in range(6,9)], reverse=True),
-            ("kernel_size", lambda hp: stats.randint(6, 24)),
-            ("dilation_base", lambda hp: stats.randint(2, 4)),
+            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
+            ("window_size", lambda hp: stats.randint(50//sample_rate, np.min([300//sample_rate, expected_trial_length//sample_rate])).rvs()), # pick between 0.5 - 3s for window size
+            ("predicted_frames", lambda hp: stats.randint(-1, np.floor(hp["window_size"] * 0.75)).rvs()), # this is dependent on the window size...
+            ("depth", lambda hp: stats.randint(2, 5).rvs()),
+            ("channel_base", lambda hp: 2**(stats.randint(6,9).rvs())), #sorted([2**x for x in range(6,9)], reverse=True),
+            ("kernel_size", lambda hp: stats.randint(6, 24).rvs()),
+            ("dilation_base", lambda hp: stats.randint(2, 4).rvs()),
             ("residual_blocks", lambda hp: False),
             ("one_by_one_conv", lambda hp: False)
         ]
     
     def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
-        return lambda df, trial_key: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key)),
+        return lambda df, trial_key: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key))
 
     @property
     def packed(self):
@@ -332,11 +333,11 @@ class TCNPointingPrediction(nn.Module):
     def built(self):
         return self._built
     
-    @property
-    def loss(self):
-        return negative_log_likelihood_loss if self.output_distribution else torch.nn.MSELoss()
+    def loss_func(self, labels, predictions):
+        return negative_log_likelihood_loss(labels, predictions) if self.output_distribution else torch.nn.MSELoss()(labels, predictions)
     
     def from_hyperparams(self, **hyperparams):    
+        self._built = False
         invalid_params = []
         for k, v in hyperparams.items():
             if k in LSTMPointingPrediction._ALLOWED_KEYS:
@@ -381,7 +382,7 @@ class TCNPointingPrediction(nn.Module):
         self.name = "TCN"
         self.device = device
         self.dropout = dropout
-        self.from_hyperparams({"output_distribution": output_distribution} | kwargs)
+        self.from_hyperparams(**{"output_distribution": output_distribution} | kwargs)
         
 
     def forward(self, x, features_first=False):
@@ -413,8 +414,8 @@ class TCNPointingPrediction(nn.Module):
 ### Training - Should be able to extract to core model tuning script
 
 ## Training Util
-def negative_log_likelihood_loss(dists, observations):
-    return -dists.log_prob(observations).sum()
+def negative_log_likelihood_loss(dists, labels):
+    return -dists.log_prob(labels).sum()
 
 def test_model(model, test_dataset, padding, loss_function):
     model.eval()
@@ -490,14 +491,14 @@ def halving_random_parameter_search(
     def calculate_budget(sample_count):
         final_training_budget = int(len(trials) * max_dataset_ratio)
         budget = [(final_training_budget, max_epoch_count)]
-        for _ in range(2, np.floor(np.log2(sample_count))+1):
+        for _ in range(2, math.floor(math.log2(sample_count))+1):
             budget.append((int(budget[-1][0] / 1.5), max_epoch_count))
 
         return budget
 
     # TODO: potentially adjust budget to produce dataset size and epoch count pairs, rather than just halving the dataset size
     #   We can then limit to only 25% of data, but just increase epoch count after certain point, ensuring a minimum 5% dataset count.
-    def sample_hyperparameters():
+    def sample_hyperparameters(halving_rounds):
         # sort functions for ordering the samples to reduce dataset reloading
         def input_feature_sort(sample): # for lstms (don't use windows)
             return len(sample["input_features"])
@@ -510,22 +511,25 @@ def halving_random_parameter_search(
             halving_rounds = 1
         
         # Get Samples:
-        samples = set()
+        samples = []
         initial_sample_count = 2^halving_rounds
-        for _ in range(initial_sample_count):
+        for idx in range(initial_sample_count):
             grid_sample = {}
             
             # due to some parameters being dependent on others (such as output frames being limited by input size) we run linearly
             for parameter, parameter_sampler in parameter_grid:
                 grid_sample[parameter] = parameter_sampler(grid_sample)
 
-            samples.add(grid_sample.copy())
+            if grid_sample in samples:
+                print(f"Skipping sample {idx} as we have already sampled the set of parameters.")
+                continue
+            samples.append(grid_sample.copy())
         
         # Calculate Budget
         budget = calculate_budget(len(samples))
 
         # sample (params, loss), budget
-        return sorted(list(samples), input_output_feature_sort if "predicted_frames" in samples[0] else input_feature_sort), budget
+        return sorted(list(samples), key=input_output_feature_sort if "predicted_frames" in samples[0] else input_feature_sort), budget
     
     # for a given grid of samples, run leave n out cross validation for each sample
     def search_halving_grid(grid, sample_indices, halving_iteration, dataset_limit, epoch_count):
@@ -549,7 +553,8 @@ def halving_random_parameter_search(
             print(f"    | HyperParams-{hpg_idx}")
             padding = model.packed
             nan_strategy = model.nan_strategy(hp["input_features"], output_features, gap_filling_log_file, expected_trial_length)
-            loss_function = model.loss
+            print(vars(model))
+            loss_function = model.loss_func
 
             # Avoid reloading the cached data if the dataset i/o hasn't changed.
             different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
@@ -558,7 +563,7 @@ def halving_random_parameter_search(
                 dataset = PointingDatasetBuilder(
                     training_data_dirs, 
                     data_cache,
-                    nan_strategy(hp["input_features"]),
+                    nan_strategy,
                     lambda df, trial_key: get_features(df, hp["input_features"], output_features, hp.get("window_size", None), log=(feature_processing_log_file, trial_key)), 
                     hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1),
@@ -632,9 +637,9 @@ def halving_random_parameter_search(
             samples = json.load(hpg_file)
             budget = calculate_budget(len(samples))
     
-    if samples is not None:
-        print(f"No previous samples found/loaded, generating parameter samples: {halving_rounds}")
-        samples, budget = sample_hyperparameters()
+    if samples is None:
+        print(f"No previous samples found/loaded, generating parameter samples for {halving_rounds} halving rounds.")
+        samples, budget = sample_hyperparameters(halving_rounds)
         with open(hpg_path, 'w') as hpg_file:
             json.dump(samples, hpg_file, cls=core.json_serialize)
     
@@ -648,7 +653,7 @@ def halving_random_parameter_search(
         for k, cv in cv_losses:
             halving_losses[k].append(cv)
 
-        cv_losses = sorted(cv_losses, lambda x: x[1])
+        cv_losses = sorted(cv_losses, key=lambda x: x[1])
         top_half = cv_losses[:len(cv_losses) // 2]
         print(f"Next half: {top_half}")
         sample_indices = [l[0] for l in top_half]
@@ -903,7 +908,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
         filtered_dataframe = dataframe
 
     output_frame = filtered_dataframe.loc[:, out_features]
-    output_frame = output_frame.astype('float320')
+    output_frame = output_frame.astype('float32')
     shape_logs.append(f"output frame shape {output_frame.shape}")
 
     input_frame = filtered_dataframe.loc[:, in_features]
@@ -1032,7 +1037,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     if checkpoint_path is not None:
         model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
 
-    loss = model.loss
+    loss = model.loss_func
     optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
 
     epoch_count = 100
