@@ -4,7 +4,7 @@ import itertools
 from os import listdir
 from os.path import isfile, isdir, join, dirname
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 import pandas as pd
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -227,7 +227,7 @@ class PointingDatasetBuilder():
     DATASET_ID = "DATASET_ID"
 
     @staticmethod
-    def __fetchtrials__(data_dirs: list[str], limit: int = -1):
+    def __fetchtrials__(data_dirs: list[str], limit: int = -1, exclude: Callable[[str, dict[str, Any]], bool] | None = None):
         trials = {}
         for data_dir in data_dirs:
             dataset_id = Path(dirname(data_dir)).stem
@@ -251,7 +251,9 @@ class PointingDatasetBuilder():
                 trial_files = trial_files[0:limit]
             
             for trial_key in trial_files:
-                trials[trial_key] = (join(data_dir, trial_key), data_annotations[trial_key] | {PointingDatasetBuilder.CLUSTER: data_annotations[trial_key][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: trial_key.split('_')[0], PointingDatasetBuilder.HOLD_FRAMES: [data_annotations[trial_key].get(PointingDatasetBuilder.FIRST_HOLD_FRAME, 0), data_annotations[trial_key].get(PointingDatasetBuilder.LAST_HOLD_FRAME, 0)], PointingDatasetBuilder.DATASET_ID: dataset_id})
+                include_trial = exclude is None or exclude(trial_key, data_annotations)
+                if include_trial:
+                    trials[trial_key] = (join(data_dir, trial_key), data_annotations[trial_key] | {PointingDatasetBuilder.CLUSTER: data_annotations[trial_key][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: trial_key.split('_')[0], PointingDatasetBuilder.HOLD_FRAMES: [data_annotations[trial_key].get(PointingDatasetBuilder.FIRST_HOLD_FRAME, 0), data_annotations[trial_key].get(PointingDatasetBuilder.LAST_HOLD_FRAME, 0)], PointingDatasetBuilder.DATASET_ID: dataset_id})
 
         return trials if len(trials) > 0 else None
     
@@ -507,7 +509,8 @@ class PointingDatasetBuilder():
                  gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame|None], 
                  feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], 
                  predicted_frames: int = -1, window_size = 50, cache_limit = 1024, 
-                 pointing_only=False, sample_rate=1, limit=-1, flatten_sequences = False):
+                 pointing_only=False, sample_rate=1, limit=-1, flatten_sequences = False, 
+                 exclude: Callable[[str, dict[str, Any]], bool] | None = None, trials = None):
         super().__init__()
         self.feature_extractor = feature_extractor
         self.gap_filling = gap_filling
@@ -516,7 +519,7 @@ class PointingDatasetBuilder():
         self.windows = []
         self.feature_transformations = []
         self.window_size = window_size
-        self.trials = PointingDatasetBuilder.__fetchtrials__(data_directories, limit)
+        self.trials = trials if trials is not None else PointingDatasetBuilder.__fetchtrials__(data_directories, limit, exclude)
         self.cache_limit = cache_limit
         self.cache = cache
         self.pointing_only = pointing_only

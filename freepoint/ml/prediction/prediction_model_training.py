@@ -87,8 +87,6 @@ import scipy.stats as stats
 #   - once trained, evaluate over testing set to determine model accuracy and performance.
 # - Update models to provide hyperparameter grid, nan_strategy, padding bool (whether they need to be packed and padded for batching), and builder (from hyperparam grid)
 
-# Provide ability to pass in multiple datasets to load, will need to update Pointing dataset for this.
-
 ### Models
 
 ## Can change to bayesian using:
@@ -111,8 +109,12 @@ class LSTMPointingPrediction(nn.Module):
         }
 
     @property
-    def packed():
+    def packed(self):
         return True
+    
+    @property
+    def built(self):
+        return self._built
     
     def from_hyperparams(self, **hyperparams):    
         invalid_params = []
@@ -143,17 +145,22 @@ class LSTMPointingPrediction(nn.Module):
                 seq.extend([nn.Linear(self.fcn_width, self.fcn_width, device=self.device) for _ in range(self.fcn_layers-2)])
             self.fc = nn.Sequential(*seq, nn.Linear(self.fcn_width, self.output_channels, device=self.device))
 
+        self._built = True
 
     def __init__(self, output_distribution, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
+        self._built = False
         self.name = "LSTM"
         self.output_window_size = -1
         self.device = device
         self.dropout = dropout
         self.from_hyperparams({"output_distribution": output_distribution} | kwargs)
 
+    def nan_strategy(self, params, gap_fill_log_file, expected_sequence_length):
+        return lambda df, trial_key: drop_nan(df, params["input_features"], params["output_features"], log=(gap_fill_log_file, trial_key)),
         
     def forward(self, x, seq_lengths=None):
+        assert self._built
         # h_0 = Variable(torch.zeros(
         #     (self.num_layers, x.size(0), self.hidden_size), dtype=np.float64))
         
@@ -178,10 +185,13 @@ class LSTMPointingPrediction(nn.Module):
         out = self.fc(padded_out)
 
         if self.output_distribution:
-            mean = out[..., 0][..., None]
+            # mean for yaw and pitch
+            mean = out[...,0:2][..., None]
             
+            # std.dev. for yaw and pitch
+            std = out[..., 2:4][..., None]
             # ensure we always obtain a positive value for the std
-            std = torch.clamp(out[..., 1][..., None], min=0.01)
+            std = torch.clamp(std, min=0.01)
             
             out = torch.distributions.Normal(mean, std)
 
@@ -236,10 +246,17 @@ class TCNPointingPrediction(nn.Module):
             "residual_blocks": lambda: False,
             "one_by_one_conv": lambda: False
         }
+    
+    def nan_strategy(self, params, gap_fill_log_file, expected_sequence_length):
+        return lambda df, trial_key: fill_nan(df, params["input_features"], params["output_features"], expected_sequence_length, log=(gap_fill_log_file, trial_key)),
 
     @property
-    def packed():
+    def packed(self):
         return False
+    
+    @property
+    def built(self):
+        return self._built
     
     def from_hyperparams(self, **hyperparams):    
         invalid_params = []
@@ -274,10 +291,12 @@ class TCNPointingPrediction(nn.Module):
         print(f"Decoder, window_size = {self.window_size}, last_layer_channels: {layer_out}, last_layer_size: {layer_out*self.window_size}, output: ({self.predicted_frames}, {self.out_channels})")
         self.decoder = nn.Sequential(nn.Flatten(), nn.Linear(layer_out*self.window_size, layer_out, device=self.device), nn.Linear(layer_out, self.out_channels*self.predicted_frames, device=self.device), nn.Unflatten(1, (self.predicted_frames, self.out_channels)))
         self.network = nn.Sequential(*layers)
+        self._built = True
 
 
-    def __init__(self, output_distribution, dropout=0.2, device="cuda", **kwargs):
+    def __init__(self, output_distribution, gap_fill_log_file, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
+        self._built = False
         self.name = "TCN"
         self.device = device
         self.dropout = dropout
@@ -285,6 +304,8 @@ class TCNPointingPrediction(nn.Module):
         
 
     def forward(self, x, features_first=False):
+        assert self._built
+
         # print(f"Model Input Tensor shape: {x.shape}")
         if not features_first:
             x = x.transpose(1,2)
@@ -295,12 +316,15 @@ class TCNPointingPrediction(nn.Module):
         res = self.decoder(res)
 
         if self.output_distribution:
-            mean = res[..., 0][..., None]
+            # mean for yaw and pitch
+            mean = out[...,0:2][..., None]
             
+            # std.dev. for yaw and pitch
+            std = out[..., 2:4][..., None]
             # ensure we always obtain a positive value for the std
-            std = torch.clamp(res[..., 1][..., None], min=0.01)
+            std = torch.clamp(std, min=0.01)
             
-            res = torch.distributions.Normal(mean, std)
+            out = torch.distributions.Normal(mean, std)
 
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
@@ -318,47 +342,38 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
 
     data_cache = OrderedDict()
     # TODO: We want to ignore any left handed pointing trials (since all data is mirrored, all trials have a right handed copy), then we can just train on the pointing hand, torso, and head features, reducing model input and hopefully complexity. Otherwise it needs to estimate direction with both hands.
-    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, 200)
-    with Progress() as p_bar:
-        c_task = p_bar.add_task(f"Initialising data cache", total=len(trials))
-        for trial_key, (trial_file, trial_annotations) in trials.items():
-            df = pd.read_csv(trial_file)
-            if df is None:
-                print(f"Unable to locate trial: {trial_key}")
-                continue
-            data_cache[trial_key] = df.copy(deep=True)
-            p_bar.advance(c_task)
+    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, exclude = lambda key, _: "mirror" in key)
+    # with Progress() as p_bar:
+    #     c_task = p_bar.add_task(f"Initialising data cache", total=len(trials))
+    #     for trial_key, (trial_file, trial_annotations) in trials.items():
+    #         df = pd.read_csv(trial_file)
+    #         if df is None:
+    #             print(f"Unable to locate trial: {trial_key}")
+    #             continue
+    #         data_cache[trial_key] = df.copy(deep=True)
+    #         p_bar.advance(c_task)
 
     model = None
-    model_builder = None
+    output_distribution = args.distribution
     match architecture:
         case "LSTM":
-            model_builder = (
-                LSTMPointingPrediction.get_hyperparameter_grid(input_features, resample if resample else 1),
-                True, 
-                lambda params: lambda df, trial_key: drop_nan(df, params["input_features"], output_features, log=(gap_fill_log_file, trial_key)),
-                lambda params: LSTMPointingPrediction(len(params["input_features"]), args.distribution, 'cuda', params["hidden_size"], params["lstm_layers"], params["fcn_layers"], params["fcn_width"])
-            )
+            model = LSTMPointingPrediction(output_distribution)
         case "TCN":
-            model_builder = (
-                TCNPointingPrediction.get_hyperparameter_grid(input_features, resample if resample else 1),
-                False, 
-                lambda params: lambda df, trial_key: fill_nan(df, params["input_features"], output_features, 450, log=(gap_fill_log_file, trial_key)),
-                lambda params: TCNPointingPrediction(len(params["input_features"]), params["channel_base"], params["out_channels"], args.distribution, params["window_size"], params["predicted_frames"], params["depth"], params["kernel_size"], "cuda", dilation_base=params["dilation_base"], residual_blocks=params["residual_blocks"], one_by_one_conv=params["one_by_one_conv"])
-            )
+            model = TCNPointingPrediction(output_distribution)
     
     if not skip_training and checkpoint_path is None:
-        hyperparams, model = hyperparam_grid_search(model_builder, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache)
+        hyperparams, model = hyperparam_grid_search(model, args.batch_size, expected_sequence_length, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache, trials = trials)
     
     input_features = hyperparams.get("input_features", input_features[0])
     print(f"  | Using {len(input_features)} input features")
     output_channels = hyperparams["output_channels"]
     output_length = hyperparams.get("output_length", -1)
 
-    if model is None:
-        model = model_builder[3](hyperparams)
-    padding = model_builder[1]
-    nan_strategy = model_builder[2]
+    if not model.built:
+        model.from_hyperparams(hyperparams)
+        model.build_model()
+    padding = model.packed
+    nan_strategy = model.nan
     
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
     resample = resample if resample else 1
@@ -371,7 +386,8 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
         hyperparams.get("window_size", -1), 
         args.cache_limit,
         pointing_only=True,
-        sample_rate=resample
+        sample_rate=resample,
+        trials=trials
     )
     with Progress() as p_bar:
         dataset = dataset_builder.build(progress_bar=p_bar)
@@ -785,7 +801,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 #  4. rerun with current half of selections on twice the data
 #  5. repeat until final feature
 #  6. May want to limit epochs, as may run indefinately...
-def hyperparam_grid_search(model_builder, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, epsilon=5e-3):
+def hyperparam_grid_search(model_builder, batch_size, expected_sequence_length, input_features, output_features, dataset_args, checkpoint_dir, nan_strategy, cache: OrderedDict, trials=None, epsilon=5e-3):
     # ensure meta-param gridsearch is consistent between runs if using randomly sampled data
     prng = np.random.RandomState(314159)
     model_tuning_dir = join(checkpoint_dir, "Tuning")
@@ -826,7 +842,8 @@ def hyperparam_grid_search(model_builder, batch_size, expected_sequence_length, 
                         hp.get("window_size", -1),
                         dataset_args.cache_limit,
                         pointing_only=True,
-                        sample_rate=resample
+                        sample_rate=resample,
+                        trials = trials
                     )
                     print(f"    | Building Dataset with new parameters.")
                     
