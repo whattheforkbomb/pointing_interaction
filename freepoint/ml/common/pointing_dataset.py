@@ -177,6 +177,8 @@ class PointingDataset(Dataset):
             sample_dataframe = self.loaded_data_frames[sample_key]
         else:
             sample_dataframe = pd.read_csv(file_path, index_col=0)
+            
+            # TODO: Need to change this to only be done for forward filling, or to map the indices correctly (e.g. if remove nan for frame 10, will need to adjust the hold and start phase numbers)
             sample_dataframe = self.gap_filling(sample_dataframe, sample_key)
             self.loaded_data_frames[sample_key] = sample_dataframe
             # if self.predicted_frames > 0:
@@ -259,6 +261,7 @@ class PointingDatasetBuilder():
     
     @staticmethod
     def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, pointing_only=False, progress=None, workers=16):
+        print(pointing_only)
         def load_trial(trial, cache, cache_provided, completion_queue):
             try:
                 valid_windows, removed_windows, trial_key, raw_df, msg = get_sliding_window_indices(trial, cache, cache_provided, completion_queue)
@@ -309,7 +312,6 @@ class PointingDatasetBuilder():
                 df = raw_df
 
             first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME]
-            hold_phase = trial_annotations[PointingDatasetBuilder.HOLD_FRAMES]
             last_pointing_frame = trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME]
 
             if pointing_only:
