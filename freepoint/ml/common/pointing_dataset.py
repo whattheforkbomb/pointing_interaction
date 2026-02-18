@@ -23,7 +23,7 @@ from torchvision.transforms import Compose, ToTensor
 from sklearn.model_selection import StratifiedShuffleSplit
 
 class PointingDataset(Dataset):
-    def __init__(self, data: list, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame | None], 
+    def __init__(self, data: list, gap_filling: Callable[[pd.DataFrame, str, dict[str,int]], pd.DataFrame | None], 
                  feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray] | None], 
                  predicted_frames: int = -1, cache_limit: int = 1024, loaded_data_frames = OrderedDict(), 
                  flatten_sequences = False
@@ -110,10 +110,10 @@ class PointingDataset(Dataset):
             else:
                 sample_indices = np.array(range(len(self.data)))
 
-            for sample in range(sample_indices):
-                field_keys, merged_field = get_leavepout_fields(self.data[sample][-1])
+            for sample_idx in sample_indices:
+                field_keys, merged_field = get_leavepout_fields(self.data[sample_idx][-1])
 
-                grouped_samples[merged_field] = grouped_samples.get(merged_field, []) + [sample]
+                grouped_samples[merged_field] = grouped_samples.get(merged_field, []) + [sample_idx]
 
                 for i, field in enumerate(field_keys):
                     if len(fields) < i+1:
@@ -178,12 +178,9 @@ class PointingDataset(Dataset):
         else:
             sample_dataframe = pd.read_csv(file_path, index_col=0)
             
-            # TODO: Need to change this to only be done for forward filling, or to map the indices correctly (e.g. if remove nan for frame 10, will need to adjust the hold and start phase numbers)
-            sample_dataframe = self.gap_filling(sample_dataframe, sample_key)
+            sample_dataframe, _ = self.gap_filling(sample_dataframe, sample_key, None)
             self.loaded_data_frames[sample_key] = sample_dataframe
-            # if self.predicted_frames > 0:
-            #     # print(f"Padding window: size: {window.shape}, frames to predict: {self.predicted_frames}, padding: {window.shape[0] - self.predicted_frames}")
-            #     sample_dataframe = pd.concat([pd.DataFrame(np.zeros((window.shape[0] - self.predicted_frames, sample_dataframe.shape[1]), dtype=int)), sample_dataframe], axis=0, ignore_index=True)
+
             if len(self.loaded_data_frames) > self.cache_limit:
                 self.loaded_data_frames.popitem(False)
 
@@ -191,8 +188,8 @@ class PointingDataset(Dataset):
 
         # print(features.shape, labels.shape, seq_length)
 
-        if self.predicted_frames > 0:
-            labels = labels[-self.predicted_frames:, :]
+        # if self.predicted_frames > 0:
+        #     labels = labels[-self.predicted_frames:, :]
 
         # if len(labels.shape) == 1:
         #     labels = labels[np.newaxis]
@@ -211,8 +208,16 @@ class PointingDataset(Dataset):
                 labels = labels.ravel()
             # print(f"Flattened - input: {features.shape}, labels: {labels.shape}")
         return (features, labels, seq_length, annotations)
+        # return (features, labels, seq_length)
+
+    @staticmethod
+    def collate(data_tuple):
+        features, labels, seq_lengths, annotations = zip(*data_tuple)
+        return torch.stack([torch.tensor(f) for f in features]), torch.stack([torch.tensor(l) for l in labels]), torch.stack([torch.tensor(s) for s in seq_lengths]), list(annotations)
+
 
 class PointingDatasetBuilder():
+    ## Metadata Keys
     FRAME_COUNT = "Total Frames"
     TARGET_INFO = "Target"
     BEHAVIOUR_INFO = "Behaviour"
@@ -222,11 +227,20 @@ class PointingDatasetBuilder():
     FIRST_GESTURE_FRAME = "First Gesture Frame"
     FIRST_HOLD_FRAME = "First Hold Frame"
     LAST_HOLD_FRAME = "Last Hold Frame"
-    LAST_POINTING_FRAME = "Last Gesture Frame"
+    LAST_GESTURE_FRAME = "Last Gesture Frame"
     CLUSTER = "CLUSTER"
     PARTICIPANT = "PARTICIPANT"
     ANNOTATIONS_FILE = "Annotations.json"
     DATASET_ID = "DATASET_ID"
+    POINTING_BEHAVIOURS = set(["PROXIMAL", "OUTSTRETCHED", "HIPFIRE"])
+
+    ## Window restrictions
+    HOLD_ONLY = "HOLD_ONLY"
+    CONTAINS_HOLD = "CONTAINS_HOLD"
+    PREDICT_HOLD = "PREDICT_HOLD"
+    GESTURE_ONLY = "GESTURE_ONLY"
+    CONTAINS_GESTURE = "CONTAINS_GESTURE"
+    ANY_PHASE = "ANY_PHASE"
 
     @staticmethod
     def __fetchtrials__(data_dirs: list[str], limit: int = -1, exclude: Callable[[str, dict[str, Any]], bool] | None = None):
@@ -253,36 +267,20 @@ class PointingDatasetBuilder():
                 trial_files = trial_files[0:limit]
             
             for trial_key in trial_files:
-                include_trial = exclude is None or exclude(trial_key, data_annotations)
+                include_trial = exclude is None or exclude(trial_key, data_annotations[trial_key])
                 if include_trial:
                     trials[trial_key] = (join(data_dir, trial_key), data_annotations[trial_key] | {PointingDatasetBuilder.CLUSTER: data_annotations[trial_key][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: trial_key.split('_')[0], PointingDatasetBuilder.HOLD_FRAMES: [data_annotations[trial_key].get(PointingDatasetBuilder.FIRST_HOLD_FRAME, 0), data_annotations[trial_key].get(PointingDatasetBuilder.LAST_HOLD_FRAME, 0)], PointingDatasetBuilder.DATASET_ID: dataset_id})
 
         return trials if len(trials) > 0 else None
     
     @staticmethod
-    def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, pointing_only=False, progress=None, workers=16):
-        print(pointing_only)
+    def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, frame_restrictions=ANY_PHASE, progress=None, workers=16):
         def load_trial(trial, cache, cache_provided, completion_queue):
             try:
                 valid_windows, removed_windows, trial_key, raw_df, msg = get_sliding_window_indices(trial, cache, cache_provided, completion_queue)
                 completion_queue.put((valid_windows, removed_windows, trial_key, raw_df, msg))
             except Exception as e:
                 completion_queue.put((None, 0, trial, None, [f"Error fetching windows for trial {trial[0]}: {str(traceback.format_exception(e))}"]))
-
-        def skip_null_only_windows(window, start=None, end=None):
-            # return the full window if no annotations exist for a gesture (e.g. explicit null gesture or non-pointing gesture recorded.)
-            if start is None or end is None:
-                return True
-            
-            if pointing_only:
-                return (start < window[-1] and start > window[0]) or \
-                    (end < window[-1] and end > window[0]) or \
-                    (start < window[0] and end > window[-1])
-
-            # Keep window if the start or end exist within the window, or they exist either side of the window (e.g. the entire window contains a gesture)
-            return True#(start < window[-1] and start > window[0]) or \
-                # (end < window[-1] and end > window[0]) or \
-                # (start < window[0] and end > window[-1])
         
         def get_sliding_window_indices(trial, cache, cache_provided, completion_queue):
             trial_key, (trial_file, trial_annotations) = trial
@@ -302,51 +300,85 @@ class PointingDatasetBuilder():
                 if raw_df is None:
                     msg.append(f"Unable to locate trial: {trial_key}")
                     return (sliding_windows, removed_windows, trial_key, raw_df, msg)
-            
+
+            # If we remove frames (dropping NaN frames), we'll need to adjust the frames used for our window selection
+            phase_frame_indices = {
+                PointingDatasetBuilder.FIRST_GESTURE_FRAME: trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME],
+                PointingDatasetBuilder.FIRST_HOLD_FRAME: trial_annotations[PointingDatasetBuilder.FIRST_HOLD_FRAME],
+                PointingDatasetBuilder.LAST_GESTURE_FRAME: trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME] if trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] in PointingDatasetBuilder.POINTING_BEHAVIOURS else trial_annotations[PointingDatasetBuilder.LAST_GESTURE_FRAME],
+                PointingDatasetBuilder.FRAME_COUNT: trial_annotations[PointingDatasetBuilder.FRAME_COUNT]
+            }
             if gap_filling is not None:
-                df = gap_filling(raw_df, trial_key)
+                df, phase_frame_indices = gap_filling(raw_df, trial_key, phase_frame_indices)
                 if df is None:
                     msg.append(f"Failed to gap_fill {trial_key}")
                     return (sliding_windows, removed_windows, trial_key, raw_df, msg)
             else:
                 df = raw_df
 
-            first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME]
-            last_pointing_frame = trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME]
+            first_pointing_frame = phase_frame_indices[PointingDatasetBuilder.FIRST_GESTURE_FRAME]
+            first_hold_frame = phase_frame_indices[PointingDatasetBuilder.FIRST_HOLD_FRAME]
+            last_gesture_frame = phase_frame_indices[PointingDatasetBuilder.LAST_GESTURE_FRAME]-1
+            trial_frame_count = phase_frame_indices[PointingDatasetBuilder.FRAME_COUNT]
 
-            if pointing_only:
-                length = last_pointing_frame - first_pointing_frame
-            else:
-                length = trial_annotations[PointingDatasetBuilder.FRAME_COUNT] #if predicted_frames < 0 else trial_annotations[PointingDatasetBuilder.FRAME_COUNT] + window_size - predicted_frames
-                # need to check that hold phase is present in resampled windows, so want to adjust based on hold duration and first frame
+            # Due to the models needing to predict different things over different regions of the data, we need to be able to restrict the data used for the model.
+            ## e.g. to recognise a pointing gesture, any frame may be useful, but for predicting where one is pointing, the predicted frames can only be hold-phases, since they're the only ones with valid labels.
+            # print(f"Restricting Frames to: {frame_restrictions}")
+            step_size = 1 if window_size == -1 else (window_size*resample)
+            match frame_restrictions:
+                # limit valid windows to those that only contain the gesture frames (where the start and end of the window are between the first pointing frame and last hold frame) - possibly will be unused
+                case PointingDatasetBuilder.GESTURE_ONLY:
+                    first_window_idx = first_pointing_frame
+                    length = last_gesture_frame - first_window_idx
+                
+                # limit valid windows to those that have frame within the start and end of the gesture - ideal for recognition, as want to reduce null data from rest for short pointing or gesture frames.
+                case PointingDatasetBuilder.CONTAINS_GESTURE if window_size > 0:
+                    first_window_idx = np.max(((first_pointing_frame-step_size), 0))
+                    length = np.min(((last_gesture_frame+step_size), trial_frame_count)) - first_window_idx
             
-            # make sure that we adjust the start of the sliding windows to ensure that at least one window contains hold_phase frames
-            # if hold_phase < resample:
-            #     pass
+                # limit valid windows to those that have frame within the start and end of the hold phase - for LSTM, as no labels for start frames
+                case PointingDatasetBuilder.HOLD_ONLY:
+                    first_window_idx = first_hold_frame
+                    length = last_gesture_frame - first_window_idx
+                
+                # limit valid windows to those that have at least one frame in the hold phase - possibly will be unused
+                case PointingDatasetBuilder.CONTAINS_HOLD if window_size > 0: 
+                    first_window_idx = np.max(((first_hold_frame-step_size), 0))
+                    length = np.min(((last_gesture_frame+step_size), trial_frame_count)) - first_window_idx
+                
+                # limit valid windows to those which have the predicted frames all in the hold phase
+                case PointingDatasetBuilder.PREDICT_HOLD:
+                    first_window_idx = np.max(((first_hold_frame-predicted_frames), 0)) if predicted_frames > 0 else first_hold_frame
+                    length = last_gesture_frame - first_window_idx
+                    
+                case _:
+                    first_window_idx = 0
+                    length = trial_frame_count
             
-            sample_range = np.arange(length)+first_pointing_frame if pointing_only else np.arange(length)
+            sample_range = np.arange(length)+first_window_idx if frame_restrictions != PointingDatasetBuilder.ANY_PHASE else np.arange(length)
+            # print(f"Valid frame range: {first_window_idx} - {length+first_window_idx} | window: {window_size}, predicted frames: {predicted_frames}, step: {step_size} - Annotations - First Gesture: {trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME]}, First Hold: {trial_annotations[PointingDatasetBuilder.FIRST_HOLD_FRAME]}, Last Frame: {trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME] if trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] in PointingDatasetBuilder.POINTING_BEHAVIOURS else trial_annotations[PointingDatasetBuilder.LAST_GESTURE_FRAME]}\n{sample_range}")
 
-            if window_size == -1 and resample == 1:
-                if feature_extractor(df[first_pointing_frame:last_pointing_frame] if pointing_only else df, trial_key)[0] is not None:
+            # if we aren't generating windows or resampling, skip generating sliding windows
+            if (window_size == -1 and resample == 1):
+                if feature_extractor(df[sample_range])[0] is not None:
                     sliding_windows = [(trial_key, trial_file, sample_range, trial_annotations)]
                 else:
                     removed_windows = 1
                 
-                # print("Submitting result to queue")
                 completion_queue.put((sliding_windows, removed_windows, trial_key, raw_df, msg))
                 return
 
             sliding_windows = []
-            all_possible_sliding_windows = sliding_window_view(sample_range, window_size*resample if window_size > 0 else length)
+            if step_size > length:
+                msg.append(f"[Warning] - Truncating window size ({step_size} -> {length}) as not enough valid frames for {frame_restrictions} given frame restriction - {trial_key}")
+                step_size = length
+            all_possible_sliding_windows = sliding_window_view(sample_range, step_size if window_size > 0 else length)
             for i in range(resample):
-                step = 1 if window_size == -1 else (window_size*resample)
-                sw = all_possible_sliding_windows[::step, i::resample]
+                sw = all_possible_sliding_windows[::step_size, i::resample]
                 for j in range(sw.shape[0]):
                     sliding_windows.append(sw[j])
-                # print(all_possible_sliding_windows[::(window_size*resample), i::resample])
-            # windows = np.concatenate(windows, axis=0)
             
-            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in sliding_windows if skip_null_only_windows(w, first_pointing_frame, last_pointing_frame) and feature_extractor(df.loc[w,:], trial_key)[0] is not None]
+            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in sliding_windows if feature_extractor(df.loc[w,:], trial_key)[0] is not None]
 
             removed_windows = len(sliding_windows) - len(valid_windows)
             return (valid_windows, removed_windows, trial_key, raw_df, msg)
@@ -393,7 +425,7 @@ class PointingDatasetBuilder():
                                 
                     if progress is not None:
                         progress.update(r_task, advance=1)
-
+        
         total_possible_windows = len(generated_windows) + removed_windows
         if removed_windows > 0:
             print(f"Have dropped {removed_windows} sliding windows from the possible {total_possible_windows} windows")
@@ -455,10 +487,10 @@ class PointingDatasetBuilder():
 
             first_pointing_frame = trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME]
             hold_phase = trial_annotations[PointingDatasetBuilder.HOLD_FRAMES]
-            last_pointing_frame = trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME]
+            last_gesture_frame = trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME]
 
             if pointing_only:
-                length = last_pointing_frame - first_pointing_frame
+                length = last_gesture_frame - first_pointing_frame
             else:
                 length = trial_annotations[PointingDatasetBuilder.FRAME_COUNT] #if predicted_frames < 0 else trial_annotations[PointingDatasetBuilder.FRAME_COUNT] + window_size - predicted_frames
                 # need to check that hold phase is present in resampled windows, so want to adjust based on hold duration and first frame
@@ -471,7 +503,7 @@ class PointingDatasetBuilder():
 
             if window_size == -1 and resample == 1:
                 total_possible_windows += 1
-                if feature_extractor(df[first_pointing_frame:last_pointing_frame] if pointing_only else df, trial_key)[0] is not None:
+                if feature_extractor(df[first_pointing_frame:last_gesture_frame] if pointing_only else df, trial_key)[0] is not None:
                         sliding_windows.extend([(trial_key, trial_file, sample_range, trial_annotations)])
                 else:
                     removed_windows += 1
@@ -490,7 +522,7 @@ class PointingDatasetBuilder():
                 # print(all_possible_sliding_windows[::(window_size*resample), i::resample])
             # windows = np.concatenate(windows, axis=0)
             
-            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if skip_null_only_windows(w, first_pointing_frame, last_pointing_frame) and feature_extractor(df.loc[w,:], trial_key)[0] is not None]
+            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in windows if skip_null_only_windows(w, first_pointing_frame, last_gesture_frame) and feature_extractor(df.loc[w,:], trial_key)[0] is not None]
 
             removed_windows += len(windows) - len(valid_windows)
 
@@ -511,12 +543,12 @@ class PointingDatasetBuilder():
                  gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame|None], 
                  feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], 
                  predicted_frames: int = -1, window_size = 50, cache_limit = 1024, 
-                 pointing_only=False, sample_rate=1, limit=-1, flatten_sequences = False, 
+                 frame_restrictions=ANY_PHASE, sample_rate=1, limit=-1, flatten_sequences = False, 
                  exclude: Callable[[str, dict[str, Any]], bool] | None = None, trials = None):
         super().__init__()
         self.feature_extractor = feature_extractor
         self.gap_filling = gap_filling
-        self.predicted_frames = predicted_frames
+        self.predicted_frames = predicted_frames if predicted_frames > 0 else -1
         self.sample_rate = sample_rate
         self.windows = []
         self.feature_transformations = []
@@ -524,7 +556,7 @@ class PointingDatasetBuilder():
         self.trials = trials if trials is not None else PointingDatasetBuilder.__fetchtrials__(data_directories, limit, exclude)
         self.cache_limit = cache_limit
         self.cache = cache
-        self.pointing_only = pointing_only
+        self.frame_restrictions = frame_restrictions
         self.flatten_sequences = flatten_sequences
         
     def transform_output_features(self, transformation: Callable[[pd.Series], np.ndarray]):
@@ -532,10 +564,13 @@ class PointingDatasetBuilder():
         return self
     
     def build(self, progress_bar=None, workers=8):
-        self.windows = PointingDatasetBuilder.parallel_sliding_window_generation(self.trials.items(), self.window_size, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate, feature_extractor=self.feature_extractor, trial_cache=self.cache, cache_limit=self.cache_limit, pointing_only=self.pointing_only, progress=progress_bar, workers=workers)
+        self.windows = PointingDatasetBuilder.parallel_sliding_window_generation(self.trials.items(), self.window_size, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate, feature_extractor=self.feature_extractor, trial_cache=self.cache, cache_limit=self.cache_limit, frame_restrictions=self.frame_restrictions, progress=progress_bar, workers=workers)
         
         print(f"cache initialised: {len(self.cache)}")
         print(f"Generated {len(self.windows)} sliding windows for resample of {self.sample_rate}.")
+        if len(self.cache) < 1:
+            print("Failed to generate windows from trials")
+            return None
         print(f"First window frame count: {self.windows[0][2].shape}, step size = {self.windows[0][2][1]-self.windows[0][2][0]}\nFirst Window: {self.windows[0][2]}")
         # print(f"Second window frame count: {self.windows[1][2].shape}, step size = {self.windows[1][2][1]-self.windows[1][2][0]}\nSecond Window: {self.windows[1][2]}")
         print(f"Window {self.sample_rate} frame count: {self.windows[self.sample_rate-1][2].shape}, step size = {self.windows[self.sample_rate-1][2][1]-self.windows[self.sample_rate-1][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate-1][2]}")

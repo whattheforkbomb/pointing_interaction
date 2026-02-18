@@ -105,7 +105,7 @@ def normalize_rows(mat, eps=1e-12):
     mat = mat / np.clip(row_sums, eps, None)
     return mat
 
-def fill_nan(df, in_features, out_features, expected_sequence_length):
+def fill_nan(df, in_features, out_features, expected_sequence_length, phases = None):
     features_in_dataset = [f for f in in_features if f in df]
     missing_features = list(set(in_features) - set(features_in_dataset))
     if len(missing_features) > 0:
@@ -399,7 +399,8 @@ def viterbi_decode(model, X):
 
 ## Program Start
 data_cache = OrderedDict()
-input_feature_path = "D:/TRAD_ML_FEATURES/fingerless.txt"
+# input_feature_path = "D:/TRAD_ML_FEATURES/fingerless.txt"
+input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 output_path = f"D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/hmm_models/HMM_{timestamp}.npz"
 input_features = []
@@ -412,14 +413,14 @@ if len(input_features) < 1:
     exit(2)
 output_features = ["HANDED_POINTING_PHASE_NUMERIC"]
 training_data_dir = ["D:/OLDPointingData/AUGMENTED", "D:/NewPointingData/AUGMENTED"]
-cache_limit = 240000
+cache_limit = 6666
 resample = 5 # 20Hz
-window_size = 20
+window_size = 350 // 5
 expected_sequence_length = 450
 dataset_builder = PointingDatasetBuilder(
     training_data_dir,
     data_cache,
-    lambda df, trial_key: fill_nan(df, input_features, output_features, expected_sequence_length),
+    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_sequence_length, None),
     lambda df, trial_key: get_features(df, input_features, output_features, None), 
     window_size=window_size, 
     cache_limit=cache_limit,
