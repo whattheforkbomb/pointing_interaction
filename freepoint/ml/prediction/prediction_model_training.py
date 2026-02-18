@@ -412,8 +412,9 @@ def negative_log_likelihood_loss(dists, labels):
     # ensure we always obtain a positive value for the std
     std = torch.clamp(std, min=0.01)
     
-    normals = torch.distributions.Independent(torch.distributions.Normal(mean, std), 1)
-    return -normals.log_prob(labels).mean()
+    print(mean.shape, std.shape)
+    normals = torch.distributions.Normal(mean, std)
+    return -normals.log_prob(labels).sum()
 
 def test_model(model, test_dataset, padding, loss_function):
     model.eval()
