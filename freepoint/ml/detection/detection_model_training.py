@@ -88,7 +88,7 @@ class LSTMPointingRecognition(nn.Module):
                             num_layers=self._lstm_layers, batch_first=True, device=self.device, bidirectional=False, dropout=self.dropout)
         
         # init weights
-        for n, p in self.lstm.named_parameters:
+        for n, p in self.lstm.named_parameters():
             match n:
                 case 'weight_ih':
                     nn.init.xavier_uniform_(p)
