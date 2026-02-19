@@ -388,7 +388,7 @@ def halving_random_parameter_search(
             cv_folds = dataset.lnocv_split_dataset(
                 3, 
                 # [lambda a: a[PointingDatasetBuilder.CLUSTER]], 
-                [lambda a: a[PointingDatasetBuilder.DATASET_ID], lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]], 
+                [lambda a: a[PointingDatasetBuilder.DATASET_ID], lambda a: a[PointingDatasetBuilder.PARTICIPANT]], 
                 (dataset_limit, [lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1], lambda a: a[PointingDatasetBuilder.DATASET_ID]])
             )
 
