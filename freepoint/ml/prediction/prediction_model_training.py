@@ -975,9 +975,8 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
     gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
 
-    # TODO: We want to ignore any left handed pointing trials (since all data is mirrored, all trials have a right handed copy), then we can just train on the pointing hand, torso, and head features, reducing model input and hopefully complexity. Otherwise it needs to estimate direction with both hands.
-    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, limit=500, exclude = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT")
-    
+    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, exclude = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT")
+    # print(trials)
     model = None
     output_distribution = args.distribution
     match architecture:
