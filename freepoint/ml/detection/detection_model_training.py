@@ -186,8 +186,8 @@ class TCNPointingRecognition(nn.Module):
     def built(self):
         return self._built
     
-    def loss_func(self, labels, predictions):
-        return negative_log_likelihood_loss(labels, predictions) if self._output_distribution else torch.nn.MSELoss()(labels, predictions)
+    def calc_loss(self, labels, predictions):
+        return self._loss_func(labels, predictions)
     
     def from_hyperparams(self, **hyperparams):    
         self._built = False
