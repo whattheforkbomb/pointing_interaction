@@ -65,9 +65,10 @@ def drop_nan(df, in_features, out_features, log, phase_frame_indices):
     
     # for each nan frame, we want to adjust the frame indices used in the dataset trial extraction.
     nan_index = df[features_in_dataset].isnull()
+    nan_frames = np.any(nan_index, axis=1)
     if phase_frame_indices is not None:
         for k in phase_frame_indices.keys():
-            phase_frame_indices[k] = phase_frame_indices[k] - np.sum(nan_index[:phase_frame_indices[k]])
+            phase_frame_indices[k] = phase_frame_indices[k] - np.sum(nan_frames[:phase_frame_indices[k]])
 
         # TODO: log shift in gesture phase indices
     
