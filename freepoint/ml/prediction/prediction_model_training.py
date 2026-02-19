@@ -20,12 +20,13 @@ from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from ml.common.pointing_dataset import PointingDatasetBuilder
-from ml.common.core_model_training import pad, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model
+from ml.common.core_model_training import pad, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer
 
 ## Torch ML
 ### Model
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 from torch.utils.data import DataLoader
 
@@ -67,16 +68,6 @@ import scipy.stats as stats
 #   LSTM: RNN, timeseries, variable length input, slower to train due to batching issues, can be bayesian
 #   TCN:  CNN, fixed window, lowest complexity, can be bayesian
 
-# TODO:
-# - Setup training loop. Should already be in 'core', but double check and simplify.
-#   - Train one epoch
-#     - set model to train
-#     - feed training data batches
-#     - calculate loss for each batch
-#     - run backprop after each batch
-#   - validate after training set, using v_loss for early termination and model selection
-#   - once trained, evaluate over testing set to determine model accuracy and performance.
-# - Update models to provide hyperparameter grid, nan_strategy, padding bool (whether they need to be packed and padded for batching), and builder (from hyperparam grid)
 
 ### Models
 ## Can change to bayesian using:
@@ -107,7 +98,7 @@ class LSTMPointingPrediction(nn.Module):
         return self._built
     
     def loss_func(self, labels, predictions):
-        return negative_log_likelihood_loss(labels, predictions) if self._output_distribution else torch.nn.MSELoss()(labels, predictions)
+        return self._loss_func(labels, predictions)
     
     def from_hyperparams(self, **hyperparams):
         self._built = False
@@ -119,7 +110,12 @@ class LSTMPointingPrediction(nn.Module):
                         self.__dict__["_input_size"] = len(v)
                     case "output_distribution":
                         self.__dict__[f"_{k}"] = v
-                        self.__dict__[f"_output_channels"] = 4 if v else 2
+                        if v:
+                            self.__dict__[f"_output_channels"] = 4
+                            self.__dict__["_loss_func"] = negative_log_likelihood_loss
+                        else:
+                            self.__dict__[f"_output_channels"] = 2
+                            self.__dict__["_loss_func"] = torch.nn.MSELoss()
                     case _:
                         self.__dict__[f"_{k}"] = v
             else:
@@ -134,13 +130,33 @@ class LSTMPointingPrediction(nn.Module):
         self.lstm = nn.LSTM(input_size=self._input_size, hidden_size=self._hidden_size,
                             num_layers=self._lstm_layers, batch_first=True, device=self.device, bidirectional=False, dropout=self.dropout)
 
-        if self._fcn_layers < 2:
-            self.fc = nn.Linear(self._fcn_width, self._output_channels, device=self.device)
-        else:
-            seq = [nn.Linear(self._hidden_size, self._fcn_width, device=self.device)]
+        # init weights
+        for n, p in self.lstm.named_parameters:
+            match n:
+                case 'weight_ih':
+                    nn.init.xavier_uniform_(p)
+                case 'weight_hh':
+                    nn.init.orthogonal_(p)
+                case 'bias':
+                    nn.init.zeros_(p)
+                    p.data[self._hidden_size:2*self._hidden_size].fill_(1.0)
+
+        self.fc = nn.Linear(self._fcn_width, self._output_channels, device=self.device)
+        nn.init.xavier_uniform_(self.fc.weight)
+        nn.init.zeros_(self.fc.bias)
+
+        if self._fcn_layers > 1:
+            hidden_to_fcn = nn.Linear(self._hidden_size, self._fcn_width, device=self.device)
+            nn.init.xavier_uniform_(hidden_to_fcn.weight)
+            nn.init.zeros_(hidden_to_fcn.bias)
+            seq = []
             if self._fcn_layers > 2:
-                seq.extend([nn.Linear(self._fcn_width, self._fcn_width, device=self.device) for _ in range(self._fcn_layers-2)])
-            self.fc = nn.Sequential(*seq, nn.Linear(self._fcn_width, self._output_channels, device=self.device))
+                for _ in range(self._fcn_layers-2):
+                    fcn_layer = nn.Linear(self._fcn_width, self._fcn_width, device=self.device)
+                    nn.init.xavier_uniform_(fcn_layer.weight)
+                    nn.init.zeros_(fcn_layer.bias)
+                    seq.append(fcn_layer)
+            self.fc = nn.Sequential(*seq, self.fc)
 
         self._built = True
 
@@ -154,8 +170,8 @@ class LSTMPointingPrediction(nn.Module):
         self.dropout = dropout
         self.from_hyperparams(**{"output_distribution": output_distribution} | kwargs)
 
-    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length,):
-        return lambda df, trial_key, phase_frame_indices: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key), phase_frame_indices=phase_frame_indices)
+    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+        return lambda df, trial_key, phase_frame_indices: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
         
     def forward(self, x, seq_lengths=None):
         assert self._built
@@ -182,52 +198,15 @@ class LSTMPointingPrediction(nn.Module):
         # h_out = h_out.view(-1, self.hidden_size)
         out = self.fc(padded_out)
 
+        # need to verify if this works if it is packed...
+        # if outputting a distribution, ensure std.dev is > 0
         if self._output_distribution:
-            # mean for yaw and pitch
-            mean = out[...,0:2][..., None]
-            
-            # std.dev. for yaw and pitch
-            std = out[..., 2:4][..., None]
-            # ensure we always obtain a positive value for the std
-            std = torch.clamp(std, min=0.01)
-            
-            out = torch.distributions.Normal(mean, std)
+            out[...,2:] = F.softplus(out[...,2:]) + 1e-5
 
         return out
 
-# derived from https://www.kaggle.com/code/ceshine/pytorch-temporal-convolutional-networks
-class TCNBlockLayer(nn.Module):
-    '''
-    in_channels: number of features input to the layer.
-    out_channels: number channels to feed into next layer.
-    kernel_size: size of convolution kernel ()
-    '''
-    def __init__(self, in_channels, out_channels, kernel_size, stride, dilation, padding, dropout = 0.3, device='cpu'):
-        super().__init__()
-        self.pad = torch.nn.ZeroPad1d((padding, 0))
-        self.conv1 = nn.Conv1d(in_channels, out_channels, kernel_size, stride, 0, dilation, device=device)
-        self.conv2 = nn.Conv1d(out_channels, out_channels, kernel_size, stride, 0, dilation, device=device)
-        self.relu = nn.ReLU()
-        self.dropout = nn.Dropout(dropout)
-        self.net = nn.Sequential(self.pad, self.conv1, self.relu, self.dropout, self.pad, self.conv2, self.relu, self.dropout)
-        # self.downsample = nn.Conv1d(in_channels, out_channels, 1, device=device) if in_channels != out_channels else None
-        print(f"L1: ({in_channels}, {out_channels}), L2: ({out_channels}, {out_channels})")
-
-    def init_weights(self):
-        self.conv1.weight.data.normal_(0, 0.01)
-        self.conv2.weight.data.normal_(0, 0.01)
-        # if self.downsample is not None:
-        #     self.downsample.weight.data.normal_(0, 0.01)
-
-    def forward(self, x):
-        # print(f"Block TCN Tensor shape: {x.shape}")
-        out = (self.net(x).unsqueeze(2)).squeeze(2)
-        # out = self.net(x)
-        # res = x if self.downsample is None else self.downsample(x)
-        return self.relu(out)
-
 class TCNPointingPrediction(nn.Module):
-    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_distribution", "residual_blocks", "one_by_one_conv"])
+    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_distribution", "output_channels", "residual_blocks", "one_by_one_conv"])
     
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):
@@ -245,7 +224,7 @@ class TCNPointingPrediction(nn.Module):
         ]
     
     def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
-        return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key), phase_frame_indices=phase_frame_indices)
+        return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
 
     @property
     def packed(self):
@@ -255,8 +234,8 @@ class TCNPointingPrediction(nn.Module):
     def built(self):
         return self._built
     
-    def loss_func(self, labels, predictions):
-        return negative_log_likelihood_loss(labels, predictions) if self._output_distribution else torch.nn.MSELoss()(labels, predictions)
+    def calc_loss(self, labels, predictions):
+        return self._loss_func(labels, predictions)
     
     def from_hyperparams(self, **hyperparams):    
         self._built = False
@@ -268,7 +247,12 @@ class TCNPointingPrediction(nn.Module):
                         self.__dict__["_input_size"] = len(v)
                     case "output_distribution":
                         self.__dict__[f"_{k}"] = v
-                        self.__dict__[f"_output_channels"] = 4 if v else 2
+                        if v:
+                            self.__dict__[f"_output_channels"] = 4
+                            self.__dict__["_loss_func"] = negative_log_likelihood_loss
+                        else:
+                            self.__dict__[f"_output_channels"] = 2
+                            self.__dict__["_loss_func"] = torch.nn.MSELoss()
                     case _:
                         self.__dict__[f"_{k}"] = v
             else:
@@ -293,10 +277,16 @@ class TCNPointingPrediction(nn.Module):
             layer_in = layer_out
         # layers.append(nn.Conv1d(layer_out, layer_out, 1, device=device))
         print(f"Decoder, window_size = {self._window_size}, last_layer_channels: {layer_out}, last_layer_size: {layer_out*self._window_size}, output: ({self._predicted_frames}, {self._output_channels})")
-        self.decoder = nn.Sequential(nn.Flatten(), nn.Linear(layer_out*self._window_size, layer_out, device=self.device), nn.Linear(layer_out, self._output_channels*self._predicted_frames, device=self.device), nn.Unflatten(1, (self._predicted_frames, self._output_channels)))
+        decoder1 = nn.Linear(layer_out*self._window_size, layer_out, device=self.device)
+        nn.init.xavier_uniform_(decoder1.weight)
+        nn.init.zeros_(decoder1.bias)
+        decoder2 = nn.Linear(layer_out, self._output_channels*self._predicted_frames, device=self.device)
+        nn.init.xavier_uniform_(decoder2.weight)
+        nn.init.zeros_(decoder2.bias)
+
+        self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels)))
         self.network = nn.Sequential(*layers)
         self._built = True
-
 
     def __init__(self, output_distribution, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
@@ -305,7 +295,6 @@ class TCNPointingPrediction(nn.Module):
         self.device = device
         self.dropout = dropout
         self.from_hyperparams(**{"output_distribution": output_distribution} | kwargs)
-        
 
     def forward(self, x, features_first=False):
         assert self._built
@@ -318,6 +307,10 @@ class TCNPointingPrediction(nn.Module):
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
         res = self.decoder(res)
+
+        # if outputting a distribution, ensure std.dev is > 0
+        if self._output_distribution:
+            res[...,2:] = F.softplus(res[...,2:]) + 1e-5
 
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
@@ -381,8 +374,8 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     if expected_sequence_length is not None and input_frame.shape[0] > expected_sequence_length:
         save_logs(log, "ERROR", f"Somehow ended-up with an input frame with more rows ({input_frame.shape}) than expected input window frame count ({expected_sequence_length}))")
         invalid_frame_for_batch = True
-    if output_frame.shape[0] > predicted_frames:
-        save_logs(log, "ERROR", f"Somehow ended-up with an output frame with more rows ({output_frame.shape}) than expected predicted frame count ({predicted_frames}))")
+    if (predicted_frames > 0 and output_frame.shape[0] > predicted_frames) or (expected_sequence_length is not None and output_frame.shape[0] > expected_sequence_length):
+        save_logs(log, "ERROR", f"Somehow ended-up with an output frame with more rows ({output_frame.shape}) than expected predicted frame count ({predicted_frames if predicted_frames > 0 else expected_sequence_length}))")
         invalid_frame_for_batch = True
     
     if invalid_frame_for_batch:
@@ -402,6 +395,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
 
     trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
     gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
+    dataset_builder_logfile = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "dataset_builder_logs.tsv")
 
     trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, exclude = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT")
     # print(trials)
@@ -441,7 +435,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         trials=trials
     )
     with Progress() as p_bar:
-        dataset = dataset_builder.build(progress_bar=p_bar)
+        dataset = dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
 
     # nan_frame_count = 0
     # frame_count = 0
@@ -489,13 +483,12 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     if checkpoint_path is not None:
         model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
 
-    loss = model.loss_func
     optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
 
     epoch_count = 100
 
     if not skip_training:
-        _, output_dir = train_model(model, (train_loader, validation_loader), loss, optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, classification=False)
+        _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, classification=False)
     else:
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")

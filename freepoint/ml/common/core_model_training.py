@@ -43,11 +43,15 @@ def save_logs(log, level, msg):
 
 ### Dataset Util - Should be able to extract to core model tuning script
 def pad(df, expected_sequence_length, tailing=True, dtype=np.float32):
+        missing_rows = expected_sequence_length - df.shape[0]
         if expected_sequence_length < df.shape[0]:
             print(f"Somehow ended-up with a dataframe rows ({df.shape[0]}) exceeding the expected length ({expected_sequence_length})")
-        missing_rows = expected_sequence_length - df.shape[0]
+        if missing_rows == 0:
+            return df
+        index_cadence = df.index[1] - df.index[0]
+        missing_index = np.array([df.index[-1]+((i+1)*index_cadence) for i in range(missing_rows)], dtype=int)
         missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=dtype)
-        missing_rows = pd.DataFrame(missing_rows, columns=df.columns)
+        missing_rows = pd.DataFrame(missing_rows, columns=df.columns, index=missing_index)
         df = pd.concat([df, missing_rows] if tailing else [missing_rows, df], axis=0)
         return df
 
@@ -62,13 +66,15 @@ def drop_nan(df, in_features, out_features, log, phase_frame_indices):
     # for each nan frame, we want to adjust the frame indices used in the dataset trial extraction.
     nan_index = df[features_in_dataset].isnull()
     if phase_frame_indices is not None:
-        for k in phase_frame_indices.key():
+        for k in phase_frame_indices.keys():
             phase_frame_indices[k] = phase_frame_indices[k] - np.sum(nan_index[:phase_frame_indices[k]])
+
+        # TODO: log shift in gesture phase indices
     
     # remove nan values
     return df.loc[~nan_index], phase_frame_indices
 
-def fill_nan(df, in_features, out_features, expected_sequence_length, log, phase_frame_indices):
+def fill_nan(df, in_features, out_features, expected_trial_length, log, phase_frame_indices):
     features_in_dataset = [f for f in in_features if f in df]
     missing_features = list(set(in_features) - set(features_in_dataset))
     if len(missing_features) > 0:
@@ -77,11 +83,10 @@ def fill_nan(df, in_features, out_features, expected_sequence_length, log, phase
         save_logs(log, "ERROR", f"Features are missing: {missing_features}")
         return None, phase_frame_indices
     
-    if df.shape[0] < expected_sequence_length:
-        missing_rows = expected_sequence_length - df.shape[0]
-        missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=np.float64)
-        missing_rows = pd.DataFrame(missing_rows, columns=df.columns)
-        df = pd.concat([df, missing_rows], axis=0)
+    if df.shape[0] < expected_trial_length:
+        prepadded_shape = df.shape[0]
+        df = pad(df, expected_trial_length)
+        save_logs(log, "WARNING", f"Trial data is padded (tail) from {prepadded_shape} to {df.shape}")
 
     nan_index = df[features_in_dataset].isnull()
     nan_frames = []
@@ -95,7 +100,7 @@ def fill_nan(df, in_features, out_features, expected_sequence_length, log, phase
     # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
     #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
     if np.any(df[features_in_dataset].isnull().values):
-        print(f"Unable to fill missing data {log[1]}")
+        # print(f"Unable to fill missing data {log[1]}")
         # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
         save_logs(log, "ERROR", "Unable to fill data as too much is missing")
         return None, phase_frame_indices
@@ -166,6 +171,40 @@ def plot_stats(cms, tloss, vloss, output_dir):
     fig.savefig(join(output_dir, f"Losses.png"))
     plt.close(fig)
 
+# Model
+# derived from https://www.kaggle.com/code/ceshine/pytorch-temporal-convolutional-networks
+class TCNBlockLayer(nn.Module):
+    '''
+    in_channels: number of features input to the layer.
+    out_channels: number channels to feed into next layer.
+    kernel_size: size of convolution kernel ()
+    '''
+    def __init__(self, in_channels, out_channels, kernel_size, stride, dilation, padding, dropout = 0.3, device='cpu'):
+        super().__init__()
+        self.pad = torch.nn.ZeroPad1d((padding, 0))
+        self.conv1 = nn.Conv1d(in_channels, out_channels, kernel_size, stride, 0, dilation, device=device)
+        self.conv2 = nn.Conv1d(out_channels, out_channels, kernel_size, stride, 0, dilation, device=device)
+        self.relu = nn.ReLU()
+        self.dropout = nn.Dropout(dropout)
+        self.net = nn.Sequential(self.pad, self.conv1, self.relu, self.dropout, self.pad, self.conv2, self.relu, self.dropout)
+        self.init_weights()
+        # self.downsample = nn.Conv1d(in_channels, out_channels, 1, device=device) if in_channels != out_channels else None
+        print(f"L1: ({in_channels}, {out_channels}), L2: ({out_channels}, {out_channels})")
+
+    def init_weights(self):
+        nn.init.xavier_uniform_(self.conv1.weight)
+        if self.conv1.bias is not None:
+            nn.init.zeros_(self.conv1.bias)
+        nn.init.kaiming_uniform_(self.conv2.weight, nonlinearity='relu')
+        if self.conv2.bias is not None:
+            nn.init.zeros_(self.conv2.bias)
+        
+    def forward(self, x):
+        # print(f"Block TCN Tensor shape: {x.shape}")
+        out = (self.net(x).unsqueeze(2)).squeeze(2)
+        # out = self.net(x)
+        # res = x if self.downsample is None else self.downsample(x)
+        return self.relu(out)
 
 ### Training
 ## Training Util
@@ -175,13 +214,11 @@ def negative_log_likelihood_loss(dists, labels):
     # std.dev. for yaw and pitch
     std = dists[..., 2:] #[..., None]
     # ensure we always obtain a positive value for the std
-    std = torch.clamp(std, min=0.01)
     
-    print(mean.shape, std.shape)
-    normals = torch.distributions.Normal(mean, std)
-    return -normals.log_prob(labels).sum()
+    normals = torch.distributions.Independent(torch.distributions.Normal(mean, std), 1)
+    return -normals.log_prob(labels).mean()
 
-def test_model(model, test_dataset, padding, loss_function, model_tuning_dir):
+def test_model(model, test_dataset, padding, model_tuning_dir):
     model.eval()
                 
     hipfire_eval = {
@@ -234,7 +271,7 @@ def test_model(model, test_dataset, padding, loss_function, model_tuning_dir):
             cm["ACTUAL"].extend(tlabels_list)
             cm["PREDICTION"].extend(toutputs_list)
             with open(join(model_tuning_dir, f'CVLoss.csv'), 'a') as validation_logs:
-                cv_loss = loss_function(tlabels_list, toutputs_list)
+                cv_loss = model.calc_loss(tlabels_list, toutputs_list)
                 validation_logs.write(f",E{i},{cv_loss:.6f}\n")
             p_bar.advance(t_task)
         plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, None, None, model_tuning_dir)
@@ -243,13 +280,14 @@ def test_model(model, test_dataset, padding, loss_function, model_tuning_dir):
 def halving_random_parameter_search(
     model, training_data_dirs, input_feature_lists, output_features, expected_trial_length,
     sample_rate, checkpoint_dir, cache_limit, classification, feature_extractor,
-    trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, halving_factor=1.5, epsilon=5e-3
+    trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, halving_factor=1.5, epsilon=5e-3, lr=2e-3
 ):
     model_tuning_dir = join(checkpoint_dir, "Tuning")
     if not isdir(model_tuning_dir):
         mkdir(model_tuning_dir)
-    feature_processing_log_file = join(model_tuning_dir, "trial_extraction_logs.tsv")
-    gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs.tsv")
+    # feature_processing_log_file = join(model_tuning_dir, "trial_extraction_logs")
+    # gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs")
+    dataset_builder_log_file = join(model_tuning_dir, "dataset_builder_logs")
     dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames"])
     
     def calculate_budget(sample_count):
@@ -319,8 +357,7 @@ def halving_random_parameter_search(
             hp = grid[hpg_idx]
             hp_string = '\n      | '.join([f'{k} - {v if k != "input_features" else len(v)}' for k, v in hp.items()])
             print(f"    | HyperParams-{hpg_idx}\n      | {hp_string}")
-            nan_strategy = model.nan_strategy(hp["input_features"], output_features, gap_filling_log_file, expected_trial_length)
-            loss_function = model.loss_func
+            nan_strategy = model.nan_strategy(hp["input_features"], output_features, None, expected_trial_length)
 
             # Avoid reloading the cached data if the dataset i/o hasn't changed.
             different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
@@ -330,7 +367,7 @@ def halving_random_parameter_search(
                     training_data_dirs, 
                     data_cache,
                     nan_strategy,
-                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", None), hp.get("predicted_frames", -1), log=(feature_processing_log_file, trial_key)), 
+                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", None), hp.get("predicted_frames", -1), None), 
                     hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1),
                     cache_limit,
@@ -341,15 +378,16 @@ def halving_random_parameter_search(
                 print(f"    | Building Dataset with new parameters.")
                 
                 with Progress() as p_bar:
-                    dataset = dataset.build(progress_bar=p_bar)
+                    dataset = dataset.build(progress_bar=p_bar, log_file=f"{dataset_builder_log_file}-{hpg_idx}.tsv")
             else:
                 print(f"    | Reusing dataset as no relevant parameters adjusted.")
             previous_hp = {**hp}
 
             print(f"    | Splitting Dataset for Leave N Out Cross Validation.")
-            cv_folds = dataset.cv_split_dataset(
+            cv_folds = dataset.lnocv_split_dataset(
                 3, 
-                [lambda a: a[PointingDatasetBuilder.CLUSTER]], 
+                # [lambda a: a[PointingDatasetBuilder.CLUSTER]], 
+                [lambda a: a[PointingDatasetBuilder.DATASET_ID], lambda a: a[PointingDatasetBuilder.DATASET_ID]], 
                 (dataset_limit, [lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1], lambda a: a[PointingDatasetBuilder.DATASET_ID]])
             )
 
@@ -359,12 +397,12 @@ def halving_random_parameter_search(
                 # update the model to use the new parameters
                 model.from_hyperparams(**hp)
                 model.build_network()
-                optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
+                optimiser = optim.SGD(model.parameters(), lr=lr, momentum=0.5)
                 train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=PointingDataset.collate)
                 validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=PointingDataset.collate)
                 
                 # print(train_dataset.dataset[0])
-                v_loss, _ = train_model(model, (train_dataset, validate_dataset), loss_function, optimiser, None, epoch_count, epsilon = epsilon, patience=3, classification=classification)
+                v_loss, _ = train_model(model, (train_dataset, validate_dataset), optimiser, None, epoch_count, epsilon = epsilon, patience=3, classification=classification)
                 cv_losses.append(v_loss)
             avg_cv_loss = np.nanmean(cv_losses)
             hpg_logs.append([hpg_idx, avg_cv_loss])
@@ -376,7 +414,7 @@ def halving_random_parameter_search(
                                 
                 feature_file  = join(checkpoint_dir, f"{grid_name}.json")
                 with open(feature_file , 'w') as hpf:
-                    json.dump(hyperparams, hpf)
+                    json.dump(hp, hpf)
         
         return hpg_logs
 
@@ -440,7 +478,7 @@ def halving_random_parameter_search(
     return best_parameter_sample
         
 ## Training Loops
-def train_one_epoch(epoch_index, loss_fn, training_loader: DataLoader, optimizer, model, checkpoint_dir):
+def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, checkpoint_dir):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
         print(f'    | batch {i+1} loss: {last_loss:.6f}')
@@ -491,7 +529,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader: DataLoader, optimizer
             # Compute the loss and its gradients
             # print(f"Calculating loss, output shape: {outputs.shape}, labels shape: {labels.shape}")
             # print(outputs.shape, labels.shape)
-            loss = loss_fn(outputs, labels)
+            loss = model.calc_loss(outputs, labels)
             loss.backward()
             optimizer.step()
             running_loss += loss.item()
@@ -508,7 +546,7 @@ def train_one_epoch(epoch_index, loss_fn, training_loader: DataLoader, optimizer
 
     return np.mean(losses)
 
-def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20, classification=True):
+def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20, classification=True):
     first_epoch_num = 0
     if last_checkpoint_path is not None:
         checkpoint_dir = dirname(last_checkpoint_path)
@@ -521,7 +559,7 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
-        avg_loss = train_one_epoch(epoch_number, loss_fn, datasets[0], optimizer, model, checkpoint_dir)
+        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir)
 
         # Set the model to evaluation mode, disabling dropout and using population statistics for batch normalization.
         model.eval()
@@ -563,7 +601,7 @@ def train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, 
                 # print(vlabels.shape, voutputs.shape)
                 voutputs_list = voutputs.to("cpu").numpy().tolist()
                 vlabels_list = vlabels.to("cpu").numpy().tolist()
-                vloss = loss_fn(voutputs, vlabels)
+                vloss = model.calc_loss(voutputs, vlabels)
                 running_vloss += vloss.item()
                 p_bar.advance(v_task, advance=1)
                 

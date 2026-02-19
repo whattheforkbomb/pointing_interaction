@@ -7,67 +7,113 @@ from rich.progress import Progress
 from datetime import datetime
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
 import json
-import matplotlib
-matplotlib.use('agg')
-import matplotlib.pyplot as plt
 # from torchsummary import summary
 
 ## Data
 from os.path import isfile, isdir, join, dirname, basename
-from os import getpid, mkdir, listdir, rmdir, remove
+from os import getpid, mkdir, listdir, remove
 from pathlib import Path
 from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from itertools import product
-from freepoint.ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
-
+from ml.common.pointing_dataset import PointingDatasetBuilder
+from ml.common.core_model_training import pad, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer
 
 ## Torch ML
 ### Model
 import torch
-from torch import LongTensor, FloatTensor
 import torch.nn as nn
-import torch.nn.functional as F
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
-from torch.autograd import Variable
 from torch.utils.data import DataLoader
 
 ### Training
 import torch.optim as optim
+import scipy.stats as stats
 
-class json_serialize(json.JSONEncoder):
-    def default(self, obj):
-        if isinstance(obj, np.integer):
-            return int(obj)
-        if isinstance(obj, np.floating):
-            return float(obj)
-        if isinstance(obj, np.ndarray):
-            return obj.tolist()
-        return json.JSONEncoder.default(self, obj)
+### Models
+class LSTMPointingRecognition(nn.Module):
+    _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels"])
 
-class LSTMPointingClassifier(nn.Module):
-   def __init__(self, input_size, output_channels, device, hidden_size, lstm_layers, fcn_layers, fcn_width, dropout=0.2):
-        super().__init__()
-        self.input_size = input_size
-        self.output_channels = output_channels
-        self.hidden_size = hidden_size
-        self.num_layers = lstm_layers
-        self.name = "LSTM"
-        self.output_window_size = -1
+    @staticmethod
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):    
+        return [
+            # parameter - ((sample_ranges), num_samples)
+            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
+            # "hidden_size": sorted(prng.choice(np.arange(8, 64, dtype=int), size=8, replace=False).tolist(), reverse=True),
+            ("hidden_size", lambda hp: stats.randint(8, 64).rvs()),
+            ("lstm_layers", lambda hp: stats.randint(2, 16).rvs()),
+            ("fcn_layers", lambda hp: stats.randint(2, 8).rvs()),
+            ("fcn_width", lambda hp: stats.randint(8, 128).rvs()),
+        ]
+
+    @property
+    def packed(self):
+        return True
+    
+    @property
+    def built(self):
+        return self._built
+    
+    def calc_loss(self, labels, predictions):
+        return self._loss_func(labels, predictions)
+    
+    def from_hyperparams(self, **hyperparams):
+        self._built = False
+        invalid_params = []
+        for k, v in hyperparams.items():
+            if k in LSTMPointingRecognition._ALLOWED_KEYS:
+                match k:
+                    case "input_features":
+                        self.__dict__["_input_size"] = len(v)
+                    case "output_channels":
+                        # TODO: Double check the weights used
+                        if v == 1:
+                            self.__dict__["_loss_func"] = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32), device='cuda'))
+                        else:
+                            self.__dict__["_loss_func"] = torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array([0.4717283951, 1, 1.2], dtype=np.float32), device='cuda'))
+                        self.__dict__[f"_{k}"] = v
+                    case _:
+                        self.__dict__[f"_{k}"] = v
+            else:
+                invalid_params.append(k)
+        if len(invalid_params) > 0:
+            print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
+
+    def build_network(self, hyperparams = None):
+        if hyperparams is not None:
+            self.from_hyperparams(**hyperparams)
+
+        self.lstm = nn.LSTM(input_size=self._input_size, hidden_size=self._hidden_size,
+                            num_layers=self._lstm_layers, batch_first=True, device=self.device, bidirectional=False, dropout=self.dropout)
         
-        self.lstm = nn.LSTM(input_size=input_size, hidden_size=hidden_size,
-                            num_layers=lstm_layers, batch_first=True, device=device, bidirectional=False, dropout=dropout)
-        
-        if fcn_layers < 2:
-            self.fc = nn.Linear(fcn_width, output_channels, device=device)
-        else:
-            seq = [nn.Linear(hidden_size, fcn_width, device=device)]
-            if fcn_layers > 2:
-                seq.extend([nn.Linear(fcn_width, fcn_width, device=device) for _ in range(fcn_layers-2)])
-            self.fc = nn.Sequential(*seq, nn.Linear(fcn_width, output_channels, device=device))
+        # init weights
+        for n, p in self.lstm.named_parameters:
+            match n:
+                case 'weight_ih':
+                    nn.init.xavier_uniform_(p)
+                case 'weight_hh':
+                    nn.init.orthogonal_(p)
+                case 'bias':
+                    nn.init.zeros_(p)
+                    p.data[self._hidden_size:2*self._hidden_size].fill_(1.0)
 
-   def forward(self, x, seq_lengths=None):
+        if self._fcn_layers > 1:
+            hidden_to_fcn = nn.Linear(self._hidden_size, self._fcn_width, device=self.device)
+            nn.init.xavier_uniform_(hidden_to_fcn.weight)
+            nn.init.zeros_(hidden_to_fcn.bias)
+            seq = []
+            if self._fcn_layers > 2:
+                for _ in range(self._fcn_layers-2):
+                    fcn_layer = nn.Linear(self._fcn_width, self._fcn_width, device=self.device)
+                    nn.init.xavier_uniform_(fcn_layer.weight)
+                    nn.init.zeros_(fcn_layer.bias)
+                    seq.append(fcn_layer)
+            self.fc = nn.Sequential(*seq, self.fc)
+
+        self._built = True
+
+    def forward(self, x, seq_lengths=None):
         # h_0 = Variable(torch.zeros(
         #     (self.num_layers, x.size(0), self.hidden_size), dtype=np.float64))
         
@@ -92,58 +138,113 @@ class LSTMPointingClassifier(nn.Module):
         out = self.fc(padded_out)
         return out
 
-# derived from https://www.kaggle.com/code/ceshine/pytorch-temporal-convolutional-networks
-class TCNBlockLayer(nn.Module):
-    '''
-    in_channels: number of features input to the layer.
-    out_channels: number channels to feed into next layer.
-    kernel_size: size of convolution kernel ()
-    '''
-    def __init__(self, in_channels, out_channels, kernel_size, stride, dilation, padding, dropout = 0.3, device='cpu'):
+    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length,):
+        return lambda df, trial_key, phase_frame_indices: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key), phase_frame_indices=phase_frame_indices)
+    
+    def __init__(self, output_channels, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
-        self.pad = torch.nn.ZeroPad1d((padding, 0))
-        self.conv1 = nn.Conv1d(in_channels, out_channels, kernel_size, stride, 0, dilation, device=device)
-        self.conv2 = nn.Conv1d(out_channels, out_channels, kernel_size, stride, 0, dilation, device=device)
-        self.relu = nn.ReLU()
-        self.dropout = nn.Dropout(dropout)
-        self.net = nn.Sequential(self.pad, self.conv1, self.relu, self.dropout, self.pad, self.conv2, self.relu, self.dropout)
-        # self.downsample = nn.Conv1d(in_channels, out_channels, 1, device=device) if in_channels != out_channels else None
-        print(f"L1: ({in_channels}, {out_channels}), L2: ({out_channels}, {out_channels})")
+        self._built = False
+        self.window_size = None
+        self.name = "LSTM"
+        self.output_window_size = -1
+        self.device = device
+        self.dropout = dropout
+        self.from_hyperparams(**({"output_channels": output_channels} | kwargs))
 
-    def init_weights(self):
-        self.conv1.weight.data.normal_(0, 0.01)
-        self.conv2.weight.data.normal_(0, 0.01)
-        # if self.downsample is not None:
-        #     self.downsample.weight.data.normal_(0, 0.01)
+class TCNPointingRecognition(nn.Module):
+    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_channels", "residual_blocks", "one_by_one_conv"])
+    
+    @staticmethod
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):
+        return [
+            # parameter - ((sample_ranges), num_samples)
+            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
+            ("window_size", lambda hp: stats.randint(30//sample_rate, np.min([150//sample_rate, expected_trial_length//sample_rate])).rvs()), # pick between 0.5 - 3s for window size
+            ("predicted_frames", lambda hp: 1 if hp["window_size"] < 3 else stats.randint(1, int(hp["window_size"] * 0.75)).rvs()), # this is dependent on the window size...
+            ("depth", lambda hp: stats.randint(2, 5).rvs()),
+            ("channel_base", lambda hp: 2**(stats.randint(6,9).rvs())),
+            ("kernel_size", lambda hp: stats.randint(6, 24).rvs()),
+            ("dilation_base", lambda hp: stats.randint(2, 4).rvs()),
+            ("residual_blocks", lambda hp: False),
+            ("one_by_one_conv", lambda hp: False)
+        ]
+    
+    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+        return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key), phase_frame_indices=phase_frame_indices)
 
-    def forward(self, x):
-        # print(f"Block TCN Tensor shape: {x.shape}")
-        out = (self.net(x).unsqueeze(2)).squeeze(2)
-        # out = self.net(x)
-        # res = x if self.downsample is None else self.downsample(x)
-        return self.relu(out)
+    @property
+    def packed(self):
+        return False
+    
+    @property
+    def built(self):
+        return self._built
+    
+    def loss_func(self, labels, predictions):
+        return negative_log_likelihood_loss(labels, predictions) if self._output_distribution else torch.nn.MSELoss()(labels, predictions)
+    
+    def from_hyperparams(self, **hyperparams):    
+        self._built = False
+        invalid_params = []
+        for k, v in hyperparams.items():
+            if k in TCNPointingRecognition._ALLOWED_KEYS:
+                match k:
+                    case "input_features":
+                        self.__dict__["_input_size"] = len(v)
+                    case "output_channels":
+                        # TODO: Double check the weights used
+                        if v == 1:
+                            self.__dict__["_loss_func"] = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32), device='cuda'))
+                        else:
+                            self.__dict__["_loss_func"] = torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array([0.4717283951, 1, 1.2], dtype=np.float32), device='cuda')) 
+                        self.__dict__[f"_{k}"] = v
+                    case _:
+                        self.__dict__[f"_{k}"] = v
+            else:
+                invalid_params.append(k)
+        if len(invalid_params) > 0:
+            print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
 
-class TCNPointingClassifier(nn.Module):
-    def __init__(self, in_channels, channel_base, out_channels, window_size, predicted_frames, depth, kernel_size, device, dilation_base=2, residual_blocks=False, one_by_one_conv=False, dropout=0.2):
-        super().__init__()
-        self.name = "TCN"
+    def build_network(self, hyperparams = None):
+        if hyperparams is not None:
+            self.from_hyperparams(**hyperparams)
+            
         layers = []
-        mid_layer = (depth-1) / 2
-        layer_in = in_channels
-        for i in range(depth):
-            dilation_size = dilation_base ** i
-            padding = (kernel_size-1) * dilation_size
-            layer_out = channel_base // int(np.abs(mid_layer - i)+1)# if i < depth else window_size
-            print(f"Block-{i}, in_channels: {layer_in}, channel_base: {layer_out}, dilation: {dilation_size}, kernel: {kernel_size}, padding: {padding}")
-            layers.append(TCNBlockLayer(layer_in, layer_out, kernel_size, stride=1, dilation=dilation_size,
-                                     padding=padding, dropout=dropout, device=device))
+        mid_layer = (self._depth-1) / 2
+        layer_in = self._input_size
+        for i in range(self._depth):
+            dilation_size = self._dilation_base ** i
+            padding = (self._kernel_size-1) * dilation_size
+            layer_out = self._channel_base // int(np.abs(mid_layer - i)+1)# if i < depth else window_size
+            print(f"Block-{i}, in_channels: {layer_in}, channel_base: {layer_out}, dilation: {dilation_size}, kernel: {self._kernel_size}, padding: {padding}")
+            layers.append(TCNBlockLayer(layer_in, layer_out, self._kernel_size, stride=1, dilation=dilation_size,
+                                     padding=padding, dropout=self.dropout, device=self.device))
             layer_in = layer_out
         # layers.append(nn.Conv1d(layer_out, layer_out, 1, device=device))
-        print(f"Decoder, window_size = {window_size}, last_layer_channels: {layer_out}, last_layer_size: {layer_out*window_size}, output: ({predicted_frames}, {out_channels})")
-        self.decoder = nn.Sequential(nn.Flatten(), nn.Linear(layer_out*window_size, layer_out, device=device), nn.Linear(layer_out, out_channels*predicted_frames, device=device), nn.Unflatten(1, (predicted_frames, out_channels)))
+        print(f"Decoder, window_size = {self._window_size}, last_layer_channels: {layer_out}, last_layer_size: {layer_out*self._window_size}, output: ({self._predicted_frames}, {self._output_channels})")
+        
+        decoder1 = nn.Linear(layer_out*self._window_size, layer_out, device=self.device)
+        nn.init.xavier_uniform_(decoder1.weight)
+        nn.init.zeros_(decoder1.bias)
+        decoder2 = nn.Linear(layer_out, self._output_channels*self._predicted_frames, device=self.device)
+        nn.init.xavier_uniform_(decoder2.weight)
+        nn.init.zeros_(decoder2.bias)
+
+        self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels)))
         self.network = nn.Sequential(*layers)
+        self._built = True
+
+    def __init__(self, output_channels, dropout=0.2, device="cuda", **kwargs):
+        super().__init__()
+        self._built = False
+        self.name = "TCN"
+        self.device = device
+        self.dropout = dropout
+        self.from_hyperparams(**({"output_channels": output_channels} | kwargs))
 
     def forward(self, x, features_first=False):
+        assert self._built
+
         # print(f"Model Input Tensor shape: {x.shape}")
         if not features_first:
             x = x.transpose(1,2)
@@ -152,10 +253,11 @@ class TCNPointingClassifier(nn.Module):
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
         res = self.decoder(res)
+
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
 
-def train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, padded_data=False):
+def old_train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, padded_data=False):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
         print(f'    | batch {i+1} loss: {last_loss:.6f}')
@@ -931,13 +1033,13 @@ def main(checkpoint_dir, resample, architecture, expected_sequence_length, input
         case "LSTM":
             predicted_frames = -1
             if model is None:
-                model = LSTMPointingClassifier(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
+                model = LSTMPointingRecognition(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
             padding = True
             nan_strategy = lambda df, trial_key: drop_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
         case "TCN":
             predicted_frames = hyperparams.get("predicted_frames", hyperparams.get("window_size", -1))
             if model is None:
-                model = TCNPointingClassifier(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["output_channels"], hyperparams["window_size"], predicted_frames, hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
+                model = TCNPointingRecognition(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["output_channels"], hyperparams["window_size"], predicted_frames, hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
             padding = False
             nan_strategy = lambda df, trial_key: fill_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
     

@@ -13,12 +13,12 @@ from hmmlearn.hmm import GaussianHMM
 from torch.utils.data import DataLoader, SubsetRandomSampler
 
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
+from ml.common.core_model_training import pad, fill_nan
 
 ### Developed with usage of Copilot
 
 ## Consts
 # Number of states
-FULL_POINTING_STATES = 5
 # Mapping between state value and label
 FULL_ID_TO_STATE = {
     0: "NULL",
@@ -27,6 +27,7 @@ FULL_ID_TO_STATE = {
     3: "RIGHT_START",
     4: "RIGHT_HOLD"
 }
+FULL_POINTING_STATES = len(FULL_ID_TO_STATE)
 # pointing phase features: 
 #   "POINTING_PHASE", "POINTING_PHASE_NUMERIC", "IS_NULL_PHASE", "IS_START_PHASE", "IS_POINTING_PHASE", 
 #   "HANDED_POINTING_PHASE_NUMERIC", "LEFT_POINTING_PHASE_NUMERIC", "LEFT_IS_NULL_PHASE", "LEFT_IS_START_PHASE", 
@@ -47,13 +48,13 @@ FULL_transition_matrix[3, 4] = 1  # RIGHT_START->RIGHT_HOLD
 FULL_transition_matrix[4, 4] = 1  # RIGHT_HOLD->RIGHT_HOLD
 FULL_transition_matrix[4, 0] = 1  # RIGHT_HOLD->NA
 
-FULL_NP_POINTING_STATES = 3
 FULL_NP_ID_TO_STATE = {
     0: "NULL",
     1: "LEFT_HOLD",
     2: "RIGHT_HOLD"
 }
-NSH_OUTPUT_FEATURES = ["IS_POINTING_PHASE"]
+FULL_NP_POINTING_STATES = len(FULL_NP_ID_TO_STATE)
+FULL_NP_OUTPUT_FEATURES = ["HANDED_IS_POINTING_PHASE"]
 FULL_NP_transition_matrix = np.zeros((FULL_NP_POINTING_STATES, FULL_NP_POINTING_STATES), dtype=float)
 FULL_NP_transition_matrix[0, 0] = 1  # NA->NA
 FULL_NP_transition_matrix[0, 1] = 1  # NA->LEFT_HOLD
@@ -63,13 +64,13 @@ FULL_NP_transition_matrix[0, 2] = 1  # NA->RIGHT_HOLD
 FULL_NP_transition_matrix[2, 2] = 1  # RIGHT_HOLD->RIGHT_HOLD
 FULL_NP_transition_matrix[2, 0] = 1  # RIGHT_HOLD->NA
 
-NSH_POINTING_STATES = 3
 NSH_ID_TO_STATE = {
     0: "NULL",
     1: "START",
     2: "HOLD"
 }
-NSH_OUTPUT_FEATURES = ["IS_POINTING_PHASE"]
+NSH_POINTING_STATES = len(NSH_ID_TO_STATE)
+NSH_OUTPUT_FEATURES = ["POINTING_PHASE_NUMERIC"]
 NSH_transition_matrix = np.zeros((NSH_POINTING_STATES, NSH_POINTING_STATES), dtype=float)
 NSH_transition_matrix[0, 0] = 1  # NA->NA
 NSH_transition_matrix[0, 1] = 1  # NA->START
@@ -78,24 +79,17 @@ NSH_transition_matrix[1, 2] = 1  # START->HOLD
 NSH_transition_matrix[2, 2] = 1  # HOLD->HOLD
 NSH_transition_matrix[2, 0] = 1  # HOLD->NA
 
-NP_POINTING_STATES = 2
 NP_ID_TO_STATE = {
     0: "NULL",
     1: "HOLD"
 }
+NP_POINTING_STATES = len(NP_ID_TO_STATE)
 NP_OUTPUT_FEATURES = ["IS_POINTING_PHASE"]
 NP_transition_matrix = np.zeros((NP_POINTING_STATES, NP_POINTING_STATES), dtype=float)
 NP_transition_matrix[0, 0] = 1  # NA->NA
 NP_transition_matrix[0, 1] = 1  # NA->HOLD
 NP_transition_matrix[1, 1] = 1  # HOLD->HOLD
 NP_transition_matrix[1, 0] = 1  # HOLD->NA
-
-
-# Update these based on the intended IO
-POINTING_STATES = FULL_POINTING_STATES
-ID_TO_STATE = FULL_ID_TO_STATE
-OUTPUT_FEATURES = FULL_OUTPUT_FEATURES
-transition_matrix = FULL_transition_matrix
 
 ## Util Functions
 def normalize_rows(mat, eps=1e-12):
@@ -105,49 +99,7 @@ def normalize_rows(mat, eps=1e-12):
     mat = mat / np.clip(row_sums, eps, None)
     return mat
 
-def fill_nan(df, in_features, out_features, expected_sequence_length, phases = None):
-    features_in_dataset = [f for f in in_features if f in df]
-    missing_features = list(set(in_features) - set(features_in_dataset))
-    if len(missing_features) > 0:
-        print(f"Trial is missing features {missing_features}")
-        return None
-    
-    if df.shape[0] < expected_sequence_length:
-        missing_rows = expected_sequence_length - df.shape[0]
-        missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=np.float64)
-        missing_rows = pd.DataFrame(missing_rows, columns=df.columns)
-        df = pd.concat((df, missing_rows), axis=0)
-
-    nan_index = df[features_in_dataset].isnull()
-    if np.any(nan_index):
-        df.loc[:, features_in_dataset] = df[features_in_dataset].ffill(axis=0, inplace=False).values
-
-    still_nan_index = df[features_in_dataset].isnull()
-    if np.any(still_nan_index):
-        print(f"Unable to fill missing data\n{df.loc[still_nan_index, features_in_dataset]}")
-        return None
-    
-    return df
-
-def pad(df, expected_sequence_length, axis=0, columns=None, dtype=np.float32):
-        padding = np.zeros((expected_sequence_length-df.shape[0] if axis == 0 else df.shape[0], df.shape[1] if columns is None else len(columns)), dtype=dtype)
-        padding.fill(0.)
-        if axis == 0:
-            padding = pd.DataFrame(padding, columns=df.columns.copy())
-        else:
-            padding = pd.DataFrame(padding, columns=columns, index=df.index.copy())
-        if axis == 0 and padding.shape[0] == df.shape[0]:
-            padded = padding
-        else:
-            padded = pd.concat([df, padding], ignore_index=False, axis=axis)
-        return padded
-
-def get_features(dataframe, in_features, out_features, expected_sequence_length, log=None):
-    shape_logs = []
-    # filtered_dataframe = dataframe
-    shape_logs.append(f"Original dataframe shape {dataframe.shape}")
-    # get class indexes from the single pointing phase column. Change to an N x C vector (where C is number of classes) with rows containing class probabilities if trying to predict likely class rather than specific class. Our data doesn't quite suit that, as we don't have fuzzy labels.
-    
+def get_features(dataframe, in_features, out_features, expected_sequence_length, predicted_frames = -1):
     sequence_length = dataframe.shape[0]
     # drop nan frames if we're expecting a fixed-length input (LSTM)
     if expected_sequence_length is not None:
@@ -158,34 +110,58 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
         filtered_dataframe = dataframe
 
     output_frame = filtered_dataframe.loc[:, out_features]
-    output_frame = output_frame.astype('int64')
-    shape_logs.append(f"output frame shape {output_frame.shape}")
+    # shape_logs.append(f"output frame shape {output_frame.shape}")
 
-    input_frame = filtered_dataframe.loc[:, in_features]
-
-    if expected_sequence_length is not None and sequence_length < expected_sequence_length:
-        input_frame = pad(input_frame, expected_sequence_length)
-        output_frame = pad(output_frame, expected_sequence_length, dtype=np.int64)
-
-    float64_cols = list(input_frame.select_dtypes(include='float64'))
-    if len(float64_cols) > 0:
-        input_frame[float64_cols] = input_frame.loc[:, float64_cols].astype('float32')
-
-    shape_logs.append(f"input frame shape post float64 => float32 conversion {input_frame.shape}")
+    input_frame = filtered_dataframe.loc[:, in_features].astype('float32')
     
-    if input_frame.shape[0] != output_frame.shape[0]:
-        print(f"Somehow the features ({input_frame.shape[0]}) and labels ({output_frame.shape[0]}) dataframes have different lengths... raw frame: {dataframe.shape}, filtered frame: {filtered_dataframe.shape}", "\n".join(shape_logs))
+    # We want to pad the leading frames since we want to predict the last n valid frames
+    if expected_sequence_length is not None and sequence_length < expected_sequence_length:
+        print(f"Padding - input: {input_frame}, output: {output_frame}, expected: {expected_sequence_length}")
+        tail_padding = predicted_frames<1
+        input_frame = pad(input_frame, expected_sequence_length, tailing=tail_padding)
+        output_frame = pad(output_frame, expected_sequence_length, tailing=tail_padding)
+        print(f"Padded - input: {input_frame}, output: {output_frame}, tailing: {tail_padding}")
+
+    # trim output size to predicted frames, if set
+    if predicted_frames > 0:
+        output_frame = output_frame.iloc[-predicted_frames:, :]
+
+    # float64_cols = list(input_frame.select_dtypes(include='float32'))
+    # if len(float64_cols) > 0:
+    #     input_frame[float64_cols] = input_frame.loc[:, float64_cols].astype('float32')
+
+    # shape_logs.append(f"input frame shape post float64 => float32 conversion {input_frame.shape}")
+    
+    # Only want to throw an error if the predicted frames is the window size.
+    if input_frame.shape[0] != output_frame.shape[0] and predicted_frames < 0:
+        print(f"Somehow the features ({input_frame.shape[0]}) and labels ({output_frame.shape[0]}) dataframes have different lengths... raw frame: {dataframe.shape}, filtered frame: {filtered_dataframe.shape}")
+        # print("")
         return None, None, None
+    
     # print(input_frame.dtypes, output_frame.dtypes)
     nan_input_cols = np.any(np.isnan(input_frame), axis=0)
     nan_output_cols = np.any(np.isnan(output_frame), axis=0)
     if np.any(nan_input_cols) or np.any(nan_output_cols):
-        print(f"Either the input or output contains fields with missing values. Input - {np.sum(nan_input_cols)} cols, Output - {np.sum(nan_output_cols)} cols")
+        print("Why do we have nan values?")
         return None, None, None
     
-    float64_cols = list(input_frame.select_dtypes(include='float64'))
+    invalid_frame_for_batch = False
+    if expected_sequence_length is not None and input_frame.shape[0] > expected_sequence_length:
+        print(f"Input shape: {input_frame.shape[0]} - Expected: {expected_sequence_length}")
+        invalid_frame_for_batch = True
+    if (predicted_frames > 0 and output_frame.shape[0] > predicted_frames) or (expected_sequence_length is not None and output_frame.shape[0] > expected_sequence_length):
+        print(f"Somehow ended-up with an output frame with more rows ({output_frame.shape}) than expected predicted frame count ({predicted_frames if predicted_frames > 0 else expected_sequence_length}))")
+        invalid_frame_for_batch = True
+    
+    if invalid_frame_for_batch:
+        # print("Why are we missing rows?")
+        return None, None, None
 
-    return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
+    # float64_cols = list(input_frame.select_dtypes(include='float64'))
+    # if len(float64_cols) > 0:
+    #     save_logs(log, "WARNING", f"Features with `Double' dtype are present even after converting to `Float'... {float64_cols}")
+
+    return (input_frame.loc[:, in_features].astype('float32').values, output_frame.values, sequence_length)
 
 def segments_from_states(states):
     """
@@ -308,7 +284,7 @@ def estimate_supervised_hmm_params(data_loader,
     
     with Progress() as t_bar: 
         t_task = t_bar.add_task(f"Creating Sample Windows From Trials", total=len(data_loader))
-        for X, y, size, metadata in data_loader:
+        for X, y, size, metadata, dropped in data_loader:
             samples = X.numpy()[0,...]
             labels = y.numpy()[0,...]
             # print(f"data shapes: {samples.shape}, {labels.shape}")
@@ -399,8 +375,15 @@ def viterbi_decode(model, X):
 
 ## Program Start
 data_cache = OrderedDict()
-# input_feature_path = "D:/TRAD_ML_FEATURES/fingerless.txt"
-input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
+input_feature_path = "D:/TRAD_ML_FEATURES/fingerless.txt"
+
+# Update these based on the intended IO
+POINTING_STATES = FULL_NP_POINTING_STATES
+ID_TO_STATE = FULL_NP_ID_TO_STATE
+OUTPUT_FEATURES = FULL_NP_OUTPUT_FEATURES
+transition_matrix = FULL_NP_transition_matrix
+
+# input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 output_path = f"D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/hmm_models/HMM_{timestamp}.npz"
 input_features = []
@@ -411,20 +394,24 @@ if isfile(input_feature_path):
 if len(input_features) < 1:
     print(f"Not input features found at: {input_feature_path}")
     exit(2)
-output_features = ["HANDED_POINTING_PHASE_NUMERIC"]
-training_data_dir = ["D:/OLDPointingData/AUGMENTED", "D:/NewPointingData/AUGMENTED"]
+# output_features = ["HANDED_POINTING_PHASE_NUMERIC"]
+training_data_dirs = ["D:/OLDPointingData/AUGMENTED", "D:/NewPointingData/AUGMENTED"]
 cache_limit = 6666
-resample = 5 # 20Hz
-window_size = 350 // 5
-expected_sequence_length = 450
+sample_rate = 5 # 20Hz
+window_size = 150 // 5
+expected_trial_length = 450
+trials = PointingDatasetBuilder.__fetchtrials__(training_data_dirs)
 dataset_builder = PointingDatasetBuilder(
-    training_data_dir,
+    training_data_dirs, 
     data_cache,
-    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_sequence_length, None),
-    lambda df, trial_key: get_features(df, input_features, output_features, None), 
-    window_size=window_size, 
-    cache_limit=cache_limit,
-    sample_rate=resample
+    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, OUTPUT_FEATURES, expected_trial_length, None, phase_frame_indices=phase_frame_indices),
+    lambda df, trial_key: get_features(df, input_features, OUTPUT_FEATURES, window_size, -1), 
+   -1, 
+    window_size,
+    cache_limit,
+    frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+    sample_rate=sample_rate,
+    trials=trials
 )
 
 dataset = None
