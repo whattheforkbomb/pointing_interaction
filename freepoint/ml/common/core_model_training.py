@@ -73,7 +73,7 @@ def drop_nan(df, in_features, out_features, log, phase_frame_indices):
         # TODO: log shift in gesture phase indices
     
     # remove nan values
-    return df.loc[~nan_index], phase_frame_indices
+    return df.loc[~nan_frames, :], phase_frame_indices
 
 def fill_nan(df, in_features, out_features, expected_trial_length, log, phase_frame_indices):
     features_in_dataset = [f for f in in_features if f in df]
@@ -364,7 +364,7 @@ def halving_random_parameter_search(
             different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
             if len(different_params) > 0:
                 data_cache = OrderedDict()
-                dataset = PointingDatasetBuilder(
+                dataset_builder = PointingDatasetBuilder(
                     training_data_dirs, 
                     data_cache,
                     nan_strategy,
@@ -379,7 +379,7 @@ def halving_random_parameter_search(
                 print(f"    | Building Dataset with new parameters.")
                 
                 with Progress() as p_bar:
-                    dataset = dataset.build(progress_bar=p_bar, log_file=f"{dataset_builder_log_file}-{hpg_idx}.tsv")
+                    dataset = dataset_builder.build(progress_bar=p_bar, log_file=f"{dataset_builder_log_file}-{halving_iteration}-{hpg_idx}.tsv")
             else:
                 print(f"    | Reusing dataset as no relevant parameters adjusted.")
             previous_hp = {**hp}
@@ -388,7 +388,7 @@ def halving_random_parameter_search(
             cv_folds = dataset.lnocv_split_dataset(
                 3, 
                 # [lambda a: a[PointingDatasetBuilder.CLUSTER]], 
-                [lambda a: a[PointingDatasetBuilder.DATASET_ID], lambda a: a[PointingDatasetBuilder.DATASET_ID]], 
+                [lambda a: a[PointingDatasetBuilder.DATASET_ID], lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]], 
                 (dataset_limit, [lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1], lambda a: a[PointingDatasetBuilder.DATASET_ID]])
             )
 
