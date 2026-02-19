@@ -537,7 +537,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             else:
                 tlabels = tlabels.view(-1)
                 toutputs = toutputs.view(-1, toutputs.size(-1))
-            tloss = loss(toutputs, tlabels)
+            tloss = model.calc_loss(toutputs, tlabels)
             running_tloss += tloss
 
             running_tloss += tloss

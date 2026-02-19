@@ -291,8 +291,8 @@ class PointingDatasetBuilder():
     def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, frame_restrictions=ANY_PHASE, progress=None, workers=16, log_file=None):
         def load_trial(trial, cache, cache_provided, completion_queue):
             try:
-                result = get_sliding_window_indices(trial, cache, cache_provided)
-                completion_queue.put(result)
+                windows, removed_count, trial_key, trial, errors, warnings = get_sliding_window_indices(trial, cache, cache_provided)
+                completion_queue.put((windows, removed_count, trial_key, trial, errors, warnings))
             except Exception as e:
                 completion_queue.put((None, 0, trial, None, [f"Error fetching windows for trial {trial[0]}: {str(traceback.format_exception(e))}"], []))
         
@@ -400,6 +400,8 @@ class PointingDatasetBuilder():
                 print(f"No windows found - length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}")
 
             removed_windows = len(sliding_windows) - len(valid_windows)
+            # if ("20.csv" in trial_key):
+            #     print(valid_windows)
             return (valid_windows, removed_windows, trial_key, raw_df, errors, warnings)
 
         completion_queue = Queue()
@@ -424,11 +426,15 @@ class PointingDatasetBuilder():
                 while not completion_queue.empty():
                     # print("queue is not empty")
                     windows, removed_count, trial_key, trial, errors, warnings = completion_queue.get()
+                    # print(windows)
                     if windows is not None:
+                        # print("not none")
                         if len(windows) > 0:
+                            # print("we have more than one window")
                             generated_windows.extend(windows)
                             if trial_key not in trial_cache:
-                                if trial is not None and cache_limit != 0:
+                                # print("adding to cache")
+                                if trial is not None:
                                     trial_cache[trial_key] = trial
                                     if cache_limit > 0 and len(trial_cache) > cache_limit:
                                         trial_cache.popitem(False)
@@ -440,7 +446,6 @@ class PointingDatasetBuilder():
                         err = f"Failed to retrieve windows for: {trial_key}"
                         # print(err)
                         errors = [err] + errors
-
                     removed_windows += removed_count
                     
                     if len(errors) > 0:
@@ -461,7 +466,6 @@ class PointingDatasetBuilder():
                                 
                     if progress is not None:
                         progress.update(r_task, advance=1)
-        
         total_possible_windows = len(generated_windows) + removed_windows
         if removed_windows > 0:
             print(f"Have dropped {removed_windows} sliding windows from the possible {total_possible_windows} windows")
