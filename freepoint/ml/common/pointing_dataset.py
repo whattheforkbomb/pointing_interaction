@@ -156,7 +156,7 @@ class PointingDataset(Dataset):
 
         # sort the samples into groups, with some early truncation of samples if required.
         grouped_samples, sample_indices, fields = group_samples()
-        print(f"   | Getting LPOCV Folds: {fields}")
+        print(f"    | Getting LPOCV Folds: {fields}")
         # group the samples into folds.
         train_validate_folds = generate_folds(grouped_samples, sample_indices, fields)
         
@@ -212,8 +212,20 @@ class PointingDataset(Dataset):
 
     @staticmethod
     def collate(data_tuple):
-        features, labels, seq_lengths, annotations = zip(*data_tuple)
-        return torch.stack([torch.tensor(f) for f in features]), torch.stack([torch.tensor(l) for l in labels]), torch.stack([torch.tensor(s) for s in seq_lengths]), list(annotations)
+        feature_tensors = []
+        label_tensors = [] 
+        seq_length_tensors = []
+        annotations = []
+        dropped_samples = []
+        for f, l, s, a in data_tuple:
+            if f is not None:
+                feature_tensors.append(torch.tensor(f))
+                label_tensors.append(torch.tensor(l))
+                seq_length_tensors.append(torch.tensor(s))
+                annotations.append(a)
+            else:
+                dropped_samples.append(a)
+        return torch.stack(feature_tensors), torch.stack(label_tensors), torch.stack(seq_length_tensors), annotations, dropped_samples
 
 
 class PointingDatasetBuilder():
