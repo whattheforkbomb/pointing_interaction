@@ -70,8 +70,8 @@ class LSTMPointingRecognition(nn.Module):
             for class_size, _ in self._output_class_sizes:
                 output_group = unpacked_predictions[..., output_start:output_start+class_size]
                 output_start += class_size
-                split_outputs.append(torch.argmax(output_group, dim=1))
-            unpacked_predictions = torch.stack(split_outputs, dim=-1)
+                split_outputs.append(torch.argmax(output_group, dim=-1))
+            unpacked_predictions = torch.stack(split_outputs, dim=1)
         else:
             unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
 
@@ -229,8 +229,8 @@ class TCNPointingRecognition(nn.Module):
             for class_size, _ in self._output_class_sizes:
                 output_group = unpacked_predictions[..., output_start:output_start+class_size]
                 output_start += class_size
-                split_outputs.append(torch.argmax(output_group, dim=1))
-            unpacked_predictions = torch.stack(split_outputs, dim=-1)
+                split_outputs.append(torch.argmax(output_group, dim=-1))
+            unpacked_predictions = torch.stack(split_outputs, dim=1)
         else:
             unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
 

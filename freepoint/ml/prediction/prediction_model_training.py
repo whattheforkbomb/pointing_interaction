@@ -241,9 +241,9 @@ class TCNPointingPrediction(nn.Module):
         return self._built
     
     def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
-        print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
+        # print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
         unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, None)
-        print(f"Unpacked data - labels: {unpacked_labels.shape} - predictions: {unpacked_predictions.shape}")
+        # print(f"Unpacked data - labels: {unpacked_labels.shape} - predictions: {unpacked_predictions.shape}")
 
         # With the batchless data, calculate the loss.
         loss = self._loss_func(unpacked_predictions, unpacked_labels)
