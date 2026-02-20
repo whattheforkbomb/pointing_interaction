@@ -3,7 +3,6 @@ from os.path import isfile, realpath, dirname
 script_root = dirname(dirname(dirname(realpath(__file__))))
 sys.path.insert(1, script_root)
 
-
 ## Util
 import traceback
 import sys
@@ -13,6 +12,7 @@ from rich.progress import Progress
 from datetime import datetime
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
 import json
+import matplotlib.pyplot as plt
 # from torchsummary import summary
 
 ## Data
@@ -76,7 +76,13 @@ class LSTMPointingRecognition(nn.Module):
             unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
 
         # With the batchless data, calculate the loss.
-        loss = self._loss_func(unpacked_labels, unpacked_predictions)
+        loss = None
+        for i, loss_func in enumerate(self._loss_funcs):
+            l = loss_func(unpacked_labels[:, i], unpacked_predictions[:, i])
+            if loss is None:
+                loss = l
+            else:
+                loss = loss + l
 
         # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
         if reporting_func is not None:
@@ -209,12 +215,34 @@ class TCNPointingRecognition(nn.Module):
     def built(self):
         return self._built
     
-    def calc_loss(self, labels, predictions):
-        return self._loss_func(labels, predictions)
+    def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
+        unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, None)
 
-    # given the labels and model predictions, unbatch the data 
-    def calc_unbatched_loss(self, labels, predictions):
-        return self._loss_func(labels, predictions)
+        if len(self._output_class_sizes) > 1:
+            split_outputs = []
+            output_start = 0
+            for class_size in self._output_class_sizes:
+                output_group = unpacked_predictions[..., output_start:output_start+class_size]
+                output_start += class_size
+                split_outputs.append(torch.argmax(output_group, dim=1))
+            unpacked_predictions = torch.stack(split_outputs, dim=-1)
+        else:
+            unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
+
+        # With the batchless data, calculate the loss.
+        loss = None
+        for i, loss_func in enumerate(self._loss_funcs):
+            l = loss_func(unpacked_labels[:, i], unpacked_predictions[:, i])
+            if loss is None:
+                loss = l
+            else:
+                loss = loss + l
+
+        # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
+        if reporting_func is not None:
+            reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
+
+        return loss
     
     def from_hyperparams(self, **hyperparams):    
         self._built = False
@@ -290,6 +318,67 @@ class TCNPointingRecognition(nn.Module):
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
 
+####  Data loading and reporting  ####
+def build_phase_confusion_matrix(labels, predictions, annotations, confusion_matrix):
+    for i, (_, _, output_matrix) in enumerate(confusion_matrix):
+        for k in output_matrix.keys():
+            if output_matrix["GROUPER"](annotations):
+                if isinstance(labels[0], list):
+                    output_matrix[k]["ACTUAL"].extend([l[i] for l in labels])
+                    output_matrix[k]["PREDICTION"].extend([p[i] for p in predictions])
+                else:
+                    output_matrix[k]["ACTUAL"].extend(labels)
+                    output_matrix[k]["PREDICTION"].extend(predictions)
+
+
+def plot_phase_confusion_matrix(plot_dir, idx, plots):
+    # reset
+    if plot_dir is None:
+        for name, class_size, output_matrix in plots:
+            for k in output_matrix.keys():
+                output_matrix[k]["ACTUAL"] = []
+                output_matrix[k]["PREDICTION"] = []
+        return
+
+    fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for cm in confusion_matrix]), nrows=len(plots), figsize=(16,9))
+    fig.suptitle("Phase Confusion Matrices")
+    for i, (name, class_size, output_matrix) in enumerate(plots):
+        match class_size[0]:
+            case 2:
+                class_labels = ["NULL", "POINTING"]
+            case 3 if "POINTING_PHASE_NUMERIC" in name:
+                class_labels = ["NULL", "START", "HOLD"]
+            case 3 if not "POINTING_PHASE_NUMERIC" in name:
+                class_labels = ["NULL", "LEFT_POINTING", "RIGHT_POINTING"]
+            case 5:
+                class_labels = ["NULL", "LEFT_START", "LEFT_HOLD", "RIGHT_START", "RIGHT_HOLD"]
+        for j, k in enumerate(output_matrix.keys()):
+            if type(axes) is np.ndarray:
+                ax = axes[i, j]
+                ax.set_title(k)
+            else: 
+                ax = axes
+                ax.set_title("Overall")
+
+            ax.set_ylabel(name)
+
+            predictions_present = len(output_matrix[k]["ACTUAL"]) > 0 and len(output_matrix[k]["PREDICTION"]) > 0
+            if predictions_present:
+                conf_mat = confusion_matrix(output_matrix[k]["ACTUAL"], output_matrix[k]["PREDICTION"])
+                conf_mat = ConfusionMatrixDisplay(conf_mat, display_labels=class_labels)
+            
+                conf_mat.plot(ax=ax)
+            else:
+                ax.text(0, 0, "N/A")
+
+            # reset for next usage
+            output_matrix[k]["ACTUAL"] = []
+            output_matrix[k]["PREDICTION"] = []
+
+    fig.savefig(join(plot_dir, f"{idx}-ConfusionMatrix.png"))
+    plt.close(fig)
+
+
 # How to extract features and labels from the data
 def get_features(dataframe, in_features, out_features, expected_sequence_length, predicted_frames = -1, log=None):
     # shape_logs = []
@@ -362,395 +451,6 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 
     return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length)
 
-def old_train_one_epoch(epoch_index, loss_fn, training_loader, optimizer, model, checkpoint_dir, padded_data=False):
-    def track_loss(running_loss, frequency):
-        last_loss = running_loss / frequency # average loss per batch
-        print(f'    | batch {i+1} loss: {last_loss:.6f}')
-        return last_loss
-
-    losses = []
-    running_loss = 0.
-    last_loss = 0.
-
-    length = len(training_loader)
-    print(f"    | Batches within epoch: {length}")
-    loss_output_frequency = 100
-    with Progress() as p_bar:
-        c_task = p_bar.add_task(f"    | Training Epoch {epoch_index}", total=length)
-        for i, data in enumerate(training_loader):
-            # Each 'data' return is a tuple of batched input features, labels, sequence lengths (if padded), and annotations
-            inputs, labels, seq_lengths, _ = data
-            inputs = inputs.to("cuda:0")
-            labels = labels.to("cuda:0")
-            
-            optimizer.zero_grad()
-
-            # Make predictions for this batch
-            if padded_data:
-                outputs = model(inputs, seq_lengths)
-            else:
-                outputs = model(inputs)
-
-            # unpack output if required (derived from copilot generated code)
-            if padded_data:
-                # Mask to identify valid (non-padded) values
-                mask = torch.arange(outputs.size(1)).expand(len(seq_lengths), outputs.size(1)) < seq_lengths.unsqueeze(1)
-                mask = mask.unsqueeze(-1).expand_as(outputs)
-
-                # Compute the loss only for valid values
-                outputs = outputs[mask].view(-1, outputs.size(-1))  # Flatten outputs for loss calculation
-                labels = labels[mask[:, :, 0]].view(-1)
-            else:
-                outputs = outputs.view(-1, outputs.size(-1))
-                labels = labels.view(-1)
-
-            # Compute the loss and its gradients
-            # print(f"Calculating loss, output shape: {outputs.shape}, labels shape: {labels.shape}")
-            loss = loss_fn(outputs, labels)           
-            loss.backward()
-            optimizer.step()
-            running_loss += loss.item()
-            losses.append(loss.item())
-
-            if i % loss_output_frequency == loss_output_frequency-1:
-                last_loss = track_loss(running_loss, loss_output_frequency)
-                if checkpoint_dir is not None:
-                    with open(join(checkpoint_dir, f'TLoss.csv'), 'a') as training_logs:
-                        training_logs.write(f"E{epoch_index},{i+1},{last_loss:.6f}\n")
-                running_loss = 0.
-            
-            p_bar.update(c_task, advance=1)
-
-    return np.mean(losses)
-
-def old_train_model(model: nn.Module, datasets, loss_fn, optimizer, checkpoint_dir, padding, epoch_count = 50, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20):
-    first_epoch_num = 0
-    if last_checkpoint_path is not None:
-        checkpoint_dir = dirname(last_checkpoint_path)
-        first_epoch_num = int(basename(last_checkpoint_path)[7:-3]) + 1
-
-    best_vloss = 1_000_000.
-    last_vloss = []
-    for epoch_number in range(first_epoch_num, epoch_count):
-        print(f'  | EPOCH {epoch_number}/{epoch_count}')
-
-        # Make sure gradient tracking is on, and do a pass over the data
-        model.train(True)
-        avg_loss = train_one_epoch(epoch_number, loss_fn, datasets[0], optimizer, model, checkpoint_dir, padding)
-
-        # Set the model to evaluation mode, disabling dropout and using population statistics for batch normalization.
-        model.eval()
-        running_vloss = 0.0
-
-        cm = {
-            "ACTUAL": [],
-            "PREDICTION": []
-        }
-        # Disable gradient computation and reduce memory consumption.
-        with torch.no_grad(), Progress() as p_bar:
-            v_task = p_bar.add_task(f"    | Evaluating Model On Validation Data.", total=len(datasets[1]))
-            for i, vdata in enumerate(datasets[1]):
-                vinputs, vlabels, vseq_lengths, _ = vdata
-                vinputs = vinputs.to("cuda:0")
-                vlabels = vlabels.to("cuda:0")
-
-                if padding:
-                    voutputs = model(vinputs, vseq_lengths)
-                else:
-                    voutputs = model(vinputs)
-
-                # excluding padded data from loss calcs (derived from copilot generated code)
-                if padding:
-                    voutputs = voutputs.view(-1, voutputs.size(-1))
-                    vlabels = vlabels[:, :voutputs.size(0), :].view(-1)
-                    voutputs_list = torch.argmax(voutputs.to("cpu"), dim=1).numpy().tolist()
-                    vlabels_list = vlabels.to("cpu").numpy().tolist()
-                else:
-                    vlabels = vlabels.view(-1)
-                    voutputs = voutputs.view(-1, voutputs.size(-1))
-                    voutputs_list = torch.argmax(voutputs.to("cpu"), dim=-1).numpy().tolist()
-                    vlabels_list = vlabels.view(-1).to("cpu").numpy().tolist()
-                vloss = loss_fn(voutputs, vlabels)
-                running_vloss += vloss.item()
-                p_bar.advance(v_task, advance=1)
-                
-                cm["ACTUAL"].extend(vlabels_list)
-                cm["PREDICTION"].extend(voutputs_list)
-        
-        avg_vloss = running_vloss / (i + 1)
-        print(f'    | LOSS - training: {avg_loss:.6f}, validation: {avg_vloss:.6f}')
-        
-        if checkpoint_dir is not None:
-            with open(join(checkpoint_dir, f'VLoss.csv'), 'a') as validation_logs:
-                validation_logs.write(f"E{epoch_number},{avg_vloss:.6f}\n")
-
-        # Track best performance, and save the model's state
-        if avg_vloss < best_vloss:
-            best_vloss = avg_vloss
-            if plot_dir is not None:
-                plot_stats({"Overall": cm}, ["NULL", "START", "HOLD"], None, None, plot_dir, epoch_number)
-
-            if checkpoint_dir is not None:
-                old_checkpoints = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]))
-                if len(old_checkpoints) > 3:
-                    for old_chkpt in old_checkpoints[:-3]:
-                        remove(join(checkpoint_dir, old_chkpt))
-                model_path = f'model-V{epoch_number}.pt'
-                torch.save(model.state_dict(), join(checkpoint_dir, model_path))
-                    
-        last_vloss.append(avg_vloss)
-        if len(last_vloss) > patience:
-            last_vloss = last_vloss[1:patience+1]
-            min_loss = np.nanargmin(last_vloss)
-            if min_loss > 0:
-                max_loss = np.max(last_vloss[:min_loss])
-            else:
-                max_loss = last_vloss[min_loss]
-            min_loss = last_vloss[min_loss]
-            loss_diff = max_loss - min_loss
-            if epsilon is not None and loss_diff < epsilon:
-                print(f"    | Early Exit, None of the last {patience} runs have improved on the best loss by more than {epsilon} (Max: {max_loss:.4f}, Min: {min_loss:.4f}, Diff: {loss_diff}).")
-                break
-
-    return best_vloss, checkpoint_dir
-
-####  Data loading and pre-processing  ####
-
-
-
-def plot_stats(cms, classes, tloss, vloss, output_dir, idx=None):
-    ## Plotting confusion matrix
-    fig, axes = plt.subplots(ncols=len(cms), figsize=(16,9))
-    fig.suptitle("Behaviour Confusion Matrices")
-    
-    for i, k in enumerate(cms.keys()):
-        if type(axes) is np.ndarray:
-            ax = axes[i]
-            ax.set_title(k)
-        else: 
-            ax = axes
-            ax.set_title("Overall")
-
-        predicitions_present = len(cms[k]["ACTUAL"]) > 0 and len(cms[k]["PREDICTION"]) > 0
-        if predicitions_present:
-            conf_mat = confusion_matrix(cms[k]["ACTUAL"], cms[k]["PREDICTION"])
-            conf_mat = ConfusionMatrixDisplay(conf_mat, display_labels=classes)
-        
-            conf_mat.plot(ax=ax)
-        else:
-            ax.text(0, 0, "N/A")
-
-
-    fig.savefig(join(output_dir, f"ConfusionMatrix{'' if idx is None else f'-{idx}'}.png"))
-    plt.close(fig)
-
-    if tloss is None or vloss is None:
-        return
-    
-    fig, axes = plt.subplots(ncols=2, figsize=(32,9))
-    fig.suptitle("Training Loss")
-    # tloss = tloss.groupby("Epoch")
-    batch_count = tloss["Batch"].unique().shape[0]
-    tloss["Label"] = tloss.apply(lambda row: row["Batch"]+(int(row["Epoch"][1:])*(batch_count*100)), axis=1).values
-    # for e, l in tloss:
-    #     batches.append(np.array([f"{e}_{b}" for b in l["Batch"].values.tolist()]))
-    #     losses.append(l["Loss"].values)
-    #     if batch_count == 0:
-    #         batch_count = l.shape[0]
-    # batches = np.concatenate(batches)
-    # losses = np.concatenate(losses)
-    # print(batches, losses)
-    axes[0].plot(tloss["Label"].values, tloss["Loss"].values)
-    axes[0].set_title(f"Training loss per 100 batches (n={batch_count} per epoch)")
-    axes[0].set_xlabel("Batch")
-    axes[0].set_ylabel("Loss")
-
-    axes[1].plot(vloss["Epoch"].values, vloss["Loss"])
-    axes[1].set_title("Validation loss per Epoch")
-    axes[1].set_xlabel("Epoch")
-    axes[1].set_ylabel("Loss")
-    fig.savefig(join(output_dir, f"Losses{'' if idx is None else f'-{idx}'}.png"))
-    plt.close(fig)
-
-def old_main(checkpoint_dir, resample, architecture, expected_sequence_length, input_feature_lists, input_features, output_features, hyperparams, skip_training, checkpoint_path, args):
-    print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
-
-    trial_extraction_log_file = join(checkpoint_dir, "trial_extraction_logs.tsv")
-    gap_fill_log_file = join(checkpoint_dir, "gap_fill_logs.tsv")
-
-    data_cache = OrderedDict()
-
-    model = None
-    if not skip_training and checkpoint_path is None:
-        hyperparams, model = hyperparam_grid_search(architecture, args.batch_size, expected_sequence_length, input_feature_lists, input_features, output_features, args, checkpoint_dir, architecture, cache=data_cache, patience=3 if architecture == "TCN" else 5)
-        print("  | Finished Hyper-param search.")
-
-    print(f"  | Using {len(hyperparams['input_features'])} input features")
-
-    match architecture:
-        case "LSTM":
-            predicted_frames = -1
-            if model is None:
-                model = LSTMPointingRecognition(len(hyperparams["input_features"]), hyperparams["output_channels"], 'cuda', hyperparams["hidden_size"], hyperparams["lstm_layers"], hyperparams["fcn_layers"], hyperparams["fcn_width"])
-            padding = True
-            nan_strategy = lambda df, trial_key: drop_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
-        case "TCN":
-            predicted_frames = hyperparams.get("predicted_frames", hyperparams.get("window_size", -1))
-            if model is None:
-                model = TCNPointingRecognition(len(hyperparams["input_features"]), hyperparams["channel_base"], hyperparams["output_channels"], hyperparams["window_size"], predicted_frames, hyperparams["depth"], hyperparams["kernel_size"], "cuda", dilation_base=hyperparams["dilation_base"], residual_blocks=hyperparams["residual_blocks"], one_by_one_conv=hyperparams["one_by_one_conv"])
-            padding = False
-            nan_strategy = lambda df, trial_key: fill_nan(df, hyperparams["input_features"], output_features, log=(gap_fill_log_file, trial_key))
-    
-    # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
-    resample = resample if resample else 1
-    dataset_builder = PointingDatasetBuilder(
-        args.training_data_dir,
-        data_cache,
-        nan_strategy,
-        lambda df, trial_key: get_features(df, hyperparams["input_features"], output_features, expected_sequence_length if architecture == "LSTM" else None, log=(trial_extraction_log_file, trial_key)), 
-        predicted_frames, 
-        hyperparams.get("window_size", -1), 
-        args.cache_limit,
-        sample_rate=resample
-    )
-    with Progress() as p_bar:
-        dataset = dataset_builder.build(progress_bar=p_bar)
-
-    # nan_frame_count = 0
-    # frame_count = 0
-    # padded_trials = 0
-    # nan_feature_counts = {}
-    # with Progress() as p_bar:
-    #     c_task = p_bar.add_task(f"Checking Dataset data dropout", total=len(dataset))
-    #     for i in range(len(dataset)):
-    #         td, tlabels, seq_length, annotations = dataset[i]
-    #         features = input_features
-    #         nan_cells = np.isnan(td)
-    #         nan_frames = np.any(nan_cells, axis = 0)
-    #         if seq_length != td.shape[0]:
-    #             print(f"Trial sequence length shorter than expected length, padded with {td.shape[0] - seq_length} frames.")
-    #             padded_trials += 1
-    #         if np.any(nan_frames):
-    #             nan_frame_count += np.sum(nan_frames)
-    #             frame_count += td.shape[0]
-    #             for fidx, feature in enumerate(features):
-    #                 if np.any(nan_cells[:, fidx]):
-    #                     nf = nan_feature_counts.get(feature, (0,0))
-    #                     new_tot = nf[1] + td.shape[0]
-    #                     avg = ((nf[0]*nf[1]) + np.sum(nan_cells[:, fidx])) / new_tot
-    #                     nan_feature_counts[feature] = (avg, new_tot)
-    #         p_bar.update(c_task, advance=1)
-    
-    # if frame_count == 0:
-    #     frame_count = 1
-    # print(f"Missing Data Analysis | Padded Trials: {padded_trials} ({padded_trials/len(dataset):.5f}%), NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%, NaN Frame Percentage by Feature:\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
-    # exit()
-
-    train_validate_indices_gen, test_indices = dataset.train_validate_test_split(0.8, 0.8, [
-        lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
-        lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][0],
-        # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
-    ], folds = 1)
-    train_indices, validation_indices = next(train_validate_indices_gen)
-    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))# [0:50]))
-    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))# [0:50]))
-    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))#[0:50]))
-
-    print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v}' for k, v in hyperparams.items()])))
-    # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
-
-    if checkpoint_path is not None:
-        model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
-
-    if hyperparams["output_channels"] == 1:
-        # loss weighted based on distribution of frames for pointing vs non-pointing (majority of data is NULL and START phase)
-        loss = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32), device='cuda'))
-    else:
-        # loss weighted based on distribution of frames for each pointing phase (majority of data is NULL phase)
-        loss = torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array([0.4717283951, 1, 1.2], dtype=np.float32), device='cuda'))
-    optimiser = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-
-    epoch_count = 100
-
-    if not skip_training:
-        _, output_dir = train_model(model, (train_loader, validation_loader), loss, optimiser, checkpoint_dir, padding, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir)
-    else:
-        output_dir = dirname(checkpoint_path)
-        print("  | Skipping model training")
-
-    hipfire_eval = {
-        "PREDICTION": [],
-        "ACTUAL": []
-    }
-    proximal_eval = {
-        "PREDICTION": [],
-        "ACTUAL": []
-    }
-    outstretched_eval = {
-        "PREDICTION": [],
-        "ACTUAL": []
-    }
-    
-    cm = {
-        "PREDICTION": [],
-        "ACTUAL": []
-    }
-
-    model.eval()
-    average_test_loss = 1_000_000
-    running_tloss = 0
-    with torch.no_grad(), Progress() as p_bar:
-        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
-
-        for i, tdata in enumerate(test_loader):
-            tinputs, tlabels, tseq_lengths, annotations = tdata
-            tinputs = tinputs.to("cuda:0")
-            tlabels = tlabels.to("cuda:0")
-
-            if padding:
-                toutputs = model(tinputs, tseq_lengths)
-            else:
-                toutputs = model(tinputs)
-
-            # excluding padded frames from loss calc if needed (derived from copilot generated code) and deriving labels for behaviour confusion matrices
-            if padding:
-                toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
-                tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
-                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=1).numpy().tolist()
-                tlabels_list = tlabels.to("cpu").numpy().tolist()
-            else:
-                tlabels = tlabels.view(-1)
-                toutputs = toutputs.view(-1, toutputs.size(-1))
-                toutputs_list = torch.argmax(toutputs.to("cpu"), dim=-1).numpy().tolist()
-                tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
-            tloss = loss(toutputs, tlabels)
-            running_tloss += tloss
-            
-            match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:
-                case "OUTSTRETCHED":
-                    outstretched_eval["ACTUAL"].extend(tlabels_list)
-                    outstretched_eval["PREDICTION"].extend(toutputs_list)
-                case "PROXIMAL":
-                    proximal_eval["ACTUAL"].extend(tlabels_list)
-                    proximal_eval["PREDICTION"].extend(toutputs_list)
-                case "HIP-FIRE":
-                    hipfire_eval["ACTUAL"].extend(tlabels_list)
-                    hipfire_eval["PREDICTION"].extend(toutputs_list)
-            cm["ACTUAL"].extend(tlabels_list)
-            cm["PREDICTION"].extend(toutputs_list)
-
-            running_tloss += tloss
-            p_bar.advance(t_task, advance=1)
-
-    average_test_loss = running_tloss / (i+1)
-    print(f"    | Loss - test: {average_test_loss:.6f}")
-
-    classes = ["NULL", "START", "HOLD"]
-    batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
-    validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
-    plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval}, classes, batch_losses, validation_losses, output_dir, "by_getsure")
-    plot_stats({"Overall": cm}, classes, None, None, output_dir, "overall")
-
 
 ### Program Setup and Start
 def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input_feature_lists, output_feature_list, skip_training, checkpoint_path, args):
@@ -773,8 +473,43 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         case "TCN":
             model = TCNPointingRecognition(output_class_sizes)
     
+    confusion_matrix = []
+    for of, of_size, _ in output_feature_list:
+        cm = {
+            "OVERALL": {
+                "GROUPER": lambda a: True,
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "HIPFIRE": {
+                "GROUPER": lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] == "HIPFIRE",
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "PROXIMAL": {
+                "GROUPER": lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] == "PROXIMAL",
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "OUTSTRETCHED": {
+                "GROUPER": lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] == "OUTSTRETCHED", 
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "NOT POINTING": {
+                "GROUPER": lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] not in set("HIPFIRE", "PROXIMAL", "OUTSTRETCHED"), 
+                "ACTUAL": [],
+                "PREDICTION": []
+            }
+        }
+        confusion_matrix.append((of, of_size, cm))
+
+    report_func = (
+        lambda plot_dir, idx: plot_phase_confusion_matrix(plot_dir, idx, confusion_matrix),
+        lambda labels, predictions, annoations: build_phase_confusion_matrix(labels, predictions, annoations, confusion_matrix),
+    )
     # Perform parameter tuning, or load last hyper_params.
-    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, False, get_features, trials, args.batch_size, args.halving_rounds, args.halving_ratio, args.halving_epochs, args.halving_factor)
+    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, False, get_features, report_func, trials, args.batch_size, args.halving_rounds, args.halving_ratio, args.halving_epochs, args.halving_factor)
     
     input_features = hyperparams.get("input_features", input_feature_lists[0])
     print(f"  | Using {len(input_features)} input features")
@@ -854,28 +589,12 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     epoch_count = 100
 
     if not skip_training:
-        _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, classification=True)
+        _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, report_func=report_func)
+        report_func[0](output_dir, "Training")
     else:
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")
 
-    # hipfire_eval = {
-    #     "PREDICTION": [],
-    #     "ACTUAL": []
-    # }
-    # proximal_eval = {
-    #     "PREDICTION": [],
-    #     "ACTUAL": []
-    # }
-    # outstretched_eval = {
-    #     "PREDICTION": [],
-    #     "ACTUAL": []
-    # }
-    
-    # cm = {
-    #     "PREDICTION": [],
-    #     "ACTUAL": []
-    # }
 
     model.eval()
     average_test_loss = 1_000_000
@@ -896,24 +615,15 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             else:
                 toutputs = model(tinputs)
 
-            # excluding padded frames from loss calc if needed (derived from copilot generated code) and deriving labels for behaviour confusion matrices
-            if padding:
-                toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
-                tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
-            else:
-                tlabels = tlabels.view(-1)
-                toutputs = toutputs.view(-1, toutputs.size(-1))
-            tloss = model.calc_loss(toutputs, tlabels)
-            running_tloss += tloss
-
+            tloss = model.calc_loss(toutputs, tlabels, tseq_lengths if model.packed else None, annotations, report_func[1])
             running_tloss += tloss
             p_bar.advance(t_task, advance=1)
 
+    report_func[0](output_dir, "Test")
+
     average_test_loss = running_tloss / (i+1)
     print(f"    | Loss - test: {average_test_loss:.6f}")
-
-    batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
-    validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
+    open(join(output_dir, "TestLoss.csv"), 'w').write(average_test_loss)
 
 def process_args():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')

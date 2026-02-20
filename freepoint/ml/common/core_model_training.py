@@ -234,6 +234,7 @@ def negative_log_likelihood_loss(dists, labels):
     mean = dists[..., :2] #[..., None]
     
     # std.dev. for yaw and pitch
+    # need to clone to avoid softplus interfering with backpropogation
     std = dists[..., 2:].clone() #[..., None]
     # ensure we always obtain a positive value for the std
 
@@ -343,7 +344,7 @@ def test_model(model, test_dataset, padding, model_tuning_dir):
 ## Parameter Tuning
 def halving_random_parameter_search(
     model, training_data_dirs, input_feature_lists, output_features, expected_trial_length,
-    sample_rate, checkpoint_dir, cache_limit, classification, feature_extractor,
+    sample_rate, checkpoint_dir, cache_limit, feature_extractor, report_func=(None, None),
     trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, halving_factor=1.5, epsilon=5e-3, lr=2e-3
 ):
     model_tuning_dir = join(checkpoint_dir, "Tuning")
@@ -406,6 +407,7 @@ def halving_random_parameter_search(
         dataset = None
         grid_name = f"{halving_iteration}-halving"
         halving_logs_path = join(checkpoint_dir, f"{grid_name}.log")
+        report_path = join(checkpoint_dir, f"{grid_name}-report")
         last_grid_idx = 0
         best_loss = 1_000_000
         hpg_logs = []
@@ -474,8 +476,10 @@ def halving_random_parameter_search(
                 validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=PointingDataset.collate)
                 
                 # print(train_dataset.dataset[0])
-                v_loss, _ = train_model(model, (train_dataset, validate_dataset), optimiser, None, epoch_count, epsilon = epsilon, patience=3, classification=classification)
+                v_loss, _ = train_model(model, (train_dataset, validate_dataset), optimiser, None, epoch_count, epsilon = epsilon, patience=3, report_func=report_func)
                 cv_losses.append(v_loss)
+            if report_func[0] is not None:
+                report_func[0](report_path, halving_iteration)
             avg_cv_loss = np.nanmean(cv_losses)
             hpg_logs.append([hpg_idx, avg_cv_loss])
             with open(halving_logs_path, 'a') as hpg_log_file:
@@ -483,7 +487,6 @@ def halving_random_parameter_search(
 
             if avg_cv_loss < best_loss:
                 print(f"    | New Optimal {grid_name} Identified (Last Best: {best_loss:.4f} Vs New Best: {avg_cv_loss:.4f})")
-                                
                 feature_file  = join(checkpoint_dir, f"{grid_name}.json")
                 with open(feature_file , 'w') as hpf:
                     json.dump(hp, hpf)
@@ -550,7 +553,7 @@ def halving_random_parameter_search(
     return best_parameter_sample
         
 ## Training Loops
-def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, checkpoint_dir, report_func=None):
+def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, checkpoint_dir):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
         print(f'    | batch {i+1} loss: {last_loss:.6f}')
@@ -623,7 +626,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
             #             outputs = torch.argmax(outputs, dim=-1)
 
             # Compute the loss and its gradients
-            loss = model.calc_loss(outputs, labels, seq_lengths if model.packed else None, annotations, report_func)
+            loss = model.calc_loss(labels, outputs, seq_lengths if model.packed else None, annotations, None)
             loss.backward()
             optimizer.step()
             running_loss += loss.item()
@@ -640,7 +643,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
 
     return np.mean(losses)
 
-def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20, report_func=None):
+def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20, report_func=(None, None)):
     first_epoch_num = 0
     if last_checkpoint_path is not None:
         checkpoint_dir = dirname(last_checkpoint_path)
@@ -653,17 +656,12 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
-        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir, report_func)
+        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir, None)
 
         # Set the model to evaluation mode, disabling dropout and using population statistics for batch normalization.
         model.eval()
         running_vloss = 0.0
 
-        # TODO: Possibly create a means to have a confusion matrix based on the nearest target? Otherwise just rely on MSE (or whichever error we choose)
-        # cm = {
-        #     "ACTUAL": [],
-        #     "PREDICTION": []
-        # }
         # Disable gradient computation and reduce memory consumption.
         with torch.no_grad(), Progress() as p_bar:
             v_task = p_bar.add_task(f"    | Evaluating Model On Validation Data.", total=len(datasets[1]))
@@ -679,27 +677,10 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
                 else:
                     voutputs = model(vinputs)
 
-                # print(vlabels.shape, voutputs.shape, classification, model.packed)
-                # excluding padded data from loss calcs (derived from copilot generated code)
-                # if model.packed:
-                #     voutputs = voutputs.view(-1, voutputs.size(-1))
-                #     vlabels = vlabels[:, :voutputs.size(0), :].view(-1)
-                #     if classification:
-                #         voutputs = torch.argmax(voutputs.to("cpu"), dim=1)
-                # else:
-                #     vlabels = vlabels.view(-1, vlabels.size(-1))
-                #     voutputs = voutputs.view(-1, voutputs.size(-1))
-                #     if classification:
-                #         voutputs = torch.argmax(voutputs.to("cpu"), dim=-1)
-                
-
-                # print(vlabels.shape, voutputs.shape)
-                vloss = model.calc_loss(voutputs, vlabels, vseq_lengths if model.packed else None, vannotations, report_func)
+                vloss = model.calc_loss(vlabels, voutputs, vseq_lengths if model.packed else None, vannotations, report_func[1])
                 running_vloss += vloss.item()
                 p_bar.advance(v_task, advance=1)
                 
-                # cm["ACTUAL"].extend(vlabels_list)
-                # cm["PREDICTION"].extend(voutputs_list)
         
         avg_vloss = running_vloss / (i + 1)
         print(f'    | LOSS - training: {avg_loss:.6f}, validation: {avg_vloss:.6f}')
@@ -733,5 +714,8 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
             if loss_diff < epsilon:
                 print(f"    | Early Exit, None of the last 5 runs have improved on the best loss by more than {epsilon} (Max: {max_loss:.4f}, Min: {min_loss:.4f}, Diff: {loss_diff}).")
                 break
+        # reset, as we only want to report the final validation
+        if report_func[0] is not None:
+            report_func[0](None, None)
 
     return best_vloss, checkpoint_dir

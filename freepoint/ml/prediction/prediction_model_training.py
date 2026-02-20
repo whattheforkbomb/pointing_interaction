@@ -241,7 +241,7 @@ class TCNPointingPrediction(nn.Module):
         return self._built
     
     def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
-        unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
+        unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, None)
 
         # With the batchless data, calculate the loss.
         loss = self._loss_func(unpacked_labels, unpacked_predictions)
@@ -425,8 +425,9 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         case "TCN":
             model = TCNPointingPrediction(output_distribution)
     
+    report_func = (None, None)
     # Perform parameter tuning, or load last hyper_params.
-    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, False, get_features, trials, args.batch_size, args.halving_rounds, args.halving_ratio, args.halving_epochs, args.halving_factor)
+    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, False, get_features, report_func, trials, args.batch_size, args.halving_rounds, args.halving_ratio, args.halving_epochs, args.halving_factor)
     
     input_features = hyperparams.get("input_features", input_feature_lists[0])
     print(f"  | Using {len(input_features)} input features")
@@ -434,7 +435,6 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     if not model.built:
         model.from_hyperparams(**hyperparams)
         model.build_network()
-    padding = model.packed
     nan_strategy = model.nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length)
     
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
@@ -506,28 +506,10 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     epoch_count = 100
 
     if not skip_training:
-        _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, classification=False)
+        _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, report_func=report_func)
     else:
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")
-
-    # hipfire_eval = {
-    #     "PREDICTION": [],
-    #     "ACTUAL": []
-    # }
-    # proximal_eval = {
-    #     "PREDICTION": [],
-    #     "ACTUAL": []
-    # }
-    # outstretched_eval = {
-    #     "PREDICTION": [],
-    #     "ACTUAL": []
-    # }
-    
-    # cm = {
-    #     "PREDICTION": [],
-    #     "ACTUAL": []
-    # }
 
     model.eval()
     average_test_loss = 1_000_000
@@ -543,20 +525,12 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             tinputs = tinputs.to("cuda:0")
             tlabels = tlabels.to("cuda:0")
 
-            if padding:
+            if model.packed:
                 toutputs = model(tinputs, tseq_lengths)
             else:
                 toutputs = model(tinputs)
 
-            # excluding padded frames from loss calc if needed (derived from copilot generated code) and deriving labels for behaviour confusion matrices
-            if padding:
-                toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
-                tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
-            else:
-                tlabels = tlabels.view(-1)
-                toutputs = toutputs.view(-1, toutputs.size(-1))
-            tloss = model.calc_loss(toutputs, tlabels)
-            running_tloss += tloss
+            tloss = model.calc_loss(toutputs, tlabels, tseq_lengths if model.packed else None, annotations, None)
 
             running_tloss += tloss
             p_bar.advance(t_task, advance=1)
@@ -564,8 +538,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     average_test_loss = running_tloss / (i+1)
     print(f"    | Loss - test: {average_test_loss:.6f}")
 
-    batch_losses = pd.read_csv(join(output_dir, "TLoss.csv"), names=["Epoch", "Batch", "Loss"])
-    validation_losses = pd.read_csv(join(output_dir, "VLoss.csv"), names=["Epoch", "Loss"])
+    open(join(output_dir, "TestLoss.csv"), 'w').write(average_test_loss)
     
 
 def process_args():
