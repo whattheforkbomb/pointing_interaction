@@ -101,12 +101,15 @@ class LSTMPointingRecognition(nn.Module):
                     case "output_class_sizes":
                         # TODO: Double check the weights used
                         loss_funcs = []
+                        output_channels = 0
                         for class_count, class_weights in v:
+                            output_channels = output_channels + class_count
                             if class_count == 2:
                                 loss_funcs.append(torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
                             else:
                                 loss_funcs.append(torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
                         self.__dict__["_loss_funcs"] = loss_funcs
+                        self.__dict__["_output_channels"] = output_channels
                         self.__dict__[f"_{k}"] = v
                     case _:
                         self.__dict__[f"_{k}"] = v
@@ -176,7 +179,7 @@ class LSTMPointingRecognition(nn.Module):
     def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length,):
         return lambda df, trial_key, phase_frame_indices: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
     
-    def __init__(self, output_channels, dropout=0.2, device="cuda", **kwargs):
+    def __init__(self, output_class_sizes, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
         self._built = False
         self.window_size = None
@@ -184,10 +187,10 @@ class LSTMPointingRecognition(nn.Module):
         self.output_window_size = -1
         self.device = device
         self.dropout = dropout
-        self.from_hyperparams(**({"output_channels": output_channels} | kwargs))
+        self.from_hyperparams(**({"output_class_sizes": output_class_sizes} | kwargs))
 
 class TCNPointingRecognition(nn.Module):
-    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_channels", "residual_blocks", "one_by_one_conv"])
+    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_channels", "output_class_sizes", "residual_blocks", "one_by_one_conv"])
     
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):
@@ -252,12 +255,17 @@ class TCNPointingRecognition(nn.Module):
                 match k:
                     case "input_features":
                         self.__dict__["_input_size"] = len(v)
-                    case "output_channels":
-                        # TODO: Double check the weights used, need to adjust based on the output channels (e.g. need 2d if predicting 2 phases)
-                        if v == 1:
-                            self.__dict__["_loss_func"] = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7, 7], dtype=np.float32), device='cuda'))
-                        else:
-                            self.__dict__["_loss_func"] = torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array([0.4717283951, 1, 1.2, 0.4717283951, 1, 1.2], dtype=np.float32), device='cuda'))
+                    case "output_class_sizes":
+                        # TODO: Double check the weights used
+                        loss_funcs = []
+                        output_channels = 0
+                        for class_count, class_weights in v:
+                            output_channels = output_channels + class_count
+                            if class_count == 2:
+                                loss_funcs.append(torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
+                            else:
+                                loss_funcs.append(torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
+                        self.__dict__["_loss_funcs"] = loss_funcs
                         self.__dict__[f"_{k}"] = v
                     case _:
                         self.__dict__[f"_{k}"] = v
