@@ -22,6 +22,7 @@ from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 ### Model
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
 import torch.optim as optim
 
@@ -42,6 +43,26 @@ def save_logs(log, level, msg):
             gap_fill_logs.write(f"{level}\t{log[1]}\t{msg}\n")
 
 ### Dataset Util - Should be able to extract to core model tuning script
+def unpack_batch(labels, predictions, sequence_lengths):
+    if sequence_lengths is not None:
+        # Extract only the frames which are associated to real input frames (e.g. not padded)
+        if labels.shape[0] > 1:
+            mask = torch.arange(predictions.size(1)).expand(len(sequence_lengths), predictions.size(1)) < sequence_lengths.unsqueeze(1)
+            mask = mask.unsqueeze(-1).expand_as(predictions)
+            predictions = predictions[mask].view(-1, predictions.size(-1))  # Flatten outputs for loss calculation
+            labels = labels[mask[:, :, 0]].view(-1)
+        else: # not batched, for testing
+            predictions = predictions.view(-1, predictions.size(-1))
+            labels = labels[:, :predictions.size(0), :].view(-1)
+    else:
+        predictions = predictions.view(-1, predictions.size(-1))
+        if labels.shape[0] > 1:
+            labels = labels.view(-1, labels.size(-1))
+        else:
+            labels = labels.view(-1)
+
+    return labels, predictions
+
 def pad(df, expected_sequence_length, tailing=True, dtype=np.float32):
         missing_rows = expected_sequence_length - df.shape[0]
         if expected_sequence_length < df.shape[0]:
@@ -213,11 +234,53 @@ def negative_log_likelihood_loss(dists, labels):
     mean = dists[..., :2] #[..., None]
     
     # std.dev. for yaw and pitch
-    std = dists[..., 2:] #[..., None]
+    std = dists[..., 2:].clone() #[..., None]
     # ensure we always obtain a positive value for the std
+
+    # ensure std.dev is > 0
+    std = F.softplus(std) + 1e-5
     
-    normals = torch.distributions.Independent(torch.distributions.Normal(mean, std), 1)
+    normals = torch.distributions.Normal(mean, std)
     return -normals.log_prob(labels).mean()
+
+def load_input_features(input_feature_list_paths, recurrent_model = False):
+    def load_features_from_list(feature_list_path):
+        input_features = []
+        if isfile(feature_list_path):
+            with open(feature_list_path, 'r') as input_features_file:
+                for line in input_features_file:
+                    if not recurrent_model and line in ["Frame", "Time"]: # don't want time as input to non-recurrent models
+                        continue
+                    input_features.append(line.rstrip("\n"))
+        if len(input_features) > 0:
+            input_feature_lists.append(input_features)
+        return input_features
+
+    input_feature_lists = []
+    if input_feature_list_paths:
+        if isinstance(input_feature_list_paths, list):
+            for feature_list_path in input_feature_list_paths:
+                input_feature_lists.append(load_features_from_list(feature_list_path))
+        else:
+            input_feature_lists = load_features_from_list(input_feature_list_paths)
+
+    return input_feature_lists
+
+def load_output_features(output_feature_list_paths, classification=False):
+    output_features = []
+    if output_feature_list_paths:
+        if isfile(output_feature_list_paths):
+            with open(output_feature_list_paths, 'r') as output_features_file:
+                for line in output_features_file:
+                    output_feature = line.rstrip("\n")
+                    if classification:
+                        output_feature, class_count = output_feature.split(":")
+                        class_count = class_count.split(",")
+                        output_feature = (output_feature, int(class_count[0]), [float(x) for x in class_count[1:]])
+                    output_features.append(output_feature)
+        else:
+            print("Unable to locate output features file")
+    return output_features
 
 def test_model(model, test_dataset, padding, model_tuning_dir):
     model.eval()
@@ -286,11 +349,11 @@ def halving_random_parameter_search(
     model_tuning_dir = join(checkpoint_dir, "Tuning")
     if not isdir(model_tuning_dir):
         mkdir(model_tuning_dir)
-    # feature_processing_log_file = join(model_tuning_dir, "trial_extraction_logs")
-    # gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs")
+    feature_processing_log_file = join(model_tuning_dir, "trial_extraction_logs")
+    gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs")
     dataset_builder_log_file = join(model_tuning_dir, "dataset_builder_logs")
     dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames"])
-    
+
     def calculate_budget(sample_count):
         final_training_budget = max_dataset_ratio
         budget = [(final_training_budget, max_epoch_count)]
@@ -358,17 +421,25 @@ def halving_random_parameter_search(
             hp = grid[hpg_idx]
             hp_string = '\n      | '.join([f'{k} - {v if k != "input_features" else len(v)}' for k, v in hp.items()])
             print(f"    | HyperParams-{hpg_idx}\n      | {hp_string}")
-            nan_strategy = model.nan_strategy(hp["input_features"], output_features, None, expected_trial_length)
+            # to reduce logs, especially when the process is going to fail, clear the last set of logs that were written for the current halving iteration
+            nan_strategy_error_path = f"{gap_filling_log_file}-{halving_iteration}.tsv"
+            if isfile(nan_strategy_error_path):
+                open(nan_strategy_error_path, 'w').close()
+            nan_strategy = model.nan_strategy(hp["input_features"], output_features, nan_strategy_error_path, expected_trial_length)
 
             # Avoid reloading the cached data if the dataset i/o hasn't changed.
             different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
             if len(different_params) > 0:
                 data_cache = OrderedDict()
+                feature_extraction_error_path = f"{feature_processing_log_file}-{halving_iteration}.tsv"
+                # to reduce logs, especially when the process is going to fail, clear the last set of logs that were written for the current halving iteration
+                if isfile(feature_extraction_error_path):
+                    open(feature_extraction_error_path, 'w').close()
                 dataset_builder = PointingDatasetBuilder(
                     training_data_dirs, 
                     data_cache,
                     nan_strategy,
-                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", None), hp.get("predicted_frames", -1), None), 
+                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", None), hp.get("predicted_frames", -1), feature_extraction_error_path), 
                     hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1),
                     cache_limit,
@@ -479,7 +550,7 @@ def halving_random_parameter_search(
     return best_parameter_sample
         
 ## Training Loops
-def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, checkpoint_dir):
+def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, checkpoint_dir, report_func=None):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
         print(f'    | batch {i+1} loss: {last_loss:.6f}')
@@ -497,7 +568,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
         # print(training_loader.dataset[0][0].dtype, training_loader.dataset[0][1].dtype)
         for i, data in enumerate(training_loader):
             # Each 'data' return is a tuple of batched input features, labels, sequence lengths (if padded), and annotations
-            inputs, labels, seq_lengths, _, dropped = data
+            inputs, labels, seq_lengths, annotations, dropped = data
             if len(dropped) > 0:
                     print(f"The following trials were dropped from the batch, check logs for cause - {dropped}")
 
@@ -513,24 +584,46 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
             else:
                 outputs = model(inputs)
 
-            # unpack output if required (derived from copilot generated code)
-            if model.packed:
-                # Mask to identify valid (non-padded) values
-                mask = torch.arange(outputs.size(1)).expand(len(seq_lengths), outputs.size(1)) < seq_lengths.unsqueeze(1)
-                mask = mask.unsqueeze(-1).expand_as(outputs)
+            # # unpack output if required (derived from copilot generated code)
+            # if model.packed:
+            #     # Mask to identify valid (non-padded) values
+            #     mask = torch.arange(outputs.size(1)).expand(len(seq_lengths), outputs.size(1)) < seq_lengths.unsqueeze(1)
+            #     mask = mask.unsqueeze(-1).expand_as(outputs)
 
-                # Compute the loss only for valid values
-                outputs = outputs[mask].view(-1, outputs.size(-1))  # Flatten outputs for loss calculation
-                labels = labels[mask[:, :, 0]].view(-1)
-            else:
-                # print(outputs.shape, labels.shape)
-                outputs = outputs.view(-1, outputs.size(-1))
-                labels = labels.view(-1, labels.size(-1))
+            #     # Compute the loss only for valid values
+            #     outputs = outputs[mask].view(-1, outputs.size(-1)).to("cpu")  # Flatten outputs for loss calculation
+            #     labels = labels[mask[:, :, 0]].view(-1).to("cpu")
+            #     if classification:
+            #         label_count = labels.shape[-1]
+            #         if label_count > 1:
+            #             split_outputs = []
+            #             class_count = outputs.shape[-1] / label_count
+            #             for i in range(label_count):
+            #                 output_group = outputs[..., i:i*class_count]
+            #                 split_outputs.append(torch.argmax(output_group, dim=1))
+            #             outputs = torch.stack(split_outputs, dim=1)
+            #         else:
+            #             outputs = torch.argmax(outputs, dim=1)
+            # else:
+            #     # print(outputs.shape, labels.shape)
+            #     outputs = outputs.view(-1, outputs.size(-1)).to("cpu")
+            #     labels = labels.view(-1, labels.size(-1)).to("cpu")
+            #     if classification:
+            #         label_count = labels.shape[-1]
+            #         if label_count > 1:
+            #             split_outputs = []
+            #             output_start = 0
+            #             class_count = outputs.shape[-1] / label_count
+            #             for i in range(label_count):
+            #                 output_group = outputs[..., output_start:i*class_count]
+            #                 output_start += class_count
+            #                 split_outputs.append(torch.argmax(output_group, dim=1))
+            #             outputs = torch.stack(split_outputs, dim=-1)
+            #         else:
+            #             outputs = torch.argmax(outputs, dim=-1)
 
             # Compute the loss and its gradients
-            # print(f"Calculating loss, output shape: {outputs.shape}, labels shape: {labels.shape}")
-            # print(outputs.shape, labels.shape)
-            loss = model.calc_loss(outputs, labels)
+            loss = model.calc_loss(outputs, labels, seq_lengths if model.packed else None, annotations, report_func)
             loss.backward()
             optimizer.step()
             running_loss += loss.item()
@@ -547,7 +640,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
 
     return np.mean(losses)
 
-def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20, classification=True):
+def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20, report_func=None):
     first_epoch_num = 0
     if last_checkpoint_path is not None:
         checkpoint_dir = dirname(last_checkpoint_path)
@@ -560,7 +653,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
-        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir)
+        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir, report_func)
 
         # Set the model to evaluation mode, disabling dropout and using population statistics for batch normalization.
         model.eval()
@@ -575,11 +668,12 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
         with torch.no_grad(), Progress() as p_bar:
             v_task = p_bar.add_task(f"    | Evaluating Model On Validation Data.", total=len(datasets[1]))
             for i, vdata in enumerate(datasets[1]):
-                vinputs, vlabels, vseq_lengths, _, dropped = vdata
-                if len(dropped) > 0:
-                    print(f"The following trials were dropped from the batch, check logs for cause - {dropped}")
+                vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
+                if len(vdropped) > 0:
+                    print(f"The following trials were dropped from the batch, check logs for cause - {vdropped}")
                 vinputs = vinputs.to("cuda:0")
                 vlabels = vlabels.to("cuda:0")
+
                 if model.packed:
                     voutputs = model(vinputs, vseq_lengths)
                 else:
@@ -587,22 +681,20 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
 
                 # print(vlabels.shape, voutputs.shape, classification, model.packed)
                 # excluding padded data from loss calcs (derived from copilot generated code)
-                if model.packed:
-                    voutputs = voutputs.view(-1, voutputs.size(-1))
-                    vlabels = vlabels[:, :voutputs.size(0), :].view(-1)
-                    if classification:
-                        voutputs = torch.argmax(voutputs.to("cpu"), dim=1)
-                else:
-                    vlabels = vlabels.view(-1, vlabels.size(-1))
-                    voutputs = voutputs.view(-1, voutputs.size(-1))
-                    if classification:
-                        voutputs = torch.argmax(voutputs.to("cpu"), dim=-1)
+                # if model.packed:
+                #     voutputs = voutputs.view(-1, voutputs.size(-1))
+                #     vlabels = vlabels[:, :voutputs.size(0), :].view(-1)
+                #     if classification:
+                #         voutputs = torch.argmax(voutputs.to("cpu"), dim=1)
+                # else:
+                #     vlabels = vlabels.view(-1, vlabels.size(-1))
+                #     voutputs = voutputs.view(-1, voutputs.size(-1))
+                #     if classification:
+                #         voutputs = torch.argmax(voutputs.to("cpu"), dim=-1)
                 
 
                 # print(vlabels.shape, voutputs.shape)
-                voutputs_list = voutputs.to("cpu").numpy().tolist()
-                vlabels_list = vlabels.to("cpu").numpy().tolist()
-                vloss = model.calc_loss(voutputs, vlabels)
+                vloss = model.calc_loss(voutputs, vlabels, vseq_lengths if model.packed else None, vannotations, report_func)
                 running_vloss += vloss.item()
                 p_bar.advance(v_task, advance=1)
                 
@@ -619,11 +711,6 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
         # Track best performance, and save the model's state
         if avg_vloss < best_vloss:
             best_vloss = avg_vloss
-            if plot_dir is not None:
-                # plot_stats(None, None, None, plot_dir, epoch_number)
-                with open(join(plot_dir, f'VRMSLE.csv'), 'a') as validation_logs:
-                    rmsle = root_mean_squared_log_error(vlabels_list, voutputs_list)
-                    validation_logs.write(f"E{epoch_number},{rmsle:.6f}\n")
 
             if checkpoint_dir is not None:
                 old_checkpoints = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]))
@@ -648,6 +735,3 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
                 break
 
     return best_vloss, checkpoint_dir
-
-
-

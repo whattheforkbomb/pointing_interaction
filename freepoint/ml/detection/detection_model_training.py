@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 from itertools import product
 from ml.common.pointing_dataset import PointingDatasetBuilder
-from ml.common.core_model_training import pad, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer
+from ml.common.core_model_training import load_input_features, load_output_features, pad, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch
 
 ## Torch ML
 ### Model
@@ -39,7 +39,7 @@ import scipy.stats as stats
 
 ### Models
 class LSTMPointingRecognition(nn.Module):
-    _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels"])
+    _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_class_sizes"])
 
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):    
@@ -61,8 +61,28 @@ class LSTMPointingRecognition(nn.Module):
     def built(self):
         return self._built
     
-    def calc_loss(self, labels, predictions):
-        return self._loss_func(labels, predictions)
+    def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
+        unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
+
+        if len(self._output_class_sizes) > 1:
+            split_outputs = []
+            output_start = 0
+            for class_size in self._output_class_sizes:
+                output_group = unpacked_predictions[..., output_start:output_start+class_size]
+                output_start += class_size
+                split_outputs.append(torch.argmax(output_group, dim=1))
+            unpacked_predictions = torch.stack(split_outputs, dim=-1)
+        else:
+            unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
+
+        # With the batchless data, calculate the loss.
+        loss = self._loss_func(unpacked_labels, unpacked_predictions)
+
+        # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
+        if reporting_func is not None:
+            reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
+
+        return loss
     
     def from_hyperparams(self, **hyperparams):
         self._built = False
@@ -72,12 +92,15 @@ class LSTMPointingRecognition(nn.Module):
                 match k:
                     case "input_features":
                         self.__dict__["_input_size"] = len(v)
-                    case "output_channels":
+                    case "output_class_sizes":
                         # TODO: Double check the weights used
-                        if v == 1:
-                            self.__dict__["_loss_func"] = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32), device='cuda'))
-                        else:
-                            self.__dict__["_loss_func"] = torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array([0.4717283951, 1, 1.2], dtype=np.float32), device='cuda'))
+                        loss_funcs = []
+                        for class_count, class_weights in v:
+                            if class_count == 2:
+                                loss_funcs.append(torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
+                            else:
+                                loss_funcs.append(torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
+                        self.__dict__["_loss_funcs"] = loss_funcs
                         self.__dict__[f"_{k}"] = v
                     case _:
                         self.__dict__[f"_{k}"] = v
@@ -145,7 +168,7 @@ class LSTMPointingRecognition(nn.Module):
         return out
 
     def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length,):
-        return lambda df, trial_key, phase_frame_indices: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key), phase_frame_indices=phase_frame_indices)
+        return lambda df, trial_key, phase_frame_indices: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
     
     def __init__(self, output_channels, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
@@ -176,7 +199,7 @@ class TCNPointingRecognition(nn.Module):
         ]
     
     def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
-        return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key), phase_frame_indices=phase_frame_indices)
+        return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
 
     @property
     def packed(self):
@@ -187,6 +210,10 @@ class TCNPointingRecognition(nn.Module):
         return self._built
     
     def calc_loss(self, labels, predictions):
+        return self._loss_func(labels, predictions)
+
+    # given the labels and model predictions, unbatch the data 
+    def calc_unbatched_loss(self, labels, predictions):
         return self._loss_func(labels, predictions)
     
     def from_hyperparams(self, **hyperparams):    
@@ -200,9 +227,9 @@ class TCNPointingRecognition(nn.Module):
                     case "output_channels":
                         # TODO: Double check the weights used, need to adjust based on the output channels (e.g. need 2d if predicting 2 phases)
                         if v == 1:
-                            self.__dict__["_loss_func"] = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32), device='cuda'))
+                            self.__dict__["_loss_func"] = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7, 7], dtype=np.float32), device='cuda'))
                         else:
-                            self.__dict__["_loss_func"] = torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array([0.4717283951, 1, 1.2], dtype=np.float32), device='cuda')) 
+                            self.__dict__["_loss_func"] = torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array([0.4717283951, 1, 1.2, 0.4717283951, 1, 1.2], dtype=np.float32), device='cuda'))
                         self.__dict__[f"_{k}"] = v
                     case _:
                         self.__dict__[f"_{k}"] = v
@@ -726,7 +753,7 @@ def old_main(checkpoint_dir, resample, architecture, expected_sequence_length, i
 
 
 ### Program Setup and Start
-def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input_feature_lists, output_features, skip_training, checkpoint_path, args):
+def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input_feature_lists, output_feature_list, skip_training, checkpoint_path, args):
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
     
     # scipy.stats.rand
@@ -738,11 +765,13 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, exclude = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT")
     # print(trials)
     model = None
+    output_features = [x[0] for x in output_feature_list]
+    output_class_sizes = [(x[1], x[2]) for x in output_feature_list]
     match architecture:
         case "LSTM":
-            model = LSTMPointingRecognition(len(output_features))
+            model = LSTMPointingRecognition(output_class_sizes)
         case "TCN":
-            model = TCNPointingRecognition(len(output_features))
+            model = TCNPointingRecognition(output_class_sizes)
     
     # Perform parameter tuning, or load last hyper_params.
     hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, False, get_features, trials, args.batch_size, args.halving_rounds, args.halving_ratio, args.halving_epochs, args.halving_factor)
@@ -940,28 +969,15 @@ def process_args():
     # if empty_model_dir:
     #     rmdir(empty_model_dir)
 
-    input_feature_lists = []
-    if args.input_features:
-        for feature_list_path in args.input_features:
-            input_features = []
-            if isfile(feature_list_path):
-                with open(feature_list_path, 'r') as input_features_file:
-                    for line in input_features_file:
-                        input_features.append(line.rstrip("\n"))
-            if len(input_features) > 0:
-                input_feature_lists.append(input_features)
+    input_feature_lists = load_input_features(args.input_features, args.lstm)
     
     if len(input_feature_lists) < 1:
         parser.exit(1, f"Unable to locate input feature lists at given path/s: {args.input_features}")
 
-    output_features = []
-    if args.output_features :
-        if isfile(args.output_features):
-            with open(args.output_features, 'r') as output_features_file:
-                for line in output_features_file:
-                        output_features.append(line.rstrip("\n"))
-        else:
-            print("Unable to locate output features file")
+    output_features = load_output_features(args.output_features, classification=False)
+
+    if len(output_features) < 1:
+        parser.exit(1, f"Unable to locate output features at given path: {args.output_features}")
 
     if args.export_dir is None:
         print("Export dir not given.")
@@ -970,13 +986,6 @@ def process_args():
 
     architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
     expected_trial_length = 450
-
-    if architecture == "TCN":
-        for feature_list in input_feature_lists:
-            if "Frame" in feature_list:
-                feature_list.remove("Frame")
-            if "Time" in feature_list:
-                feature_list.remove("Time")
 
     if checkpoint_dir is None:
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')

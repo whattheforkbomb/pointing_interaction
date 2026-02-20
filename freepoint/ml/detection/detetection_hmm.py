@@ -13,7 +13,7 @@ from hmmlearn.hmm import GaussianHMM
 from torch.utils.data import DataLoader, SubsetRandomSampler
 
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
-from ml.common.core_model_training import pad, fill_nan
+from ml.common.core_model_training import load_input_features, pad, fill_nan
 
 ### Developed with usage of Copilot
 
@@ -284,7 +284,7 @@ def estimate_supervised_hmm_params(data_loader,
     
     with Progress() as t_bar: 
         t_task = t_bar.add_task(f"Creating Sample Windows From Trials", total=len(data_loader))
-        for X, y, size, metadata, dropped in data_loader:
+        for X, y, size, metadata in data_loader:
             samples = X.numpy()[0,...]
             labels = y.numpy()[0,...]
             # print(f"data shapes: {samples.shape}, {labels.shape}")
@@ -365,13 +365,11 @@ def make_hmm_from_supervised(pi, A, mus, covs, covariance_type='diag'):
     model.covars_    = covs
     return model
 
-
 ## Use Model
 def viterbi_decode(model, X):
     print(X.shape)
     logprob, states = model.decode(X, algorithm='viterbi')
     return logprob, states
-
 
 ## Program Start
 data_cache = OrderedDict()
@@ -386,11 +384,7 @@ transition_matrix = FULL_NP_transition_matrix
 # input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 output_path = f"D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/hmm_models/HMM_{timestamp}.npz"
-input_features = []
-if isfile(input_feature_path):
-    with open(input_feature_path, 'r') as input_features_file:
-        for line in input_features_file:
-            input_features.append(line.rstrip("\n"))
+input_features = load_input_features(input_feature_path, False)
 if len(input_features) < 1:
     print(f"Not input features found at: {input_feature_path}")
     exit(2)
@@ -432,6 +426,8 @@ train_indices, test_indices = next(dataset.train_test_split(0.8, [
 test_subset = [(dataset[i][0], dataset[i][1]) for i in test_indices]
 train_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices))# [0:50]))
 # test_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))# [0:50]))
+
+print(next(train_subset.generator))
 
 print("Estimating HMM parameters")
 initial_distribution, normalised_transition_matrix, means, covariances = estimate_supervised_hmm_params(
@@ -477,3 +473,4 @@ prf = pretty_print_prf(metrics)
 logs.extend(prf)
 with open(f'{output_path.split(".")[0]}_Metrics.txt', 'w') as metrics_file:
     metrics_file.write("\n".join(logs))
+

@@ -20,13 +20,12 @@ from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from ml.common.pointing_dataset import PointingDatasetBuilder
-from ml.common.core_model_training import pad, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer
+from ml.common.core_model_training import load_input_features, load_output_features, pad, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch
 
 ## Torch ML
 ### Model
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 from torch.utils.data import DataLoader
 
@@ -97,8 +96,17 @@ class LSTMPointingPrediction(nn.Module):
     def built(self):
         return self._built
     
-    def loss_func(self, labels, predictions):
-        return self._loss_func(labels, predictions)
+    def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
+        unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
+
+        # With the batchless data, calculate the loss.
+        loss = self._loss_func(unpacked_labels, unpacked_predictions)
+
+        # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
+        if reporting_func is not None:
+            reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
+
+        return loss
     
     def from_hyperparams(self, **hyperparams):
         self._built = False
@@ -115,7 +123,7 @@ class LSTMPointingPrediction(nn.Module):
                             self.__dict__["_loss_func"] = negative_log_likelihood_loss
                         else:
                             self.__dict__[f"_output_channels"] = 2
-                            self.__dict__["_loss_func"] = torch.nn.MSELoss()
+                            self.__dict__["_loss_func"] = torch.nn.L1Loss()
                     case _:
                         self.__dict__[f"_{k}"] = v
             else:
@@ -200,10 +208,8 @@ class LSTMPointingPrediction(nn.Module):
 
         # need to verify if this works if it is packed...
         # if outputting a distribution, ensure std.dev is > 0
-        if self._output_distribution:
-            out[...,2:] = F.softplus(out[...,2:]) + 1e-5
-
         return out
+    
 
 class TCNPointingPrediction(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_distribution", "output_channels", "residual_blocks", "one_by_one_conv"])
@@ -234,8 +240,17 @@ class TCNPointingPrediction(nn.Module):
     def built(self):
         return self._built
     
-    def calc_loss(self, labels, predictions):
-        return self._loss_func(labels, predictions)
+    def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
+        unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
+
+        # With the batchless data, calculate the loss.
+        loss = self._loss_func(unpacked_labels, unpacked_predictions)
+
+        # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
+        if reporting_func is not None:
+            reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
+
+        return loss
     
     def from_hyperparams(self, **hyperparams):    
         self._built = False
@@ -252,7 +267,7 @@ class TCNPointingPrediction(nn.Module):
                             self.__dict__["_loss_func"] = negative_log_likelihood_loss
                         else:
                             self.__dict__[f"_output_channels"] = 2
-                            self.__dict__["_loss_func"] = torch.nn.MSELoss()
+                            self.__dict__["_loss_func"] = torch.nn.L1Loss()
                     case _:
                         self.__dict__[f"_{k}"] = v
             else:
@@ -307,10 +322,6 @@ class TCNPointingPrediction(nn.Module):
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
         res = self.decoder(res)
-
-        # if outputting a distribution, ensure std.dev is > 0
-        if self._output_distribution:
-            res[...,2:] = F.softplus(res[...,2:]) + 1e-5
 
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
@@ -388,7 +399,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length)
 
 ### Program Setup and Start
-def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input_feature_lists, output_features, skip_training, checkpoint_path, args):
+def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input_feature_lists, output_feature_list, skip_training, checkpoint_path, args):
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
     
     # scipy.stats.rand
@@ -396,6 +407,13 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
     gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
     dataset_builder_logfile = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "dataset_builder_logs.tsv")
+
+    output_features = output_feature_list
+    output_feature_class_sizes = None
+    if isinstance(output_feature_list[0], tuple):
+        output_features, output_feature_class_sizes = zip(*output_feature_list)
+        output_features = list(output_features)
+        output_feature_class_sizes = list(output_feature_class_sizes)
 
     trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, exclude = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT")
     # print(trials)
@@ -605,28 +623,15 @@ def process_args():
     # if empty_model_dir:
     #     rmdir(empty_model_dir)
 
-    input_feature_lists = []
-    if args.input_features:
-        for feature_list_path in args.input_features:
-            input_features = []
-            if isfile(feature_list_path):
-                with open(feature_list_path, 'r') as input_features_file:
-                    for line in input_features_file:
-                        input_features.append(line.rstrip("\n"))
-            if len(input_features) > 0:
-                input_feature_lists.append(input_features)
+    input_feature_lists = load_input_features(args.input_features, args.lstm)
     
     if len(input_feature_lists) < 1:
         parser.exit(1, f"Unable to locate input feature lists at given path/s: {args.input_features}")
 
-    output_features = []
-    if args.output_features :
-        if isfile(args.output_features):
-            with open(args.output_features, 'r') as output_features_file:
-                for line in output_features_file:
-                        output_features.append(line.rstrip("\n"))
-        else:
-            print("Unable to locate output features file")
+    output_features = load_output_features(args.output_features, classification=False)
+
+    if len(output_features) < 1:
+        parser.exit(1, f"Unable to locate output features at given path: {args.output_features}")
 
     if args.export_dir is None:
         print("Export dir not given.")
@@ -635,13 +640,6 @@ def process_args():
 
     architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
     expected_trial_length = 450
-
-    if architecture == "TCN":
-        for feature_list in input_feature_lists:
-            if "Frame" in feature_list:
-                feature_list.remove("Frame")
-            if "Time" in feature_list:
-                feature_list.remove("Time")
 
     if checkpoint_dir is None:
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
