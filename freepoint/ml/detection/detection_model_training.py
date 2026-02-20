@@ -265,6 +265,7 @@ class TCNPointingRecognition(nn.Module):
                                 loss_funcs.append(torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
                             else:
                                 loss_funcs.append(torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
+                        self.__dict__["_output_channels"] = output_channels
                         self.__dict__["_loss_funcs"] = loss_funcs
                         self.__dict__[f"_{k}"] = v
                     case _:
@@ -303,13 +304,13 @@ class TCNPointingRecognition(nn.Module):
         self.network = nn.Sequential(*layers)
         self._built = True
 
-    def __init__(self, output_channels, dropout=0.2, device="cuda", **kwargs):
+    def __init__(self, output_class_sizes, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
         self._built = False
         self.name = "TCN"
         self.device = device
         self.dropout = dropout
-        self.from_hyperparams(**({"output_channels": output_channels} | kwargs))
+        self.from_hyperparams(**({"output_class_sizes": output_class_sizes} | kwargs))
 
     def forward(self, x, features_first=False):
         assert self._built
