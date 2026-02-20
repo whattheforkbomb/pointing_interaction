@@ -618,7 +618,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
-        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir, None)
+        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir)
 
         # Set the model to evaluation mode, disabling dropout and using population statistics for batch normalization.
         model.eval()
