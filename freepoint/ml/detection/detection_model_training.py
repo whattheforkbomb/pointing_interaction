@@ -198,7 +198,7 @@ class TCNPointingRecognition(nn.Module):
                     case "input_features":
                         self.__dict__["_input_size"] = len(v)
                     case "output_channels":
-                        # TODO: Double check the weights used
+                        # TODO: Double check the weights used, need to adjust based on the output channels (e.g. need 2d if predicting 2 phases)
                         if v == 1:
                             self.__dict__["_loss_func"] = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array([7], dtype=np.float32), device='cuda'))
                         else:
