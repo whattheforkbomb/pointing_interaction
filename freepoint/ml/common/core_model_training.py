@@ -573,7 +573,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
             # Each 'data' return is a tuple of batched input features, labels, sequence lengths (if padded), and annotations
             inputs, labels, seq_lengths, annotations, dropped = data
             if len(dropped) > 0:
-                    print(f"The following trials were dropped from the batch, check logs for cause - {dropped}")
+                print(f"The following trials were dropped from the batch, check logs for cause - {dropped}")
 
             # print(packed_data, inputs.shape, labels.shape)
             inputs = inputs.to("cuda:0")
@@ -586,44 +586,6 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
                 outputs = model(inputs, seq_lengths)
             else:
                 outputs = model(inputs)
-
-            # # unpack output if required (derived from copilot generated code)
-            # if model.packed:
-            #     # Mask to identify valid (non-padded) values
-            #     mask = torch.arange(outputs.size(1)).expand(len(seq_lengths), outputs.size(1)) < seq_lengths.unsqueeze(1)
-            #     mask = mask.unsqueeze(-1).expand_as(outputs)
-
-            #     # Compute the loss only for valid values
-            #     outputs = outputs[mask].view(-1, outputs.size(-1)).to("cpu")  # Flatten outputs for loss calculation
-            #     labels = labels[mask[:, :, 0]].view(-1).to("cpu")
-            #     if classification:
-            #         label_count = labels.shape[-1]
-            #         if label_count > 1:
-            #             split_outputs = []
-            #             class_count = outputs.shape[-1] / label_count
-            #             for i in range(label_count):
-            #                 output_group = outputs[..., i:i*class_count]
-            #                 split_outputs.append(torch.argmax(output_group, dim=1))
-            #             outputs = torch.stack(split_outputs, dim=1)
-            #         else:
-            #             outputs = torch.argmax(outputs, dim=1)
-            # else:
-            #     # print(outputs.shape, labels.shape)
-            #     outputs = outputs.view(-1, outputs.size(-1)).to("cpu")
-            #     labels = labels.view(-1, labels.size(-1)).to("cpu")
-            #     if classification:
-            #         label_count = labels.shape[-1]
-            #         if label_count > 1:
-            #             split_outputs = []
-            #             output_start = 0
-            #             class_count = outputs.shape[-1] / label_count
-            #             for i in range(label_count):
-            #                 output_group = outputs[..., output_start:i*class_count]
-            #                 output_start += class_count
-            #                 split_outputs.append(torch.argmax(output_group, dim=1))
-            #             outputs = torch.stack(split_outputs, dim=-1)
-            #         else:
-            #             outputs = torch.argmax(outputs, dim=-1)
 
             # Compute the loss and its gradients
             loss = model.calc_loss(labels, outputs, seq_lengths if model.packed else None, annotations, None)

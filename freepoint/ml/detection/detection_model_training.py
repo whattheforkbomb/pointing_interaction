@@ -509,7 +509,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         lambda labels, predictions, annoations: build_phase_confusion_matrix(labels, predictions, annoations, confusion_matrix),
     )
     # Perform parameter tuning, or load last hyper_params.
-    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, False, get_features, report_func, trials, args.batch_size, args.halving_rounds, args.halving_ratio, args.halving_epochs, args.halving_factor)
+    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, get_features, report_func=report_func, trials=trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor)
     
     input_features = hyperparams.get("input_features", input_feature_lists[0])
     print(f"  | Using {len(input_features)} input features")
@@ -684,7 +684,7 @@ def process_args():
     if len(input_feature_lists) < 1:
         parser.exit(1, f"Unable to locate input feature lists at given path/s: {args.input_features}")
 
-    output_features = load_output_features(args.output_features, classification=False)
+    output_features = load_output_features(args.output_features, classification=True)
 
     if len(output_features) < 1:
         parser.exit(1, f"Unable to locate output features at given path: {args.output_features}")
