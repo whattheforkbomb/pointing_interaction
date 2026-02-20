@@ -61,7 +61,7 @@ class LSTMPointingRecognition(nn.Module):
     def built(self):
         return self._built
     
-    def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
+    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
         unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
 
         if len(self._output_class_sizes) > 1:
@@ -218,7 +218,7 @@ class TCNPointingRecognition(nn.Module):
     def built(self):
         return self._built
     
-    def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
+    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
         print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
         unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, None)
         print(f"Unpacked data - labels: {labels.shape} - predictions: {predictions.shape}")
@@ -226,6 +226,7 @@ class TCNPointingRecognition(nn.Module):
         if len(self._output_class_sizes) > 1:
             split_outputs = []
             output_start = 0
+            print(f"Extracting args for ")
             for class_size, _ in self._output_class_sizes:
                 output_group = unpacked_predictions[..., output_start:output_start+class_size]
                 output_start += class_size
@@ -622,11 +623,11 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             tlabels = tlabels.to("cuda:0")
 
             if padding:
-                toutputs = model(tinputs, tseq_lengths)
+                tprediction = model(tinputs, tseq_lengths)
             else:
-                toutputs = model(tinputs)
+                tprediction = model(tinputs)
 
-            tloss = model.calc_loss(toutputs, tlabels, tseq_lengths if model.packed else None, annotations, report_func[1])
+            tloss = model.calc_loss(tprediction, tlabels, tseq_lengths if model.packed else None, annotations, report_func[1])
             running_tloss += tloss
             p_bar.advance(t_task, advance=1)
 

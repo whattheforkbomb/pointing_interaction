@@ -427,8 +427,6 @@ test_subset = [(dataset[i][0], dataset[i][1]) for i in test_indices]
 train_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices))# [0:50]))
 # test_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))# [0:50]))
 
-print(next(train_subset.generator))
-
 print("Estimating HMM parameters")
 initial_distribution, normalised_transition_matrix, means, covariances = estimate_supervised_hmm_params(
     train_subset, state_count=POINTING_STATES, feature_count=len(input_features), transition_matrix = transition_matrix

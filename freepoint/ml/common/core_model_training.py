@@ -235,12 +235,12 @@ class TCNBlockLayer(nn.Module):
 
 ### Training
 ## Training Util
-def negative_log_likelihood_loss(dists, labels):
-    mean = dists[..., :2] #[..., None]
+def negative_log_likelihood_loss(predictions, labels):
+    mean = predictions[..., :2] #[..., None]
     
     # std.dev. for yaw and pitch
     # need to clone to avoid softplus interfering with backpropogation
-    std = dists[..., 2:].clone() #[..., None]
+    std = predictions[..., 2:].clone() #[..., None]
     # ensure we always obtain a positive value for the std
 
     # ensure std.dev is > 0
@@ -287,64 +287,6 @@ def load_output_features(output_feature_list_paths, classification=False):
         else:
             print("Unable to locate output features file")
     return output_features
-
-def test_model(model, test_dataset, padding, model_tuning_dir):
-    model.eval()
-                
-    hipfire_eval = {
-        "LOSS": [],
-    }
-    proximal_eval = {
-        "PREDICTION": [],
-        "ACTUAL": []
-    }
-    outstretched_eval = {
-        "PREDICTION": [],
-        "ACTUAL": []
-    }
-    cm = {
-        "PREDICTION": [],
-        "ACTUAL": []
-    }
-    
-    # Can probably extract this
-    with torch.no_grad(), Progress() as p_bar:
-        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_dataset))
-
-        for i, tdata in enumerate(test_dataset):
-            tinputs, tlabels, tseq_lengths, annotations = tdata
-            tinputs = tinputs.to("cuda:0")
-            tlabels = tlabels.to("cuda:0")
-
-            if padding:
-                toutputs = model(tinputs, tseq_lengths)
-                toutputs = toutputs.view(-1, toutputs.size(-1))  # Flatten outputs for loss calculation
-                tlabels = tlabels[:, :toutputs.size(0), :].view(-1)
-                toutputs_list = toutputs.to("cpu").numpy().tolist()
-                tlabels_list = tlabels.to("cpu").numpy().tolist()
-            else:
-                toutputs = model(tinputs)
-                toutputs = toutputs.view(-1, toutputs.size(-1))
-                tlabels = tlabels.view(-1)
-                toutputs_list = toutputs.to("cpu").numpy().tolist()
-                tlabels_list = tlabels.view(-1).to("cpu").numpy().tolist()
-            match annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1][0]:
-                case "OUTSTRETCHED":
-                    outstretched_eval["ACTUAL"].extend(tlabels_list)
-                    outstretched_eval["PREDICTION"].extend(toutputs_list)
-                case "PROXIMAL":
-                    proximal_eval["ACTUAL"].extend(tlabels_list)
-                    proximal_eval["PREDICTION"].extend(toutputs_list)
-                case "HIP-FIRE":
-                    hipfire_eval["ACTUAL"].extend(tlabels_list)
-                    hipfire_eval["PREDICTION"].extend(toutputs_list)
-            cm["ACTUAL"].extend(tlabels_list)
-            cm["PREDICTION"].extend(toutputs_list)
-            with open(join(model_tuning_dir, f'CVLoss.csv'), 'a') as validation_logs:
-                cv_loss = model.calc_loss(tlabels_list, toutputs_list)
-                validation_logs.write(f",E{i},{cv_loss:.6f}\n")
-            p_bar.advance(t_task)
-        plot_stats({"Outstretched": outstretched_eval, "Proximal": proximal_eval, "HipFire": hipfire_eval, "Overall": cm}, None, None, model_tuning_dir)
 
 ## Parameter Tuning
 def halving_random_parameter_search(
@@ -588,12 +530,12 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
 
             # Make predictions for this batch
             if model.packed:
-                outputs = model(inputs, seq_lengths)
+                predictions = model(inputs, seq_lengths)
             else:
-                outputs = model(inputs)
+                predictions = model(inputs)
 
             # Compute the loss and its gradients
-            loss = model.calc_loss(labels, outputs, seq_lengths if model.packed else None, annotations, None)
+            loss = model.calc_loss(predictions, labels, seq_lengths if model.packed else None, annotations, None)
             loss.backward()
             optimizer.step()
             running_loss += loss.item()
@@ -640,11 +582,11 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
                 vlabels = vlabels.to("cuda:0")
 
                 if model.packed:
-                    voutputs = model(vinputs, vseq_lengths)
+                    vprediction = model(vinputs, vseq_lengths)
                 else:
-                    voutputs = model(vinputs)
+                    vprediction = model(vinputs)
 
-                vloss = model.calc_loss(vlabels, voutputs, vseq_lengths if model.packed else None, vannotations, report_func[1])
+                vloss = model.calc_loss(vprediction, vlabels, vseq_lengths if model.packed else None, vannotations, report_func[1])
                 running_vloss += vloss.item()
                 p_bar.advance(v_task, advance=1)
                 
