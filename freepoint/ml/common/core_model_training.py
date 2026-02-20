@@ -44,6 +44,7 @@ def save_logs(log, level, msg):
 
 ### Dataset Util - Should be able to extract to core model tuning script
 def unpack_batch(labels, predictions, sequence_lengths):
+    print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
     if sequence_lengths is not None:
         # Extract only the frames which are associated to real input frames (e.g. not padded)
         if labels.shape[0] > 1:
@@ -51,14 +52,18 @@ def unpack_batch(labels, predictions, sequence_lengths):
             mask = mask.unsqueeze(-1).expand_as(predictions)
             predictions = predictions[mask].view(-1, predictions.size(-1))  # Flatten outputs for loss calculation
             labels = labels[mask[:, :, 0]].view(-1)
+            print(f"Flattened batch batch dimension and removed padding - labels: {labels.shape} - predictions: {predictions.shape}")
         else: # not batched, for testing
+            print(f"Flattened single batch dimension and removed padding - labels: {labels.shape} - predictions: {predictions.shape}")
             predictions = predictions.view(-1, predictions.size(-1))
             labels = labels[:, :predictions.size(0), :].view(-1)
     else:
         predictions = predictions.view(-1, predictions.size(-1))
         if labels.shape[0] > 1:
             labels = labels.view(-1, labels.size(-1))
+            print(f"Flattened batch dimension - labels: {labels.shape} - predictions: {predictions.shape}")
         else:
+            print(f"Flattened single batch dimension - labels: {labels.shape} - predictions: {predictions.shape}")
             labels = labels.view(-1)
 
     return labels, predictions
