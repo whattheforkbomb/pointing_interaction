@@ -61,24 +61,24 @@ class LSTMPointingRecognition(nn.Module):
     def built(self):
         return self._built
     
-    def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
+    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
         unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
 
         if len(self._output_class_sizes) > 1:
             split_outputs = []
             output_start = 0
-            for class_size in self._output_class_sizes:
+            for class_size, _ in self._output_class_sizes:
                 output_group = unpacked_predictions[..., output_start:output_start+class_size]
                 output_start += class_size
-                split_outputs.append(torch.argmax(output_group, dim=1))
-            unpacked_predictions = torch.stack(split_outputs, dim=-1)
+                split_outputs.append(torch.argmax(output_group, dim=-1))
+            unpacked_predictions = torch.stack(split_outputs, dim=1)
         else:
             unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
 
         # With the batchless data, calculate the loss.
         loss = None
         for i, loss_func in enumerate(self._loss_funcs):
-            l = loss_func(unpacked_labels[:, i], unpacked_predictions[:, i])
+            l = loss_func(unpacked_predictions[:, i], unpacked_labels[:, i])
             if loss is None:
                 loss = l
             else:
@@ -218,24 +218,27 @@ class TCNPointingRecognition(nn.Module):
     def built(self):
         return self._built
     
-    def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
+    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
+        print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
         unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, None)
+        print(f"Unpacked data - labels: {labels.shape} - predictions: {predictions.shape}")
 
         if len(self._output_class_sizes) > 1:
             split_outputs = []
             output_start = 0
-            for class_size in self._output_class_sizes:
+            print(f"Extracting args for ")
+            for class_size, _ in self._output_class_sizes:
                 output_group = unpacked_predictions[..., output_start:output_start+class_size]
                 output_start += class_size
-                split_outputs.append(torch.argmax(output_group, dim=1))
-            unpacked_predictions = torch.stack(split_outputs, dim=-1)
+                split_outputs.append(torch.argmax(output_group, dim=-1))
+            unpacked_predictions = torch.stack(split_outputs, dim=1)
         else:
             unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
 
         # With the batchless data, calculate the loss.
         loss = None
         for i, loss_func in enumerate(self._loss_funcs):
-            l = loss_func(unpacked_labels[:, i], unpacked_predictions[:, i])
+            l = loss_func(unpacked_predictions[:, i], unpacked_labels[:, i])
             if loss is None:
                 loss = l
             else:
@@ -620,11 +623,11 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             tlabels = tlabels.to("cuda:0")
 
             if padding:
-                toutputs = model(tinputs, tseq_lengths)
+                tprediction = model(tinputs, tseq_lengths)
             else:
-                toutputs = model(tinputs)
+                tprediction = model(tinputs)
 
-            tloss = model.calc_loss(toutputs, tlabels, tseq_lengths if model.packed else None, annotations, report_func[1])
+            tloss = model.calc_loss(tprediction, tlabels, tseq_lengths if model.packed else None, annotations, report_func[1])
             running_tloss += tloss
             p_bar.advance(t_task, advance=1)
 

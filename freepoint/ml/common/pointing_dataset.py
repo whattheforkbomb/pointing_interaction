@@ -221,9 +221,9 @@ class PointingDataset(Dataset):
         dropped_samples = []
         for f, l, s, a in data_tuple:
             if f is not None:
-                feature_tensors.append(torch.tensor(f))
-                label_tensors.append(torch.tensor(l))
-                seq_length_tensors.append(torch.tensor(s))
+                feature_tensors.append(torch.tensor(f, dtype=torch.float32))
+                label_tensors.append(torch.tensor(l, dtype=torch.float32))
+                seq_length_tensors.append(torch.tensor(s, dtype=torch.float32))
                 annotations.append(a)
             else:
                 dropped_samples.append(a)

@@ -96,11 +96,11 @@ class LSTMPointingPrediction(nn.Module):
     def built(self):
         return self._built
     
-    def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
+    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
         unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
 
         # With the batchless data, calculate the loss.
-        loss = self._loss_func(unpacked_labels, unpacked_predictions)
+        loss = self._loss_func(unpacked_predictions, unpacked_labels)
 
         # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
         if reporting_func is not None:
@@ -240,11 +240,13 @@ class TCNPointingPrediction(nn.Module):
     def built(self):
         return self._built
     
-    def calc_loss(self, labels, predictions, sequence_lengths, annotations, reporting_func=None):
+    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
+        # print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
         unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, None)
+        # print(f"Unpacked data - labels: {unpacked_labels.shape} - predictions: {unpacked_predictions.shape}")
 
         # With the batchless data, calculate the loss.
-        loss = self._loss_func(unpacked_labels, unpacked_predictions)
+        loss = self._loss_func(unpacked_predictions, unpacked_labels)
 
         # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
         if reporting_func is not None:
@@ -526,11 +528,11 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             tlabels = tlabels.to("cuda:0")
 
             if model.packed:
-                toutputs = model(tinputs, tseq_lengths)
+                tprediction = model(tinputs, tseq_lengths)
             else:
-                toutputs = model(tinputs)
+                tprediction = model(tinputs)
 
-            tloss = model.calc_loss(toutputs, tlabels, tseq_lengths if model.packed else None, annotations, None)
+            tloss = model.calc_loss(tprediction, tlabels, tseq_lengths if model.packed else None, annotations, None)
 
             running_tloss += tloss
             p_bar.advance(t_task, advance=1)

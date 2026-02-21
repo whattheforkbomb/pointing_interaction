@@ -373,7 +373,7 @@ def viterbi_decode(model, X):
 
 ## Program Start
 data_cache = OrderedDict()
-input_feature_path = "D:/TRAD_ML_FEATURES/fingerless.txt"
+input_feature_path = "E:/OneDrive - University of Bath/casual_pointing/interaction_study/training/RECOGNITION_FEATURES/fingerless-input.txt"
 
 # Update these based on the intended IO
 POINTING_STATES = FULL_NP_POINTING_STATES
@@ -383,13 +383,13 @@ transition_matrix = FULL_NP_transition_matrix
 
 # input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-output_path = f"D:/OneDrive - University of Bath/casual_pointing/interaction_study/training/hmm_models/HMM_{timestamp}.npz"
+output_path = f"E:/Uni/phd/prediction_checkpoints/HMM_{timestamp}.npz"
 input_features = load_input_features(input_feature_path, False)
 if len(input_features) < 1:
     print(f"Not input features found at: {input_feature_path}")
     exit(2)
 # output_features = ["HANDED_POINTING_PHASE_NUMERIC"]
-training_data_dirs = ["D:/OLDPointingData/AUGMENTED", "D:/NewPointingData/AUGMENTED"]
+training_data_dirs = ["E:/Uni/phd/data/Training/OldPointingData/AUGMENTED", "E:/Uni/phd/data/TrainingNewPointingData/AUGMENTED"]
 cache_limit = 6666
 sample_rate = 5 # 20Hz
 window_size = 150 // 5
@@ -426,8 +426,6 @@ train_indices, test_indices = next(dataset.train_test_split(0.8, [
 test_subset = [(dataset[i][0], dataset[i][1]) for i in test_indices]
 train_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices))# [0:50]))
 # test_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))# [0:50]))
-
-print(next(train_subset.generator))
 
 print("Estimating HMM parameters")
 initial_distribution, normalised_transition_matrix, means, covariances = estimate_supervised_hmm_params(
