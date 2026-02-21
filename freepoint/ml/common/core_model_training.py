@@ -95,8 +95,6 @@ def drop_nan(df, in_features, out_features, log, phase_frame_indices):
     if phase_frame_indices is not None:
         for k in phase_frame_indices.keys():
             phase_frame_indices[k] = phase_frame_indices[k] - np.sum(nan_frames[:phase_frame_indices[k]])
-
-        # TODO: log shift in gesture phase indices
     
     # remove nan values
     return df.loc[~nan_frames, :], phase_frame_indices

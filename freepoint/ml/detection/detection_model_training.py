@@ -162,7 +162,7 @@ class LSTMPointingRecognition(nn.Module):
         if seq_lengths is not None:
             seq_lengths, perm_idx = seq_lengths.sort(0, descending=True)
             x = x[perm_idx]
-            packed_in = pack_padded_sequence(x, seq_lengths.cpu(), batch_first=True, enforce_sorted=False)
+            packed_in = pack_padded_sequence(x, seq_lengths.cpu(), batch_first=True, enforce_sorted=True)
         else:
             packed_in = x
 
@@ -176,7 +176,7 @@ class LSTMPointingRecognition(nn.Module):
         out = self.fc(padded_out)
         return out
 
-    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length,):
+    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
         return lambda df, trial_key, phase_frame_indices: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
     
     def __init__(self, output_class_sizes, dropout=0.2, device="cuda", **kwargs):
