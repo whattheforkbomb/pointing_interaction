@@ -289,16 +289,20 @@ def load_output_features(output_feature_list_paths, classification=False):
 ## Parameter Tuning
 def halving_random_parameter_search(
     model, training_data_dirs, input_feature_lists, output_features, expected_trial_length,
-    sample_rate, checkpoint_dir, cache_limit, feature_extractor, report_func=(None, None),
+    sample_rate, checkpoint_dir, cache_limit, feature_extractor, frame_restrictions, report_func=(None, None),
     trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, halving_factor=1.5, epsilon=5e-3, lr=2e-3
 ):
     model_tuning_dir = join(checkpoint_dir, "Tuning")
     if not isdir(model_tuning_dir):
         mkdir(model_tuning_dir)
+
     feature_processing_log_file = join(model_tuning_dir, "trial_extraction_logs")
     gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs")
     dataset_builder_log_file = join(model_tuning_dir, "dataset_builder_logs")
-    dataset_parameter_keys = set(["input_features", "window_size", "predicted_frames"])
+    print(f"Model Parameter Tuning logs can be found: {model_tuning_dir}")
+    print(f"Trial Feature Extraction logs: {feature_processing_log_file}\n\tNaN resolution logs: {gap_filling_log_file}\n\tDataset Construction logs: {dataset_builder_log_file}\n")
+
+    dataset_parameter_keys = set(["input_features", "sample_rate", "output_features"])
 
     def calculate_budget(sample_count):
         final_training_budget = max_dataset_ratio
@@ -351,8 +355,8 @@ def halving_random_parameter_search(
         previous_hp = {}
         dataset = None
         grid_name = f"{halving_iteration}-halving"
-        halving_logs_path = join(checkpoint_dir, f"{grid_name}.log")
-        report_path = join(checkpoint_dir, f"{grid_name}-report")
+        halving_logs_path = join(model_tuning_dir, f"{grid_name}.log")
+        report_path = join(model_tuning_dir, f"{grid_name}-report")
         last_grid_idx = 0
         best_loss = 1_000_000
         hpg_logs = []
@@ -386,11 +390,11 @@ def halving_random_parameter_search(
                     training_data_dirs, 
                     data_cache,
                     nan_strategy,
-                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", None), hp.get("predicted_frames", -1), feature_extraction_error_path), 
+                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", None), hp.get("predicted_frames", -1), log=(feature_extraction_error_path, trial_key)), 
                     hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1),
                     cache_limit,
-                    frame_restrictions=PointingDatasetBuilder.PREDICT_HOLD if hp.get("predicted_frames", -1) > 0 else PointingDatasetBuilder.HOLD_ONLY,
+                    frame_restrictions=frame_restrictions(hp),
                     sample_rate=sample_rate,
                     trials=trials
                 )

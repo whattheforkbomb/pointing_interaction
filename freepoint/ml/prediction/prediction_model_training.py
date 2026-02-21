@@ -402,13 +402,14 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 
 ### Program Setup and Start
 def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input_feature_lists, output_feature_list, skip_training, checkpoint_path, args):
-    print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
+    print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}\n")
     
     # scipy.stats.rand
 
     trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
     gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
     dataset_builder_logfile = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "dataset_builder_logs.tsv")
+    print(f"Please find logs at the following:\n\tTrial Feature Extraction logs: {trial_extraction_log_file}\n\tNaN resolution logs: {gap_fill_log_file}\n\tDataset Construction logs: {dataset_builder_logfile}\n")
 
     output_features = output_feature_list
     output_feature_class_sizes = None
@@ -428,8 +429,9 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             model = TCNPointingPrediction(output_distribution)
     
     report_func = (None, None)
+    frame_restrictions = lambda hp: PointingDatasetBuilder.PREDICT_HOLD if hp.get("predicted_frames", -1) > 0 else PointingDatasetBuilder.HOLD_ONLY
     # Perform parameter tuning, or load last hyper_params.
-    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, get_features, report_func=report_func, trials=trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor)
+    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, get_features, frame_restrictions, report_func=report_func, trials=trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor)
     
     input_features = hyperparams.get("input_features", input_feature_lists[0])
     print(f"  | Using {len(input_features)} input features")
@@ -450,7 +452,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         hyperparams.get("predicted_frames", -1), 
         hyperparams.get("window_size", -1), 
         args.cache_limit,
-        frame_restrictions=PointingDatasetBuilder.PREDICT_HOLD if hyperparams.get("predicted_frames", -1) > 0 else PointingDatasetBuilder.HOLD_ONLY,
+        frame_restrictions=frame_restrictions(hyperparams),
         sample_rate=sample_rate,
         trials=trials
     )

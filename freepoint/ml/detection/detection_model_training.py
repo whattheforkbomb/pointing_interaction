@@ -521,7 +521,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         lambda labels, predictions, annoations: build_phase_confusion_matrix(labels, predictions, annoations, confusion_matrix),
     )
     # Perform parameter tuning, or load last hyper_params.
-    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, get_features, report_func=report_func, trials=trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor)
+    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, get_features, lambda hp: PointingDatasetBuilder.CONTAINS_GESTURE, report_func=report_func, trials=trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor)
     
     input_features = hyperparams.get("input_features", input_feature_lists[0])
     print(f"  | Using {len(input_features)} input features")
@@ -543,7 +543,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         hyperparams.get("predicted_frames", -1), 
         hyperparams.get("window_size", -1), 
         args.cache_limit,
-        frame_restrictions=PointingDatasetBuilder.PREDICT_HOLD if hyperparams.get("predicted_frames", -1) > 0 else PointingDatasetBuilder.HOLD_ONLY,
+        frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
         sample_rate=sample_rate,
         trials=trials
     )
