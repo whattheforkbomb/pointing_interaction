@@ -13,7 +13,7 @@ from hmmlearn.hmm import GaussianHMM
 from torch.utils.data import DataLoader, SubsetRandomSampler
 
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
-from ml.common.core_model_training import load_input_features, pad, fill_nan
+from ml.common.core_model_training import load_input_features, pad_tailing, fill_nan
 
 ### Developed with usage of Copilot
 
@@ -118,8 +118,8 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     if expected_sequence_length is not None and sequence_length < expected_sequence_length:
         print(f"Padding - input: {input_frame}, output: {output_frame}, expected: {expected_sequence_length}")
         tail_padding = predicted_frames<1
-        input_frame = pad(input_frame, expected_sequence_length, tailing=tail_padding)
-        output_frame = pad(output_frame, expected_sequence_length, tailing=tail_padding)
+        input_frame = pad_tailing(input_frame, expected_sequence_length)
+        output_frame = pad_tailing(output_frame, expected_sequence_length)
         print(f"Padded - input: {input_frame}, output: {output_frame}, tailing: {tail_padding}")
 
     # trim output size to predicted frames, if set
@@ -393,7 +393,8 @@ if len(input_features) < 1:
     print(f"Not input features found at: {input_feature_path}")
     exit(2)
 # output_features = ["HANDED_POINTING_PHASE_NUMERIC"]
-training_data_dirs = [f"{onedrive_root}:/Uni/phd/data/Training/OldPointingData/AUGMENTED", f"{onedrive_root}:/Uni/phd/data/TrainingNewPointingData/AUGMENTED"]
+# training_data_dirs = [f"E:/Uni/phd/data/Training/OldPointingData/AUGMENTED", f"E:/Uni/phd/data/TrainingNewPointingData/AUGMENTED"]
+training_data_dirs = [f"D:/NewPointingData/AUGMENTED", f"D:/NewPointingData/OldPointingData/AUGMENTED"]
 cache_limit = 6666
 sample_rate = 5 # 20Hz
 window_size = 150 // 5

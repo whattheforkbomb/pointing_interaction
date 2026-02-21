@@ -305,24 +305,24 @@ class PointingDatasetBuilder():
     
     @staticmethod
     def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, frame_restrictions=ANY_PHASE, progress=None, workers=16, log_file=None):
-        step_size = 1 if window_size == -1 else (window_size*resample)
         
+        step_size = 1 if window_size == -1 else (window_size*resample)
         scaled_prediction_range = predicted_frames*resample if predicted_frames > 0 else predicted_frames
         not_predicted_frames = step_size - scaled_prediction_range if step_size > 1 and predicted_frames > 0 else -1
         window_msg = f"Generating windows - step_size: {step_size}, scaled_prediction_range: {scaled_prediction_range}, not_predicted: {not_predicted_frames}"
         print(window_msg)
         if log_file is not None:
-            with open(log_file, 'a') as log_file:
-                log_file.write(f"{window_msg}\n")
+            with open(log_file, 'a') as lf:
+                lf.write(f"{window_msg}\n")
 
-        def load_trial(trial, cache, cache_provided, completion_queue):
+        def load_trial(trial, cache, cache_provided, completion_queue, step_size, scaled_prediction_range, not_predicted_frames):
             try:
-                windows, removed_count, trial_key, trial, errors, warnings = get_sliding_window_indices(trial, cache, cache_provided)
+                windows, removed_count, trial_key, trial, errors, warnings = get_sliding_window_indices(trial, cache, cache_provided, step_size, scaled_prediction_range, not_predicted_frames)
                 completion_queue.put((windows, removed_count, trial_key, trial, errors, warnings))
             except Exception as e:
                 completion_queue.put((None, 0, trial, None, [f"Error fetching windows for trial {trial[0]}: {str(traceback.format_exception(e))}"], []))
 
-        def get_sliding_window_indices(trial, cache, cache_provided):
+        def get_sliding_window_indices(trial, cache, cache_provided, step_size, scaled_prediction_range, not_predicted_frames):
             trial_key, (trial_file, trial_annotations) = trial
             sliding_windows = None
             removed_windows = 0
@@ -459,7 +459,7 @@ class PointingDatasetBuilder():
         print(f"Scheduling {len(trials)} trials for window generation")
         with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = [
-                executor.submit(load_trial, trial, trial_cache, cache_provided, completion_queue)
+                executor.submit(load_trial, trial, trial_cache, cache_provided, completion_queue, step_size, scaled_prediction_range, not_predicted_frames)
                 for trial in trials
             ]
             # Monitor completion
