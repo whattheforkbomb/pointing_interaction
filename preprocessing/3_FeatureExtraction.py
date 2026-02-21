@@ -104,14 +104,16 @@ def generate_participant_table(participants):
 def get_vector_orientation(v0, inverse = False, normalise=False, account_for_roll=True):
     with warnings.catch_warnings():
         warnings.filterwarnings('ignore', r'invalid value encountered in')
-        v0_norm = v0 / np.linalg.norm(v0, axis=1, keepdims=True) if normalise else v0
-        if account_for_roll:
-            yaw = np.rad2deg(np.arctan2(v0_norm[:,1], v0_norm[:,0]))
-        else:
-            yaw = np.rad2deg(np.arcsin(v0_norm[:, 0]))
+        # v0_norm = v0 / np.linalg.norm(v0, axis=1, keepdims=True) if normalise else v0
+        # if account_for_roll:
+        #     yaw = np.rad2deg(np.arctan2(v0_norm[:,1], v0_norm[:,0]))
+        # else:
+        #     yaw = np.rad2deg(np.arcsin(v0_norm[:, 0]))
+        # pitch = np.rad2deg(np.arcsin(v0_norm[:,2]))
+        yaw = np.rad2deg(np.atan2(v0[:, 0], v0[:,2]))
         if inverse:
             yaw = 0 - yaw
-        pitch = np.rad2deg(np.arcsin(v0_norm[:,2]))
+        pitch = np.rad2deg(np.atan2(v0[:, 1], np.sqrt(np.square(v0[:,0]) + np.square(v0[:,2]))))
         return yaw, pitch
 
 ## Vectorised dot product from copilot
@@ -138,8 +140,8 @@ def get_unit_vector(out, data_frame, point_0, point_1, transpose = None, invert_
     
     with warnings.catch_warnings():
         warnings.filterwarnings('ignore', r'invalid value encountered in')
-        vec = vec / np.linalg.norm(vec, axis=1, keepdims=True)
         yaw, pitch = get_vector_orientation(vec, inverse=invert_about_transverse, account_for_roll=transpose is not None) # if performing in transposed coords, then can just take x or y to get yaw.
+        vec = vec / np.linalg.norm(vec, axis=1, keepdims=True)
         out[:,0:3] = vec
         out[:,3] = yaw
         out[:,4] = pitch
