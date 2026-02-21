@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 from itertools import product
 from ml.common.pointing_dataset import PointingDatasetBuilder
-from ml.common.core_model_training import load_input_features, load_output_features, pad, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch
+from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch
 
 ## Torch ML
 ### Model
@@ -38,6 +38,42 @@ import torch.optim as optim
 import scipy.stats as stats
 
 ### Models
+def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func=None):
+    unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, None)
+    print(f"Unpacked data - labels: {unpacked_labels.shape} - predictions: {unpacked_predictions.shape}")
+
+    if len(output_class_sizes) > 1:
+        split_outputs = []
+        output_start = 0
+        for class_size, _ in output_class_sizes:
+            output_end = output_start+class_size
+            print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes")
+            output_group = unpacked_predictions[..., output_start:output_end]
+            print(f"Extracted class data: {output_group.shape}")
+            output_start = output_end
+            label_class = torch.argmax(output_group, dim=-1)
+            print(f"Extracting label class via argmax: {label_class.shape}")
+            split_outputs.append(label_class)
+        unpacked_predictions = torch.stack(split_outputs, dim=0)
+        print(f"Re-stacked predictions: {unpacked_predictions.shape}")
+    else:
+        unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
+
+    # With the batchless data, calculate the loss.
+    loss = None
+    for i, loss_func in enumerate(loss_funcs):
+        l = loss_func(unpacked_predictions[:, i], unpacked_labels[:, i])
+        if loss is None:
+            loss = l
+        else:
+            loss = loss + l
+
+    # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
+    if reporting_func is not None:
+        reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
+
+    return loss
+
 class LSTMPointingRecognition(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_class_sizes"])
 
@@ -62,33 +98,7 @@ class LSTMPointingRecognition(nn.Module):
         return self._built
     
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
-        unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
-
-        if len(self._output_class_sizes) > 1:
-            split_outputs = []
-            output_start = 0
-            for class_size, _ in self._output_class_sizes:
-                output_group = unpacked_predictions[..., output_start:output_start+class_size]
-                output_start += class_size
-                split_outputs.append(torch.argmax(output_group, dim=-1))
-            unpacked_predictions = torch.stack(split_outputs, dim=1)
-        else:
-            unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
-
-        # With the batchless data, calculate the loss.
-        loss = None
-        for i, loss_func in enumerate(self._loss_funcs):
-            l = loss_func(unpacked_predictions[:, i], unpacked_labels[:, i])
-            if loss is None:
-                loss = l
-            else:
-                loss = loss + l
-
-        # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
-        if reporting_func is not None:
-            reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
-
-        return loss
+        return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func)
     
     def from_hyperparams(self, **hyperparams):
         self._built = False
@@ -135,6 +145,10 @@ class LSTMPointingRecognition(nn.Module):
                 case 'bias':
                     nn.init.zeros_(p)
                     p.data[self._hidden_size:2*self._hidden_size].fill_(1.0)
+
+        self.fc = nn.Linear(self._fcn_width, self._output_channels, device=self.device)
+        nn.init.xavier_uniform_(self.fc.weight)
+        nn.init.zeros_(self.fc.bias)
 
         if self._fcn_layers > 1:
             hidden_to_fcn = nn.Linear(self._hidden_size, self._fcn_width, device=self.device)
@@ -218,37 +232,8 @@ class TCNPointingRecognition(nn.Module):
     def built(self):
         return self._built
     
-    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
-        print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
-        unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, None)
-        print(f"Unpacked data - labels: {labels.shape} - predictions: {predictions.shape}")
-
-        if len(self._output_class_sizes) > 1:
-            split_outputs = []
-            output_start = 0
-            print(f"Extracting args for ")
-            for class_size, _ in self._output_class_sizes:
-                output_group = unpacked_predictions[..., output_start:output_start+class_size]
-                output_start += class_size
-                split_outputs.append(torch.argmax(output_group, dim=-1))
-            unpacked_predictions = torch.stack(split_outputs, dim=1)
-        else:
-            unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
-
-        # With the batchless data, calculate the loss.
-        loss = None
-        for i, loss_func in enumerate(self._loss_funcs):
-            l = loss_func(unpacked_predictions[:, i], unpacked_labels[:, i])
-            if loss is None:
-                loss = l
-            else:
-                loss = loss + l
-
-        # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
-        if reporting_func is not None:
-            reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
-
-        return loss
+    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func):
+        return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func)
     
     def from_hyperparams(self, **hyperparams):    
         self._built = False
@@ -417,8 +402,8 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     
     # We want to pad the leading frames since we want to predict the last n valid frames
     if expected_sequence_length is not None and sequence_length < expected_sequence_length:
-        input_frame = pad(input_frame, expected_sequence_length, tailing=predicted_frames<1)
-        output_frame = pad(output_frame, expected_sequence_length, tailing=predicted_frames<1)
+        input_frame = pad_tailing(input_frame, expected_sequence_length)
+        output_frame = pad_tailing(output_frame, expected_sequence_length)
         save_logs(log, "WARNING", f"Window padded as frame count ({sequence_length}) doesn't match expected sequence length ({expected_sequence_length})")
 
     # trim output size to predicted frames, if set

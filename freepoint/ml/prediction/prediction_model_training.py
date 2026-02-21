@@ -20,7 +20,7 @@ from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from ml.common.pointing_dataset import PointingDatasetBuilder
-from ml.common.core_model_training import load_input_features, load_output_features, pad, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch
+from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch
 
 ## Torch ML
 ### Model
@@ -73,6 +73,19 @@ import scipy.stats as stats
 # 1:  Bayesian-torch (bayesian by backpropogation), just call function from lib to convert model to use distributions for weights and outputs
 # 2:  Have model predict mean and variance for Gaussians representing the ray pitch and yaw, then use a loss function which samples from the prediction to see if the actual ray is likely.
 # Only downsides are that these will only produce unimodal distributions, but should help to cover spread due to pose uncertainty.
+
+def common_calc_loss(loss_func, predictions, labels, sequence_lengths, annotations, reporting_func):
+    unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
+
+    # With the batchless data, calculate the loss.
+    loss = loss_func(unpacked_predictions, unpacked_labels)
+
+    # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
+    if reporting_func is not None:
+        reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
+
+    return loss
+
 class LSTMPointingPrediction(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_distribution"])
 
@@ -97,16 +110,7 @@ class LSTMPointingPrediction(nn.Module):
         return self._built
     
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
-        unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
-
-        # With the batchless data, calculate the loss.
-        loss = self._loss_func(unpacked_predictions, unpacked_labels)
-
-        # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
-        if reporting_func is not None:
-            reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
-
-        return loss
+        return common_calc_loss(self._loss_func, predictions, labels, sequence_lengths, annotations, reporting_func)
     
     def from_hyperparams(self, **hyperparams):
         self._built = False
@@ -149,7 +153,10 @@ class LSTMPointingPrediction(nn.Module):
                     nn.init.zeros_(p)
                     p.data[self._hidden_size:2*self._hidden_size].fill_(1.0)
 
-        self.fc = nn.Linear(self._fcn_width, self._output_channels, device=self.device)
+        self.fc = nn.Sequential(
+            nn.Linear(self._fcn_width, self._output_channels, device=self.device),
+            nn.Softsign()
+        )
         nn.init.xavier_uniform_(self.fc.weight)
         nn.init.zeros_(self.fc.bias)
 
@@ -164,7 +171,7 @@ class LSTMPointingPrediction(nn.Module):
                     nn.init.xavier_uniform_(fcn_layer.weight)
                     nn.init.zeros_(fcn_layer.bias)
                     seq.append(fcn_layer)
-            self.fc = nn.Sequential(*seq, self.fc, nn.Softsign())
+            self.fc = nn.Sequential(*seq, self.fc)
 
         self._built = True
 
@@ -241,18 +248,7 @@ class TCNPointingPrediction(nn.Module):
         return self._built
     
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
-        # print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
-        unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, None)
-        # print(f"Unpacked data - labels: {unpacked_labels.shape} - predictions: {unpacked_predictions.shape}")
-
-        # With the batchless data, calculate the loss.
-        loss = self._loss_func(unpacked_predictions, unpacked_labels)
-
-        # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
-        if reporting_func is not None:
-            reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
-
-        return loss
+        return common_calc_loss(self._loss_func, predictions, labels, None, annotations, reporting_func)
     
     def from_hyperparams(self, **hyperparams):    
         self._built = False
@@ -354,8 +350,8 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     
     # We want to pad the leading frames since we want to predict the last n valid frames
     if expected_sequence_length is not None and sequence_length < expected_sequence_length:
-        input_frame = pad(input_frame, expected_sequence_length, tailing=predicted_frames<1)
-        output_frame = pad(output_frame, expected_sequence_length, tailing=predicted_frames<1)
+        input_frame = pad_tailing(input_frame, expected_sequence_length)
+        output_frame = pad_tailing(output_frame, expected_sequence_length)
         save_logs(log, "WARNING", f"Window padded as frame count ({sequence_length}) doesn't match expected sequence length ({expected_sequence_length})")
 
     # trim output size to predicted frames, if set

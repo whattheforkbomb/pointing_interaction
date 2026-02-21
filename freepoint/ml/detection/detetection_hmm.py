@@ -285,8 +285,10 @@ def estimate_supervised_hmm_params(data_loader,
     with Progress() as t_bar: 
         t_task = t_bar.add_task(f"Creating Sample Windows From Trials", total=len(data_loader))
         for X, y, size, metadata in data_loader:
-            samples = X.numpy()[0,...]
-            labels = y.numpy()[0,...]
+            print(X)
+            print(y)
+            samples = X.to("cpu").numpy()[0,...] # remove batch dimension
+            labels = y.to("cpu").numpy()[0,...]
             # print(f"data shapes: {samples.shape}, {labels.shape}")
             assert samples.shape[0] == labels.shape[0]
             start_counts[labels[0]] += 1
@@ -373,7 +375,9 @@ def viterbi_decode(model, X):
 
 ## Program Start
 data_cache = OrderedDict()
-input_feature_path = "E:/OneDrive - University of Bath/casual_pointing/interaction_study/training/RECOGNITION_FEATURES/fingerless-input.txt"
+onedrive_root = "D"
+# onedrive_root = "E"
+input_feature_path = f"{onedrive_root}:/OneDrive - University of Bath/casual_pointing/interaction_study/training/RECOGNITION_FEATURES/fingerless-input.txt"
 
 # Update these based on the intended IO
 POINTING_STATES = FULL_NP_POINTING_STATES
@@ -383,18 +387,18 @@ transition_matrix = FULL_NP_transition_matrix
 
 # input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-output_path = f"E:/Uni/phd/prediction_checkpoints/HMM_{timestamp}.npz"
+output_path = f"{onedrive_root}:/Uni/phd/prediction_checkpoints/HMM_{timestamp}.npz"
 input_features = load_input_features(input_feature_path, False)
 if len(input_features) < 1:
     print(f"Not input features found at: {input_feature_path}")
     exit(2)
 # output_features = ["HANDED_POINTING_PHASE_NUMERIC"]
-training_data_dirs = ["E:/Uni/phd/data/Training/OldPointingData/AUGMENTED", "E:/Uni/phd/data/TrainingNewPointingData/AUGMENTED"]
+training_data_dirs = [f"{onedrive_root}:/Uni/phd/data/Training/OldPointingData/AUGMENTED", f"{onedrive_root}:/Uni/phd/data/TrainingNewPointingData/AUGMENTED"]
 cache_limit = 6666
 sample_rate = 5 # 20Hz
 window_size = 150 // 5
 expected_trial_length = 450
-trials = PointingDatasetBuilder.__fetchtrials__(training_data_dirs)
+trials = PointingDatasetBuilder.__fetchtrials__(training_data_dirs, limit=10)
 dataset_builder = PointingDatasetBuilder(
     training_data_dirs, 
     data_cache,

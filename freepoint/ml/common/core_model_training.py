@@ -68,18 +68,18 @@ def unpack_batch(labels, predictions, sequence_lengths):
 
     return labels, predictions
 
-def pad(df, expected_sequence_length, tailing=True, dtype=np.float32):
-        missing_rows = expected_sequence_length - df.shape[0]
-        if expected_sequence_length < df.shape[0]:
-            print(f"Somehow ended-up with a dataframe rows ({df.shape[0]}) exceeding the expected length ({expected_sequence_length})")
-        if missing_rows == 0:
-            return df
-        index_cadence = df.index[1] - df.index[0]
-        missing_index = np.array([df.index[-1]+((i+1)*index_cadence) for i in range(missing_rows)], dtype=int)
-        missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=dtype)
-        missing_rows = pd.DataFrame(missing_rows, columns=df.columns, index=missing_index)
-        df = pd.concat([df, missing_rows] if tailing else [missing_rows, df], axis=0)
+def pad_tailing(df, expected_sequence_length, dtype=np.float32):
+    missing_rows = expected_sequence_length - df.shape[0]
+    if expected_sequence_length < df.shape[0]:
+        print(f"Somehow ended-up with a dataframe rows ({df.shape[0]}) exceeding the expected length ({expected_sequence_length})")
+    if missing_rows == 0:
         return df
+    index_cadence = df.index[1] - df.index[0]
+    missing_index = np.array([df.index[-1]+((i+1)*index_cadence) for i in range(missing_rows)], dtype=int)
+    missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=dtype)
+    missing_rows = pd.DataFrame(missing_rows, columns=df.columns, index=missing_index)
+    df = pd.concat([df, missing_rows], axis=0)
+    return df
 
 def drop_nan(df, in_features, out_features, log, phase_frame_indices):
     features_in_dataset = [f for f in in_features if f in df]
@@ -102,17 +102,15 @@ def drop_nan(df, in_features, out_features, log, phase_frame_indices):
 def fill_nan(df, in_features, out_features, expected_trial_length, log, phase_frame_indices):
     features_in_dataset = [f for f in in_features if f in df]
     missing_features = list(set(in_features) - set(features_in_dataset))
+
+    # Fail if require feature is missing
     if len(missing_features) > 0:
         # input_frame = pad(input_frame, 1, missing_features)
         # print(f"Trial is missing features {log[1]}")
         save_logs(log, "ERROR", f"Features are missing: {missing_features}")
         return None, phase_frame_indices
     
-    if df.shape[0] < expected_trial_length:
-        prepadded_shape = df.shape[0]
-        df = pad(df, expected_trial_length)
-        save_logs(log, "WARNING", f"Trial data is padded (tail) from {prepadded_shape} to {df.shape}")
-
+    # Identify frames containing NaN values and attempt to perform a forward fill
     nan_index = df[features_in_dataset].isnull()
     nan_frames = []
     nan_cols = []
@@ -121,15 +119,30 @@ def fill_nan(df, in_features, out_features, expected_trial_length, log, phase_fr
         nan_cols = df[features_in_dataset].columns[nan_index.any()].tolist()
         df.loc[:, features_in_dataset] = df[features_in_dataset].ffill(axis=0, inplace=False).values
         save_logs(log, "WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
+    
+    still_nan_index = np.any(df[features_in_dataset].isnull().values, axis=1)
+    if np.any(still_nan_index):
+        # We want to check if forward fill failed (first values were NaN), in which case we want to trim those frames
+        if np.any(still_nan_index[phase_frame_indices[PointingDatasetBuilder.FIRST_GESTURE_FRAME]:]):
+            save_logs(log, "ERROR", "Unable to fill data as too much is missing within gesture frames.")
+            return None, phase_frame_indices
+        
+        # If the frames within the gesture are not nan, then we can trim the leading NaN frames
+        last_nan_frame_before_start = df.index[(still_nan_index & df.index[:]<phase_frame_indices[PointingDatasetBuilder.FIRST_GESTURE_FRAME])][-1]
+        # We don't need to check frames after the gesture, as if these are NaN, then frames in the gesture are also NaN
+        # first_nan_frame_after_end = df.index[(still_nan_index & df.index[:]>phase_frame_indices[PointingDatasetBuilder.LAST_GESTURE_FRAME])][-1]
 
-    # if np.any(filtered_dataframe[features_in_dataset].isnull().values):
-    #     filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].bfill(axis=0, inplace=False)
-    if np.any(df[features_in_dataset].isnull().values):
-        # print(f"Unable to fill missing data {log[1]}")
-        # filtered_dataframe.loc[:, features_in_dataset] = filtered_dataframe[features_in_dataset].fillna(0., inplace=False)
-        save_logs(log, "ERROR", "Unable to fill data as too much is missing")
-        return None, phase_frame_indices
+        save_logs(log, "WARNING", f"{last_nan_frame_before_start} leading frames were still NaN after forward fill, dropping these.")
+        df = df.loc[last_nan_frame_before_start+1:, :]
+        if phase_frame_indices is not None:
+            for k in phase_frame_indices.keys():
+                phase_frame_indices[k] = phase_frame_indices[k] - last_nan_frame_before_start
+    
     # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
+    # if df.shape[0] < expected_trial_length:
+    #     prepadded_shape = df.shape[0]
+    #     df = pad(df, expected_trial_length)
+    #     save_logs(log, "WARNING", f"Trial data is padded (tail) from {prepadded_shape} to {df.shape}")
     
     return df, phase_frame_indices
 
@@ -300,9 +313,9 @@ def halving_random_parameter_search(
     gap_filling_log_file = join(model_tuning_dir, "gap_filling_logs")
     dataset_builder_log_file = join(model_tuning_dir, "dataset_builder_logs")
     print(f"Model Parameter Tuning logs can be found: {model_tuning_dir}")
-    print(f"Trial Feature Extraction logs: {feature_processing_log_file}\n\tNaN resolution logs: {gap_filling_log_file}\n\tDataset Construction logs: {dataset_builder_log_file}\n")
+    print(f"\tTrial Feature Extraction logs: {feature_processing_log_file}\n\tNaN resolution logs: {gap_filling_log_file}\n\tDataset Construction logs: {dataset_builder_log_file}\n")
 
-    dataset_parameter_keys = set(["input_features", "sample_rate", "output_features"])
+    dataset_parameter_keys = set(["input_features", "sample_rate", "output_features", "window_size", "predicted_frames"])
 
     def calculate_budget(sample_count):
         final_training_budget = max_dataset_ratio
