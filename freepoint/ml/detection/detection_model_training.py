@@ -494,7 +494,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
                 "PREDICTION": []
             },
             "NOT POINTING": {
-                "GROUPER": lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] not in set("HIPFIRE", "PROXIMAL", "OUTSTRETCHED"), 
+                "GROUPER": lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] not in PointingDatasetBuilder.POINTING_BEHAVIOURS, 
                 "ACTUAL": [],
                 "PREDICTION": []
             }

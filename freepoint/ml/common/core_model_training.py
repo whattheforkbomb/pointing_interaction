@@ -219,12 +219,20 @@ class TCNBlockLayer(nn.Module):
     '''
     def __init__(self, in_channels, out_channels, kernel_size, stride, dilation, padding, dropout = 0.3, device='cpu'):
         super().__init__()
+        self.dilation = dilation
+        self.kernel_size = kernel_size
+        self.stride = stride
         self.pad = torch.nn.ZeroPad1d((padding, 0))
         self.conv1 = nn.Conv1d(in_channels, out_channels, kernel_size, stride, 0, dilation, device=device)
         self.conv2 = nn.Conv1d(out_channels, out_channels, kernel_size, stride, 0, dilation, device=device)
         self.relu = nn.ReLU()
         self.dropout = nn.Dropout(dropout)
-        self.net = nn.Sequential(self.pad, self.conv1, self.relu, self.dropout, self.pad, self.conv2, self.relu, self.dropout)
+        # self.net = nn.Sequential(self.relu, self.dropout, self.pad, self.conv2, self.relu, self.dropout)
+        self.register_buffer(
+            "mask_kernel",
+            torch.ones(1, 1, kernel_size, dtype=torch.float32)
+        )
+
         self.init_weights()
         # self.downsample = nn.Conv1d(in_channels, out_channels, 1, device=device) if in_channels != out_channels else None
         print(f"L1: ({in_channels}, {out_channels}), L2: ({out_channels}, {out_channels})")
@@ -237,12 +245,50 @@ class TCNBlockLayer(nn.Module):
         if self.conv2.bias is not None:
             nn.init.zeros_(self.conv2.bias)
         
-    def forward(self, x):
-        # print(f"Block TCN Tensor shape: {x.shape}")
-        out = (self.net(x).unsqueeze(2)).squeeze(2)
+    def unmasked_conv(self, conv, x):
+        padded_x = self.pad(x)
+
+        y = conv(padded_x)
+        y = self.relu(y)
+        y = self.dropout(y)
+
+        return y
+
+    def masked_conv(self, conv, mask, x):
+        padded_x = self.pad(x)
+        padded_mask = self.pad(mask)
+        padded_x = padded_x * padded_mask
+
+        y = conv(padded_x)
+        out_mask = F.conv1d(mask, self.mask_kernel, stride=self.stride, padding=0, dilation=self.dilation)
+
+        full = float(self.kernel_size)
+        y = y * (full / out_mask.clamp_min(1e-8))
+        out_mask = (out_mask >= full - 1e-6).float()
+        
+        y = self.relu(y)
+        y = self.dropout(y)
+
+        return y, out_mask
+
+    def forward(self, x, mask=None):
+        if mask is not None:
+            first_conv, m = self.masked_conv(self.conv1, x, mask)
+            second_conv, m = self.masked_conv(self.conv2, first_conv, m)
+            # print(f"Block TCN Tensor shape: {x.shape}")
+            out = (second_conv.unsqueeze(2)).squeeze(2)
         # out = self.net(x)
         # res = x if self.downsample is None else self.downsample(x)
-        return self.relu(out)
+
+            out = (out * m) + (x * m)
+        
+            return out, m
+        else:
+            first_conv = self.unmasked_conv(self.conv1, x)
+            second_conv = self.unmasked_conv(self.conv2, first_conv)
+            # print(f"Block TCN Tensor shape: {x.shape}")
+            out = (second_conv.unsqueeze(2)).squeeze(2)
+            return out, None
 
 ### Training
 ## Training Util

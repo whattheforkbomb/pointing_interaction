@@ -196,7 +196,10 @@ class PointingDataset(Dataset):
         else:
             sample_dataframe = pd.read_csv(file_path, index_col=0)
             
-            sample_dataframe, _ = self.gap_filling(sample_dataframe, sample_key, None)
+            if self.gap_filling is not None:
+                sample_dataframe, _ = self.gap_filling(sample_dataframe, sample_key, None)
+                if sample_dataframe is None:
+                    return None, None, None, None
             self.loaded_data_frames[sample_key] = sample_dataframe
 
             if len(self.loaded_data_frames) > self.cache_limit:
@@ -207,7 +210,8 @@ class PointingDataset(Dataset):
         # print(features.shape, labels.shape, seq_length)
 
         # if self.predicted_frames > 0:
-        #     labels = labels[-self.predicted_frames:, :]
+        #     labels = labels[-
+        # .predicted_frames:, :]
 
         # if len(labels.shape) == 1:
         #     labels = labels[np.newaxis]
@@ -304,7 +308,7 @@ class PointingDatasetBuilder():
         return trials if len(trials) > 0 else None
     
     @staticmethod
-    def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame] | None, feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, frame_restrictions=ANY_PHASE, progress=None, workers=16, log_file=None):
+    def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str, dict[str, int]], tuple[pd.DataFrame, dict[str, int]]] | None, feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, frame_restrictions=ANY_PHASE, progress=None, workers=16, log_file=None):
         
         step_size = 1 if window_size == -1 else (window_size*resample)
         scaled_prediction_range = predicted_frames*resample if predicted_frames > 0 else predicted_frames
@@ -344,9 +348,12 @@ class PointingDatasetBuilder():
             phase_frame_indices = {
                 PointingDatasetBuilder.FIRST_GESTURE_FRAME: trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME],
                 PointingDatasetBuilder.FIRST_HOLD_FRAME: trial_annotations[PointingDatasetBuilder.FIRST_HOLD_FRAME],
-                PointingDatasetBuilder.LAST_GESTURE_FRAME: trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME] if trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] in PointingDatasetBuilder.POINTING_BEHAVIOURS else trial_annotations[PointingDatasetBuilder.LAST_GESTURE_FRAME],
+                PointingDatasetBuilder.LAST_GESTURE_FRAME: 
+                    trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME] if trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] in PointingDatasetBuilder.POINTING_BEHAVIOURS 
+                    else trial_annotations[PointingDatasetBuilder.LAST_GESTURE_FRAME],
                 PointingDatasetBuilder.FRAME_COUNT: trial_annotations[PointingDatasetBuilder.FRAME_COUNT]
             }
+
             if gap_filling is not None:
                 df, phase_frame_indices = gap_filling(raw_df, trial_key, phase_frame_indices)
                 if df is None:
@@ -405,23 +412,29 @@ class PointingDatasetBuilder():
                     last_window_idx = trial_frame_count-1
                     last_valid_frame = trial_frame_count-1
             
-            # Restrict last valid frame to a valid frame index, data will be padded upon feature extraction.
+            # Restrict last valid frame to a valid frame index, data will be padded (tailing) upon feature extraction.
             if last_valid_frame >= trial_frame_count:
                 last_valid_frame = trial_frame_count-1
 
+            # If gesture starts near trial beginning, add padding (leading) to ensure can construct a window where the predict frames have valid indices
+            # don't want to allow padding if those frames are also predicted, as don't want model to predict padded values.
+            if first_window_idx < 0:
+                if not_predicted_frames > 0:
+                    df = pad_leading(df, trial_frame_count-first_window_idx, (log_file, trial_key))
+                else:
+                    first_window_idx = 0
+            
+            if last_gesture_frame >= trial_frame_count and not_predicted_frames < 0:
+                last_gesture_frame = trial_frame_count-1
+            
             length = last_window_idx - first_window_idx
             sample_range = np.arange(first_window_idx, length)
 
-            # If gesture starts near beginning, add leading padding to ensure can construct window
-            # don't want to allow leading padding if those frames are also predicted.
-            if first_window_idx < 0 and not_predicted_frames > 0:
-                df = pad_leading(df, trial_frame_count-first_window_idx, (log_file, trial_key))
-            
             # print(f"Valid frame range: {first_window_idx} - {length+first_window_idx} | window: {window_size}, predicted frames: {predicted_frames}, step: {step_size} - Annotations - First Gesture: {trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME]}, First Hold: {trial_annotations[PointingDatasetBuilder.FIRST_HOLD_FRAME]}, Last Frame: {trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME] if trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] in PointingDatasetBuilder.POINTING_BEHAVIOURS else trial_annotations[PointingDatasetBuilder.LAST_GESTURE_FRAME]}\n{sample_range}")
 
             # if we aren't generating windows or resampling, skip generating sliding windows
             if (window_size == -1 and resample == 1):
-                if feature_extractor(df[sample_range])[0] is not None:
+                if feature_extractor(df[sample_range], trial_key)[0] is not None:
                     sliding_windows = [(trial_key, trial_file, sample_range, trial_annotations)]
                 else:
                     removed_windows = 1
@@ -429,25 +442,32 @@ class PointingDatasetBuilder():
                 return (sliding_windows, removed_windows, trial_key, raw_df, errors, warnings)
 
             sliding_windows = []
+            generated_windows = 0
+            
+            # trim the step size (length of generated windows) if the window length exceeds the valid frames, will pad (tailing) on feature extraction.
             if step_size > length:
                 warnings.append(f"Truncating window size ({step_size} -> {length}) as not enough valid frames for {frame_restrictions} given frame restriction - {trial_key}")
                 step_size = length
-            all_possible_sliding_windows = sliding_window_view(sample_range, step_size if window_size > 0 else length)
-            for i in range(resample):
-                sw = all_possible_sliding_windows[::step_size, i::resample]
-                for j in range(sw.shape[0]):
-                    # we might generate windows that need padding, as such, we should ensure we trim them to a valid range.
-                    sliding_windows.append(sw[j][sw[j][:]<last_valid_frame]) 
-            
-            valid_windows = [(trial_key, trial_file, w, trial_annotations) for w in sliding_windows if feature_extractor(df.loc[w,:], trial_key)[0] is not None]
 
-            if len(valid_windows) < 1:
+            # compute every possible sliding window over the data. Not efficient (stated in docs) but will generate all valid windows, of different step sizes, which we can then select from.
+            all_possible_sliding_windows = sliding_window_view(sample_range, step_size if window_size > 0 else length)
+
+            # based on the sample rate, pick the windows where the frame frequency matches the sample rate (e.g. frames [0, 5, 10, ...], [1, 6, 11, ...], ... for a sample rate of 5)
+            for i in range(resample):
+                resampled_windows = all_possible_sliding_windows[::step_size, i::resample]
+                for j in range(resampled_windows.shape[0]):
+                    # we might generate windows that need padding (tailing), as such, we should ensure we trim them to a valid range.
+                    sw = resampled_windows[j][resampled_windows[j][:]<last_valid_frame]
+                    if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
+                        sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
+            
+            if len(sliding_windows) < 1:
                 print(f"No windows found - length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}")
 
-            removed_windows = len(sliding_windows) - len(valid_windows)
+            removed_windows = generated_windows - len(sliding_windows)
             # if ("20.csv" in trial_key):
             #     print(valid_windows)
-            return (valid_windows, removed_windows, trial_key, raw_df, errors, warnings)
+            return (sliding_windows, removed_windows, trial_key, raw_df, errors, warnings)
 
         completion_queue = Queue()
         generated_windows = []
@@ -517,7 +537,7 @@ class PointingDatasetBuilder():
         return generated_windows
 
     def __init__(self, data_directories: list[str], cache: OrderedDict, 
-                 gap_filling: Callable[[pd.DataFrame, str], pd.DataFrame|None], 
+                 gap_filling: Callable[[pd.DataFrame, str, dict[str,int]], tuple[pd.DataFrame|None, dict[str,int]]], 
                  feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], 
                  predicted_frames: int = -1, window_size = 50, cache_limit = 1024, 
                  frame_restrictions=ANY_PHASE, sample_rate=1, limit=-1, flatten_sequences = False, 
