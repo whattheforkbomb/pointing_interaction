@@ -427,7 +427,7 @@ class PointingDatasetBuilder():
             if last_gesture_frame >= trial_frame_count and not_predicted_frames < 0:
                 last_gesture_frame = trial_frame_count-1
             
-            length = last_window_idx - first_window_idx
+            length = (last_window_idx - first_window_idx)
             sample_range = np.arange(first_window_idx, length)
 
             # print(f"Valid frame range: {first_window_idx} - {length+first_window_idx} | window: {window_size}, predicted frames: {predicted_frames}, step: {step_size} - Annotations - First Gesture: {trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME]}, First Hold: {trial_annotations[PointingDatasetBuilder.FIRST_HOLD_FRAME]}, Last Frame: {trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME] if trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] in PointingDatasetBuilder.POINTING_BEHAVIOURS else trial_annotations[PointingDatasetBuilder.LAST_GESTURE_FRAME]}\n{sample_range}")
@@ -445,12 +445,12 @@ class PointingDatasetBuilder():
             generated_windows = 0
             
             # trim the step size (length of generated windows) if the window length exceeds the valid frames, will pad (tailing) on feature extraction.
-            if step_size > length:
+            if step_size >= length:
                 warnings.append(f"Truncating window size ({step_size} -> {length}) as not enough valid frames for {frame_restrictions} given frame restriction - {trial_key}")
-                step_size = length
+                step_size = length-1
 
             # compute every possible sliding window over the data. Not efficient (stated in docs) but will generate all valid windows, of different step sizes, which we can then select from.
-            all_possible_sliding_windows = sliding_window_view(sample_range, step_size if window_size > 0 else length)
+            all_possible_sliding_windows = sliding_window_view(sample_range, step_size if window_size > 0 else sample_range.shape[0])
 
             # based on the sample rate, pick the windows where the frame frequency matches the sample rate (e.g. frames [0, 5, 10, ...], [1, 6, 11, ...], ... for a sample rate of 5)
             for i in range(resample):
@@ -517,7 +517,7 @@ class PointingDatasetBuilder():
                         err_msg = "\n".join(errors)
                         if log_file is not None:
                             with open(log_file, 'a') as lf:
-                                lf.write(err_msg)
+                                lf.write(f"{err_msg}\n")
                         else:
                             print(f'Errors: {err_msg}')
 
@@ -525,7 +525,7 @@ class PointingDatasetBuilder():
                         err_msg = "\n".join(warnings)
                         if log_file is not None:
                             with open(log_file, 'a') as lf:
-                                lf.write(err_msg)
+                                lf.write(f"{err_msg}\n")
                         else:
                             print(f'Warnings: {err_msg}')
                                 

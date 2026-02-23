@@ -79,11 +79,14 @@ if study_manifest is None:
 
 if args.output is None:
     output_path = join(dirname(study_manifest_path), "metadata.csv")
-    if isfile(output_path):
-        old_metadata = pd.read_csv(output_path)
-        os.replace(output_path, f"{output_path}.bk") # make a backup
-        if not args.force:
-            old_trials = set(old_metadata.apply(lambda row: f'{row["PARTICIPANT"]}_{row["CONDITION"]}_{row["TRIAL_IDX"]}', axis=1).to_list())
+else:
+    output_path = args.output
+    
+if isfile(output_path):
+    old_metadata = pd.read_csv(output_path)
+    os.replace(output_path, f"{output_path}.bk") # make a backup
+    if not args.force:
+        old_trials = set(old_metadata.apply(lambda row: f'{row["PARTICIPANT"]}_{row["CONDITION"]}_{row["TRIAL_IDX"]}', axis=1).to_list())
 
 invalid_trials = []
 omitted_trials = {

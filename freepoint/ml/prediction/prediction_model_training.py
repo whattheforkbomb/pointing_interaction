@@ -212,7 +212,6 @@ class LSTMPointingPrediction(nn.Module):
             padded_out = packed_out
         # h_out = h_out.view(-1, self.hidden_size)
         out = self.fc(padded_out)
-        out = out * 180
         # need to verify if this works if it is packed...
         # if outputting a distribution, ensure std.dev is > 0
         return out
@@ -320,7 +319,6 @@ class TCNPointingPrediction(nn.Module):
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
         res = self.decoder(res)
-        res = res * 180
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
 

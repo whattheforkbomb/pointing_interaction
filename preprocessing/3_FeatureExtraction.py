@@ -140,8 +140,8 @@ def get_unit_vector(out, data_frame, point_0, point_1, transpose = None, invert_
     
     with warnings.catch_warnings():
         warnings.filterwarnings('ignore', r'invalid value encountered in')
-        yaw, pitch = get_vector_orientation(vec, inverse=invert_about_transverse, account_for_roll=transpose is not None) # if performing in transposed coords, then can just take x or y to get yaw.
         vec = vec / np.linalg.norm(vec, axis=1, keepdims=True)
+        yaw, pitch = get_vector_orientation(vec, inverse=invert_about_transverse, account_for_roll=transpose is not None) # if performing in transposed coords, then can just take x or y to get yaw.
         out[:,0:3] = vec
         out[:,3] = yaw
         out[:,4] = pitch
@@ -416,16 +416,16 @@ class TrialAugmenter():
         participant_path = [join(self.data_dir, d) for d in listdir(self.data_dir) if isdir(join(self.data_dir, d)) and trial_metadata.participant in d]
         if len(participant_path) < 1:
             console.print(f"[red]Unable to locate trial recording for: {trial_metadata.participant} - {trial_metadata.recording_fname}[/red]")
-            return None
+            return None, [f"Unable to locate trial recording for: {trial_metadata.participant} - {trial_metadata.recording_fname}"]
         if len(participant_path) > 1:
             console.print(f"[red]Multiple participant directories found for: {trial_metadata.participant} - {trial_metadata.recording_fname}[/red]")
-            return None
-        return participant_path[0]
+            return None, [f"Multiple participant directories found for: {trial_metadata.participant} - {trial_metadata.recording_fname}"]
+        return participant_path[0], []
 
     def get_recording(self, trial_metadata):
-        participant_path = self.get_participant_dir(trial_metadata)
+        participant_path, err_msg = self.get_participant_dir(trial_metadata)
         if participant_path is None:
-            return None
+            return None, err_msg
         trial_recording_path = join(
             participant_path, 
             f"{trial_metadata.recording_fname}"
@@ -436,12 +436,12 @@ class TrialAugmenter():
         )
         if not isfile(trial_recording_path):
             console.print(f"[red]Trial recording not found: {trial_metadata.participant} - {trial_metadata.recording_fname} - {trial_recording_path}[/red]")
-            return None
+            return None, [f"Trial recording not found: {trial_metadata.participant} - {trial_metadata.recording_fname} - {trial_recording_path}"]
         
         trial_recording = pd.read_csv(trial_recording_path, index_col=0)
-        trial_recording = trial_recording.set_index(pd.Index(list(range(trial_recording.shape[0]))))
+        trial_recording = trial_recording.set_index(np.arange(trial_recording.shape[0]))
 
-        return trial_recording
+        return trial_recording, []
     
     def get_augmented_trial(self, trial_metadata):
         augmented_trial_path = join(
@@ -475,12 +475,12 @@ class TrialAugmenter():
         return True
 
     def augment(self, trial_metadata):
-        trial = self.get_recording(trial_metadata)
+        trial, err_msg = self.get_recording(trial_metadata)
 
         processed_trials = {
             #           path, annotations, errors
-            "ORIGINAL": (None, None, ["Unable to locate trial"]),
-            "MIRROR": (None, None, ["Unable to locate trial"])
+            "ORIGINAL": (None, None, err_msg),
+            "MIRROR": (None, None, err_msg)
         }
 
         # skip if cannot find trial
@@ -1245,19 +1245,22 @@ class TrialAugmenter():
         #       - Get overall best
         return (augmented_trial, [])
     
+    # 
     def normalise_angles(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
+        features = [augmented_trial]
         for angle_label in augmented_trial.columns.tolist():
-            if angle_label.endswith(("YAW", "PITCH", "COSINE")) and not angle_label.startswith("RAW"):
+            if angle_label.endswith(("YAW", "PITCH")) and not angle_label.startswith("RAW"):
                 angle = augmented_trial.loc[:, angle_label].to_numpy()
-                if "COSINE" in angle_label:
-                    normalised_angle = angle / 180.
-                else:
-                    normalised_angle = (angle + 180.) / 360.
-                augmented_trial[angle_label] = normalised_angle
-                unnormalised_angles = (normalised_angle[:] > 1) | (normalised_angle[:] < 0)
+                normalised_angle = (angle + 180.) / 360.
+                # augmented_trial[angle_label] = normalised_angle
+                features.append(pd.DataFrame(normalised_angle, index=augmented_trial.index.copy(), columns=[f"{angle_label}_NORMALISED"]))
+                # unnormalised_angles = (normalised_angle[:] > 1) | (normalised_angle[:] < 0)
                 # if (np.any(unnormalised_angles)):
                 #     print(f"Failed to normalise '{angle_label}': {angle[unnormalised_angles]}")
-                
+        
+        if len(features) > 1:
+            return (pd.concat(features, axis=1), [])
+        
         return (augmented_trial, [])
 
     def remove_unused(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
@@ -1518,36 +1521,6 @@ if output_dir is None:
 #             p_table.add_row(p)
 #         console.print(p_table)
 #         dir_contains_participants = True
-
-meta_valid = False
-while not meta_valid:
-    if not meta_provided:
-        args.meta = console.input(f"Please provide the path to the metadata file, either a root path, or relative to this location ({getcwd()}).\n > ")
-        meta_provided = True
-
-    if isfile(args.meta):
-        metadata_path = args.meta
-    else:
-        rel_meta = join(data_dir, args.meta)
-        if isfile(rel_meta):
-            metadata_path = rel_meta
-
-    if metadata_path is None:
-        print(f"Provided metadata file '{args.meta}' is not a valid file")
-        meta_provided = False
-    else:
-        meta_valid = True
-
-## Run augmentation
-meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadata.METADATA_COLS)
-augmenter = TrialAugmenter(data_dir, output_dir, force_augmentation=force_augmentation, study_level_aggregation=study_level_aggregation)
-
-## Test solo
-# test_row = TrialMetadata(meta_df.loc[0,:])
-# augmenter.augment(test_row)
-# print(test_row.participant, test_row.augmented_fname)
-# exit()
-
 ## Copilot code to parallelise processing the data
 # Function to process a single row
 def process_row(row, augmenter, queue):
@@ -1558,104 +1531,135 @@ def process_row(row, augmenter, queue):
     except Exception as e:
         queue.put((None, None, f"Error processing trial for participant {row['PARTICIPANT']} with index {row['TRIAL_IDX']}", ["\n".join(traceback.format_exception(e))]))
 
-# Initialize the queue
-completion_queue = Queue()
+if __name__ == "__main__":
+    meta_valid = False
+    while not meta_valid:
+        if not meta_provided:
+            args.meta = console.input(f"Please provide the path to the metadata file, either a root path, or relative to this location ({getcwd()}).\n > ")
+            meta_provided = True
 
-selecting_participants = True
-possible_participants = meta_df["PARTICIPANT"].unique().tolist()
-console.print(generate_participant_table([(p, False) for p in possible_participants]))
-chosen_participants = set()
-while selecting_participants:
-    participant_input = input("Please select the participants that you wish to process, or confirm if you're happy with the present ones.\n > ")
-    participant_input = participant_input.split()
-    if len(participant_input) < 1:
-        print("No new participants were provided.")
-    else:
-        unfound = []
-        for participant in participant_input:
-            if confirm_regex.search(participant) is not None:
-                selecting_participants = False
-            elif all_regex.search(participant) is not None:
-                chosen_participants = { p for p in possible_participants }
-            else:
-                if range_regex.search(participant):
-                    p_range = [int(s) for s in participant.split("-")]
-                    if (0 <= p_range[0] < len(possible_participants) and 0 <= p_range[1] < len(possible_participants) and p_range[0] < p_range[1]):
-                        for p_idx in range(p_range[0], p_range[1]+1):
-                            if possible_participants[p_idx] in chosen_participants:
-                                chosen_participants.remove(possible_participants[p_idx])
-                            else:
-                                chosen_participants.add(possible_participants[p_idx])
+        if isfile(args.meta):
+            metadata_path = args.meta
+        else:
+            rel_meta = join(data_dir, args.meta)
+            if isfile(rel_meta):
+                metadata_path = rel_meta
+
+        if metadata_path is None:
+            print(f"Provided metadata file '{args.meta}' is not a valid file")
+            meta_provided = False
+        else:
+            meta_valid = True
+
+    ## Run augmentation
+    meta_df = pd.read_csv(metadata_path, skipinitialspace=True, usecols=TrialMetadata.METADATA_COLS)
+    augmenter = TrialAugmenter(data_dir, output_dir, force_augmentation=force_augmentation, study_level_aggregation=study_level_aggregation)
+
+    ## Test solo
+    # test_row = TrialMetadata(meta_df.loc[0,:])
+    # augmenter.augment(test_row)
+    # print(test_row.participant, test_row.augmented_fname)
+    # exit()
+
+
+    # Initialize the queue
+    completion_queue = Queue()
+
+    selecting_participants = True
+    possible_participants = meta_df["PARTICIPANT"].unique().tolist()
+    console.print(generate_participant_table([(p, False) for p in possible_participants]))
+    chosen_participants = set()
+    while selecting_participants:
+        participant_input = input("Please select the participants that you wish to process, or confirm if you're happy with the present ones.\n > ")
+        participant_input = participant_input.split()
+        if len(participant_input) < 1:
+            print("No new participants were provided.")
+        else:
+            unfound = []
+            for participant in participant_input:
+                if confirm_regex.search(participant) is not None:
+                    selecting_participants = False
+                elif all_regex.search(participant) is not None:
+                    chosen_participants = { p for p in possible_participants }
+                else:
+                    if range_regex.search(participant):
+                        p_range = [int(s) for s in participant.split("-")]
+                        if (0 <= p_range[0] < len(possible_participants) and 0 <= p_range[1] < len(possible_participants) and p_range[0] < p_range[1]):
+                            for p_idx in range(p_range[0], p_range[1]+1):
+                                if possible_participants[p_idx] in chosen_participants:
+                                    chosen_participants.remove(possible_participants[p_idx])
+                                else:
+                                    chosen_participants.add(possible_participants[p_idx])
+                        else:
+                            print(f"Unable to process input '{participant}', as range invalid.")
                     else:
-                        print(f"Unable to process input '{participant}', as range invalid.")
-                else:
-                    found_idx = False
-                    if int_regex.search(participant) is not None:
-                        p_idx = int(participant)
-                        if p_idx < len(possible_participants):
-                            if possible_participants[p_idx] in chosen_participants:
-                                chosen_participants.remove(possible_participants[p_idx])
-                            else:
-                                chosen_participants.add(possible_participants[p_idx])
-                            found_idx = True
-                    if not found_idx:
-                        pid_regex = re.compile(participant)
-                        matched = [p for p in possible_participants if pid_regex.search(p) is not None]
-                        if len(matched) < 1:
-                            unfound.append(participant)
-                        if len(matched) > 1:
-                            print(f"Multiple participants matched {matched} for given string: '{participant}'")
-                        for p in matched:
-                            if p in chosen_participants:
-                                chosen_participants.remove(p)
-                            else:
-                                chosen_participants.add(p)
-        participants_table = generate_participant_table([(p, p in chosen_participants) for p in possible_participants])
-        console.print(participants_table)
-        if len(unfound) > 0:
-            print(f"Unable to match participants from given inputs: {unfound}")
+                        found_idx = False
+                        if int_regex.search(participant) is not None:
+                            p_idx = int(participant)
+                            if p_idx < len(possible_participants):
+                                if possible_participants[p_idx] in chosen_participants:
+                                    chosen_participants.remove(possible_participants[p_idx])
+                                else:
+                                    chosen_participants.add(possible_participants[p_idx])
+                                found_idx = True
+                        if not found_idx:
+                            pid_regex = re.compile(participant)
+                            matched = [p for p in possible_participants if pid_regex.search(p) is not None]
+                            if len(matched) < 1:
+                                unfound.append(participant)
+                            if len(matched) > 1:
+                                print(f"Multiple participants matched {matched} for given string: '{participant}'")
+                            for p in matched:
+                                if p in chosen_participants:
+                                    chosen_participants.remove(p)
+                                else:
+                                    chosen_participants.add(p)
+            participants_table = generate_participant_table([(p, p in chosen_participants) for p in possible_participants])
+            console.print(participants_table)
+            if len(unfound) > 0:
+                print(f"Unable to match participants from given inputs: {unfound}")
+                if not selecting_participants:
+                    print("Please reconfirm if you're happy to use the selected participants.")
             if not selecting_participants:
-                print("Please reconfirm if you're happy to use the selected participants.")
-        if not selecting_participants:
-            print(f"Using the provided participants: {chosen_participants}")
-        
-# process participants
-if len(chosen_participants) < 1:
-    print("No participants selected.")
-    exit()
+                print(f"Using the provided participants: {chosen_participants}")
+            
+    # process participants
+    if len(chosen_participants) < 1:
+        print("No participants selected.")
+        exit()
 
-if len(chosen_participants) != len(possible_participants):
-    full_data_count = meta_df.shape[0]
-    meta_df = meta_df.loc[meta_df["PARTICIPANT"].isin(chosen_participants)]
-    # meta_df = meta_df.loc[(meta_df["TRIAL_IDX"] < 5)] # Useful for testing
-    print(f"Trimmed data frame by selected participants ({full_data_count} -> {meta_df.shape[0]})")
-# Process the DataFrame in parallel using 16 threads
-with ThreadPoolExecutor(max_workers=16) as executor:
-    futures = [
-        executor.submit(process_row, row, augmenter, completion_queue)
-        for _, row in meta_df.iterrows()
-    ]
+    if len(chosen_participants) != len(possible_participants):
+        full_data_count = meta_df.shape[0]
+        meta_df = meta_df.loc[meta_df["PARTICIPANT"].isin(chosen_participants)]
+        # meta_df = meta_df.loc[(meta_df["TRIAL_IDX"] < 5)] # Useful for testing
+        print(f"Trimmed data frame by selected participants ({full_data_count} -> {meta_df.shape[0]})")
+    # Process the DataFrame in parallel using 16 threads
+    with ThreadPoolExecutor(max_workers=16) as executor:
+        futures = [
+            executor.submit(process_row, row, augmenter, completion_queue)
+            for _, row in meta_df.iterrows()
+        ]
 
-    dataset_annotations = {}
-    if isfile(join(output_dir, "Annotations.json")):
-        with open(join(output_dir, "Annotations.json"), 'r') as dataset_annotations_file:
-            dataset_annotations = json.load(dataset_annotations_file)
+        dataset_annotations = {}
+        if isfile(join(output_dir, "Annotations.json")):
+            with open(join(output_dir, "Annotations.json"), 'r') as dataset_annotations_file:
+                dataset_annotations = json.load(dataset_annotations_file)
 
-    # Monitor completion
-    idx = 0
-    with Progress() as p_bar:
-        c_task = p_bar.add_task(f"Augmenting dataset: ", total=meta_df.shape[0]*2) # *2 due to mirroring the data
-        for future in as_completed(futures):
-            while not completion_queue.empty():
-                trial_key, trial_annotations, message, errors = completion_queue.get()
-                if trial_key is None:
-                    console.print(f"[red]{message}[/red]\n{errors}")
-                else:
-                    dataset_annotations[trial_key] = trial_annotations
-                idx += 1
-                if idx % 135 == 0:
-                    with open(join(output_dir, "Annotations.json"), 'w') as dataset_annotations_file:
-                        json.dump(dataset_annotations, dataset_annotations_file)
-                p_bar.update(c_task, advance=1)
-    with open(join(output_dir, "Annotations.json"), 'w') as dataset_annotations_file:
-        json.dump(dataset_annotations, dataset_annotations_file)
+        # Monitor completion
+        idx = 0
+        with Progress() as p_bar:
+            c_task = p_bar.add_task(f"Augmenting dataset: ", total=meta_df.shape[0]*2) # *2 due to mirroring the data
+            for future in as_completed(futures):
+                while not completion_queue.empty():
+                    trial_key, trial_annotations, message, errors = completion_queue.get()
+                    if trial_key is None:
+                        console.print(f"[red]{message}[/red]\n{errors}")
+                    else:
+                        dataset_annotations[trial_key] = trial_annotations
+                    idx += 1
+                    if idx % 135 == 0:
+                        with open(join(output_dir, "Annotations.json"), 'w') as dataset_annotations_file:
+                            json.dump(dataset_annotations, dataset_annotations_file)
+                    p_bar.update(c_task, advance=1)
+        with open(join(output_dir, "Annotations.json"), 'w') as dataset_annotations_file:
+            json.dump(dataset_annotations, dataset_annotations_file)

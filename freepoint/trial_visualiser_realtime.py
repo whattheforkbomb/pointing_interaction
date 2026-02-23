@@ -104,15 +104,15 @@ TARGET_NAMES = [
     "TARGET_42",
 ]
 RAY_CONFIG = {              
-#    Name              Origin                    Direction               Colour
-    "HFRC":           ("HEAD",                  "LEFT_INDEX_TIP",    (0, 0, 1, 1)),
-    "EFRC":           ("CYCLOPS",               "LEFT_INDEX_TIP",    (1, 0, 1, 1)),
-    "IFRC":           ("LEFT_INDEX_BASE",      "LEFT_INDEX_TIP",    (1, 0, 0, 1)),
-    "FRC":            ("LEFT_ELBOW",           "LEFT_HAND",         (1, 1, 0, 1)),
-    "OPTIMAL_TORSO":  (None,                    "SUBTARGET",            (0, 1, 0, 1)),
-    "OPTIMAL_HEAD":   ("HEAD",                  "SUBTARGET",            (0.5, 1, 0, 1)),
-    "OPTIMAL_HAND":   ("LEFT_HAND",            "SUBTARGET",            (0, 1, 0.5, 1)),
-    "OPTIMAL_FINGER": ("LEFT_INDEX_TIP",       "SUBTARGET",            (1, 0.5, 0, 1)),
+#    Name              Origin               Colour
+    "HFRC":           ("HEAD",              (0, 0, 1, 1)),
+    "EFRC":           ("CYCLOPS",           (1, 0, 1, 1)),
+    "IFRC":           ("SIDE_INDEX_BASE",   (1, 0, 0, 1)),
+    "FRC":            ("SIDE_ELBOW",        (1, 1, 0, 1)),
+    "OPTIMAL_TORSO":  (None,                (0, 1, 0, 1)),
+    "OPTIMAL_HEAD":   ("HEAD",              (0.5, 1, 0, 1)),
+    "OPTIMAL_HAND":   ("SIDE_HAND",         (0, 1, 0.5, 1)),
+    "OPTIMAL_FINGER": ("SIDE_INDEX_TIP",    (1, 0.5, 0, 1)),
 }
  
 
@@ -231,7 +231,7 @@ def get_rays(row, landmark_positions, hand):
     rays = []
     if hand not in ["LEFT", "RIGHT"]:
         return rays
-    for ray, (ray_origin, ray_direction, colour) in RAY_CONFIG.items():
+    for ray, (ray_origin, colour) in RAY_CONFIG.items():
         if f"{ray} X" in row:
             # print("ray exists")
             try:
@@ -239,7 +239,9 @@ def get_rays(row, landmark_positions, hand):
                 if not (np.isnan(x) or np.isnan(y) or np.isnan(z)):
                     # unrotated_vec = np.dot(axes_rot_mat.T, np.array([x, y, z]))
                     # print("ray has value")
-                    if ray_origin in landmark_positions and ray_direction in landmark_positions:
+                    if "SIDE" in ray_origin:
+                        ray_origin = f"{hand}_{ray_origin.split('SIDE')[1:]}"
+                    if ray_origin in landmark_positions:
                         # print("ray origin known, returning ray data")
                         origin = landmark_positions[ray_origin][0]
                         if origin is None:
