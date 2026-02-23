@@ -313,7 +313,7 @@ class PointingDatasetBuilder():
         step_size = 1 if window_size == -1 else (window_size*resample)
         scaled_prediction_range = predicted_frames*resample if predicted_frames > 0 else predicted_frames
         not_predicted_frames = step_size - scaled_prediction_range if step_size > 1 and predicted_frames > 0 else -1
-        window_msg = f"Generating windows using frames limited to: {frame_restrictions}- step_size: {step_size}, scaled_prediction_range: {scaled_prediction_range}, not_predicted: {not_predicted_frames}"
+        window_msg = f"Generating windows using frames limited to: {frame_restrictions} - step_size: {step_size}, scaled_prediction_range: {scaled_prediction_range}, not_predicted: {not_predicted_frames}"
         print(window_msg)
         if log_file is not None:
             with open(log_file, 'a') as lf:
@@ -445,12 +445,17 @@ class PointingDatasetBuilder():
             generated_windows = 0
             
             # trim the step size (length of generated windows) if the window length exceeds the valid frames, will pad (tailing) on feature extraction.
-            if step_size >= length:
+            if step_size > sample_range.shape[0]:
                 warnings.append(f"Truncating window size ({step_size} -> {length}) as not enough valid frames for {frame_restrictions} given frame restriction - {trial_key}")
-                step_size = length-1
+                step_size = sample_range.shape[0]
 
+            if sample_range.shape[0] < 1:
+                errors.append(f"Failed to generate a sample range from which to generate windows (no valid frames) - {first_window_idx} - {last_window_idx}")
+                return (None, 1, trial_key, raw_df, errors, warnings)
+
+            # print(f"Searching for windows ({step_size}) in possible frames ({sample_range.shape[0]})")
             # compute every possible sliding window over the data. Not efficient (stated in docs) but will generate all valid windows, of different step sizes, which we can then select from.
-            all_possible_sliding_windows = sliding_window_view(sample_range, step_size if window_size > 0 else sample_range.shape[0])
+            all_possible_sliding_windows = sliding_window_view(sample_range, step_size if step_size > 0 else sample_range.shape[0])
 
             # based on the sample rate, pick the windows where the frame frequency matches the sample rate (e.g. frames [0, 5, 10, ...], [1, 6, 11, ...], ... for a sample rate of 5)
             for i in range(resample):
