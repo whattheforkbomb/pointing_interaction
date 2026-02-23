@@ -233,18 +233,18 @@ class PointingDataset(Dataset):
         # return (features, labels, seq_length)
 
     @staticmethod
-    def collate(data_tuple):
+    def collate(data_tuple, expected_input_size):
         feature_tensors = []
         label_tensors = [] 
         seq_length_tensors = []
         annotations = []
         dropped_samples = []
         for f, l, s, a in data_tuple:
-            if f is not None:
+            if f is not None and f.shape[0] == expected_input_size:
                 feature_tensors.append(torch.tensor(f, dtype=torch.float32))
                 label_tensors.append(torch.tensor(l, dtype=torch.float32))
                 seq_length_tensors.append(torch.tensor(s, dtype=torch.float32))
-                annotations.append(a)
+                annotations.append(f"Input provided with {f.shape[0]} frames, when {expected_input_size} expected. {a}")
             else:
                 dropped_samples.append(a)
         return torch.stack(feature_tensors), torch.stack(label_tensors), torch.stack(seq_length_tensors), annotations, dropped_samples
@@ -313,7 +313,7 @@ class PointingDatasetBuilder():
         step_size = 1 if window_size == -1 else (window_size*resample)
         scaled_prediction_range = predicted_frames*resample if predicted_frames > 0 else predicted_frames
         not_predicted_frames = step_size - scaled_prediction_range if step_size > 1 and predicted_frames > 0 else -1
-        window_msg = f"Generating windows - step_size: {step_size}, scaled_prediction_range: {scaled_prediction_range}, not_predicted: {not_predicted_frames}"
+        window_msg = f"Generating windows using frames limited to: {frame_restrictions}- step_size: {step_size}, scaled_prediction_range: {scaled_prediction_range}, not_predicted: {not_predicted_frames}"
         print(window_msg)
         if log_file is not None:
             with open(log_file, 'a') as lf:
@@ -458,8 +458,9 @@ class PointingDatasetBuilder():
                 for j in range(resampled_windows.shape[0]):
                     # we might generate windows that need padding (tailing), as such, we should ensure we trim them to a valid range.
                     sw = resampled_windows[j][resampled_windows[j][:]<last_valid_frame]
-                    if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
-                        sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
+                    if sw.shape[0] > 0:
+                        if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
+                            sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
             
             if len(sliding_windows) < 1:
                 print(f"No windows found - length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}")

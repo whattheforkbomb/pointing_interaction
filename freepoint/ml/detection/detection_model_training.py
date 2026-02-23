@@ -23,7 +23,7 @@ from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from itertools import product
-from ml.common.pointing_dataset import PointingDatasetBuilder
+from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch
 
 ## Torch ML
@@ -267,7 +267,7 @@ class TCNPointingRecognition(nn.Module):
         if hyperparams is not None:
             self.from_hyperparams(**hyperparams)
             
-        layers = []
+        self.layers = []
         mid_layer = (self._depth-1) / 2
         layer_in = self._input_size
         for i in range(self._depth):
@@ -275,7 +275,7 @@ class TCNPointingRecognition(nn.Module):
             padding = (self._kernel_size-1) * dilation_size
             layer_out = self._channel_base // int(np.abs(mid_layer - i)+1)# if i < depth else window_size
             print(f"Block-{i}, in_channels: {layer_in}, channel_base: {layer_out}, dilation: {dilation_size}, kernel: {self._kernel_size}, padding: {padding}")
-            layers.append(TCNBlockLayer(layer_in, layer_out, self._kernel_size, stride=1, dilation=dilation_size,
+            self.layers.append(TCNBlockLayer(layer_in, layer_out, self._kernel_size, stride=1, dilation=dilation_size,
                                      padding=padding, dropout=self.dropout, device=self.device))
             layer_in = layer_out
         # layers.append(nn.Conv1d(layer_out, layer_out, 1, device=device))
@@ -289,7 +289,6 @@ class TCNPointingRecognition(nn.Module):
         nn.init.zeros_(decoder2.bias)
 
         self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels)))
-        self.network = nn.Sequential(*layers)
         self._built = True
 
     def __init__(self, output_class_sizes, dropout=0.2, device="cuda", **kwargs):
@@ -300,18 +299,19 @@ class TCNPointingRecognition(nn.Module):
         self.dropout = dropout
         self.from_hyperparams(**({"output_class_sizes": output_class_sizes} | kwargs))
 
-    def forward(self, x, features_first=False):
+    def forward(self, x, mask=None, features_first=False):
         assert self._built
 
         # print(f"Model Input Tensor shape: {x.shape}")
         if not features_first:
             x = x.transpose(1,2)
         
-        res = self.network(x)
+        masked_out = mask
+        for layer in self.layers:
+            layer_out, mask = layer(layer_out, masked_out)
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
-        res = self.decoder(res)
-
+        res = self.decoder(layer_out)
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
 
@@ -571,9 +571,10 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         lambda a: a[PointingDatasetBuilder.DATASET_ID],
     ])
 
-    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices))
-    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices))
-    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices))
+    collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, hyperparams.get("window_size", expected_trial_length))
+    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
+    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices), collate_fn=collate_func)
+    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices), collate_fn=collate_func)
 
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v if k != "input_features" else len(v)}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
@@ -602,8 +603,8 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         for i, tdata in enumerate(test_loader):
             tinputs, tlabels, tseq_lengths, annotations, dropped = tdata
             if len(dropped) > 0:
-                    print(f"The following trials were dropped from the batch, check logs for cause - {dropped}")
-
+                print(f"The following trials were dropped from the batch, check logs for cause - {dropped}")
+                continue
             tinputs = tinputs.to("cuda:0")
             tlabels = tlabels.to("cuda:0")
 

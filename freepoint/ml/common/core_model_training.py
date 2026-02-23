@@ -128,7 +128,7 @@ def fill_nan(df, in_features, out_features, expected_trial_length, log, phase_fr
             return None, phase_frame_indices
         
         # If the frames within the gesture are not nan, then we can trim the leading NaN frames
-        last_nan_frame_before_start = df.index[(still_nan_index & df.index[:]<phase_frame_indices[PointingDatasetBuilder.FIRST_GESTURE_FRAME])][-1]
+        last_nan_frame_before_start = int(df.index[(still_nan_index & df.index[:]<phase_frame_indices[PointingDatasetBuilder.FIRST_GESTURE_FRAME])][-1])
         # We don't need to check frames after the gesture, as if these are NaN, then frames in the gesture are also NaN
         # first_nan_frame_after_end = df.index[(still_nan_index & df.index[:]>phase_frame_indices[PointingDatasetBuilder.LAST_GESTURE_FRAME])][-1]
 
@@ -480,8 +480,9 @@ def halving_random_parameter_search(
                 model.from_hyperparams(**hp)
                 model.build_network()
                 optimiser = optim.SGD(model.parameters(), lr=lr, momentum=0.5)
-                train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=PointingDataset.collate)
-                validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=PointingDataset.collate)
+                collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, hp.get("window_size", expected_trial_length))
+                train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
+                validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
                 
                 # print(train_dataset.dataset[0])
                 v_loss, _ = train_model(model, (train_dataset, validate_dataset), optimiser, None, epoch_count, epsilon = epsilon, patience=3, report_func=report_func)
@@ -639,6 +640,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
                 vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
                 if len(vdropped) > 0:
                     print(f"The following trials were dropped from the batch, check logs for cause - {vdropped}")
+                    continue
                 vinputs = vinputs.to("cuda:0")
                 vlabels = vlabels.to("cuda:0")
 
