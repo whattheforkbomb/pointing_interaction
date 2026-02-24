@@ -47,25 +47,37 @@ def unpack_batch(labels, predictions, sequence_lengths):
     is_batched = len(labels.shape) == 3 # [Batch dim, Time dim, Features dim]
     # print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
     # Extract only the frames which are associated to real input frames (e.g. not padded)
-    if sequence_lengths is not None:
-        if is_batched:
-            mask = torch.arange(predictions.size(1)).expand(len(sequence_lengths), predictions.size(1)) < sequence_lengths.unsqueeze(1)
-            mask = mask.unsqueeze(-1).expand_as(predictions)
-            unbatched_predictions = predictions[mask].view(-1, predictions.size(-1))  # Flatten outputs for loss calculation
-            unbatched_labels = labels[mask[:, :, 0]].view(-1)
-            # print(f"Flattened batch batch dimension and removed padding - labels: {labels.shape} - predictions: {predictions.shape}")
-        else: # not batched, for testing
-            # print(f"Flattened single batch dimension and removed padding - labels: {labels.shape} - predictions: {predictions.shape}")
-            unbatched_predictions = predictions.view(-1, predictions.size(-1))
-            unbatched_labels = labels[:, :unbatched_predictions.size(0), :].view(-1)
-    else:
-        unbatched_predictions = predictions.view(-1, predictions.size(-1))
-        if is_batched:
-            unbatched_labels = labels.view(-1, labels.size(-1))
-            # print(f"Flattened batch dimension - labels: {labels.shape} - predictions: {predictions.shape}")
+    unbatched_labels = labels
+    unbatched_predictions = predictions
+
+    # print(f"{is_batched} - Batched: {labels.shape}, {predictions.shape}")
+    if is_batched:
+        if sequence_lengths is not None:
+            # if labels.shape[0] > 1:
+            prediction_mask = torch.arange(predictions.size(1)).expand(len(sequence_lengths), predictions.size(1)) < sequence_lengths.unsqueeze(1)
+            prediction_mask = prediction_mask.unsqueeze(-1).expand_as(predictions)
+            unbatched_predictions = predictions[prediction_mask].view(-1, predictions.size(-1))  # Flatten outputs for loss calculation
+            
+
+            labels_mask = torch.arange(labels.size(1)).expand(len(sequence_lengths), labels.size(1)) < sequence_lengths.unsqueeze(1)
+            labels_mask = labels_mask.unsqueeze(-1).expand_as(labels)
+            unbatched_labels = labels[labels_mask].view(-1, labels.size(-1))
+
+            # print(f"Flattened batch batch dimension and removed padding - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
+            # else: # not batched, for testing
+            #     mask
+            #     unbatched_predictions = predictions[:, :sequence_lengths[0], :].view(-1, predictions.size(-1))
+            #     unbatched_labels = labels[:, :sequence_lengths[0], :].view(-1, unbatched_predictions.size(-1))
+            #     print(f"Flattened single batch dimension and removed padding - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
         else:
-            # print(f"Flattened single batch dimension - labels: {labels.shape} - predictions: {predictions.shape}")
-            unbatched_labels = labels.view(-1)
+            unbatched_predictions = predictions.view(-1, predictions.size(-1))
+            unbatched_labels = labels.view(-1, labels.size(-1))
+            # print(f"Flattened batch dimension - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
+    else:
+        if sequence_lengths is not None:
+            unbatched_predictions = predictions[:sequence_lengths[0]]
+            unbatched_labels = labels[:sequence_lengths[0]]
+            # print(f"Removed padding - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
 
     return unbatched_labels, unbatched_predictions
 
@@ -450,7 +462,7 @@ def halving_random_parameter_search(
                     training_data_dirs, 
                     data_cache,
                     nan_strategy,
-                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", None), hp.get("predicted_frames", -1), log=(feature_extraction_error_path, trial_key)), 
+                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", expected_trial_length // sample_rate), hp.get("predicted_frames", -1), log=(feature_extraction_error_path, trial_key)), 
                     hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1),
                     cache_limit,
@@ -481,7 +493,7 @@ def halving_random_parameter_search(
                 model.from_hyperparams(**hp)
                 model.build_network()
                 optimiser = optim.SGD(model.parameters(), lr=lr, momentum=0.5)
-                collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, hp.get("window_size", expected_trial_length))
+                collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hp.get("window_size", -1), hp.get("predicted_frames", -1))
                 train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
                 validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
                 batch_error_log_path = join(model_tuning_dir, f"{halving_iteration}-{hpg_idx}_")
@@ -599,6 +611,10 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
                 predictions = model(inputs, seq_lengths)
             else:
                 predictions = model(inputs)
+
+            # print(inputs.shape)
+            # print(labels.shape)
+            # print(predictions.shape)
 
             # Compute the loss and its gradients
             loss = model.calc_loss(predictions, labels, seq_lengths if model.packed else None, annotations, None)

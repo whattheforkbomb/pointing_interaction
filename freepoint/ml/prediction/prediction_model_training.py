@@ -75,6 +75,7 @@ import scipy.stats as stats
 
 def common_calc_loss(loss_func, predictions, labels, sequence_lengths, annotations, reporting_func):
     unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
+    # print(unpacked_labels.shape, unpacked_predictions.shape)
 
     # With the batchless data, calculate the loss.
     loss = loss_func(unpacked_predictions, unpacked_labels)
@@ -152,18 +153,16 @@ class LSTMPointingPrediction(nn.Module):
                     nn.init.zeros_(p)
                     p.data[self._hidden_size:2*self._hidden_size].fill_(1.0)
 
-        self.fc = nn.Sequential(
-            nn.Linear(self._fcn_width, self._output_channels, device=self.device),
-            nn.Softsign()
-        )
+        self.fc = nn.Linear(self._fcn_width, self._output_channels, device=self.device)
         nn.init.xavier_uniform_(self.fc.weight)
         nn.init.zeros_(self.fc.bias)
+        self.act = nn.Softsign()
 
         if self._fcn_layers > 1:
             hidden_to_fcn = nn.Linear(self._hidden_size, self._fcn_width, device=self.device)
             nn.init.xavier_uniform_(hidden_to_fcn.weight)
             nn.init.zeros_(hidden_to_fcn.bias)
-            seq = []
+            seq = [hidden_to_fcn]
             if self._fcn_layers > 2:
                 for _ in range(self._fcn_layers-2):
                     fcn_layer = nn.Linear(self._fcn_width, self._fcn_width, device=self.device)
@@ -199,7 +198,7 @@ class LSTMPointingPrediction(nn.Module):
         if seq_lengths is not None:
             seq_lengths, perm_idx = seq_lengths.sort(0, descending=True)
             x = x[perm_idx]
-            packed_in = pack_padded_sequence(x, seq_lengths.cpu(), batch_first=True, enforce_sorted=False)
+            packed_in = pack_padded_sequence(x, seq_lengths.cpu(), batch_first=True, enforce_sorted=True)
         else:
             packed_in = x
 
@@ -211,6 +210,7 @@ class LSTMPointingPrediction(nn.Module):
             padded_out = packed_out
         # h_out = h_out.view(-1, self.hidden_size)
         out = self.fc(padded_out)
+        out = self.act(out)
         # need to verify if this works if it is packed...
         # if outputting a distribution, ensure std.dev is > 0
         return out
@@ -414,7 +414,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         output_features = list(output_features)
         output_feature_class_sizes = list(output_feature_class_sizes)
 
-    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, exclude = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT")
+    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, restrictions = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT")
     # print(trials)
     model = None
     output_distribution = args.distribution
@@ -444,7 +444,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         args.training_data_dir,
         data_cache,
         nan_strategy,
-        lambda df, trial_key: get_features(df, input_features, output_features, model.window_size, hyperparams.get("predicted_frames", -1), log=(trial_extraction_log_file, trial_key)), 
+        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate), hyperparams.get("predicted_frames", -1), log=(trial_extraction_log_file, trial_key)), 
         hyperparams.get("predicted_frames", -1), 
         hyperparams.get("window_size", -1), 
         args.cache_limit,
@@ -491,7 +491,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         lambda a: a[PointingDatasetBuilder.DATASET_ID],
     ])
 
-    collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, hyperparams.get("window_size", expected_trial_length))
+    collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hyperparams.get("window_size", -1), hyperparams.get('predicted_frames', -1))
     train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
     validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices), collate_fn=collate_func)
     test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices), collate_fn=collate_func)

@@ -233,22 +233,27 @@ class PointingDataset(Dataset):
         # return (features, labels, seq_length)
 
     @staticmethod
-    def collate(data_tuple, expected_input_size, predicted_size=-1):
+    def collate(data_tuple, expected_input_size, window_size=-1, predicted_size=-1):
         feature_tensors = []
         label_tensors = [] 
         seq_length_tensors = []
         annotations = []
         dropped_samples = []
+        expected_input_size = window_size if window_size > 0 else expected_input_size
+        expected_label_size = predicted_size if predicted_size > 0 else expected_input_size
+
         for f, l, s, a in data_tuple:
             input_valid = f is not None and f.shape[0] == expected_input_size
-            output_valid = l is not None and ((predicted_size > 1 and l.shape[0] == predicted_size) or l.shape[0] == f.shape[0])
+            output_valid = l is not None and l.shape[0] == expected_label_size
+            # print(input_valid, output_valid, f.shape[0], l.shape[0], expected_input_size, expected_label_size)
             if input_valid and output_valid:
                 feature_tensors.append(torch.tensor(f, dtype=torch.float32))
                 label_tensors.append(torch.tensor(l, dtype=torch.float32))
                 seq_length_tensors.append(torch.tensor(s, dtype=torch.float32))
-                annotations.append(f"Input provided with {f.shape[0]} frames, when {expected_input_size} expected. {a}")
+                annotations.append(a)
             else:
-                dropped_samples.append(f"Invalid batch item found - input size: {f.shape} ((..., {expected_input_size}) expected), output size: {l.shape[0]} ((..., {predicted_size}) expected) = input_valid: {input_valid}, output_valid: {output_valid} - {a}\n")
+                dropped_samples.append(f"Invalid batch item found - input size: {f.shape} ((..., {expected_input_size}) expected), output size: {l.shape} ((..., {predicted_size}) expected) = input_valid: {input_valid}, output_valid: {output_valid} - {a}\n")
+        # print([x.shape for x in label_tensors])
         return torch.stack(feature_tensors), torch.stack(label_tensors), torch.stack(seq_length_tensors), annotations, dropped_samples
 
 
@@ -279,7 +284,7 @@ class PointingDatasetBuilder():
     ANY_PHASE = "ANY_PHASE"
 
     @staticmethod
-    def __fetchtrials__(data_dirs: list[str], limit: int = -1, exclude: Callable[[str, dict[str, Any]], bool] | None = None):
+    def __fetchtrials__(data_dirs: list[str], limit: int = -1, restrictions: Callable[[str, dict[str, Any]], bool] | None = None):
         trials = {}
         for data_dir in data_dirs:
             dataset_id = Path(dirname(data_dir)).stem
@@ -303,7 +308,7 @@ class PointingDatasetBuilder():
                 trial_files = trial_files[0:limit]
             
             for trial_key in trial_files:
-                include_trial = exclude is None or exclude(trial_key, data_annotations[trial_key])
+                include_trial = restrictions is None or restrictions(trial_key, data_annotations[trial_key])
                 if include_trial:
                     trials[trial_key] = (join(data_dir, trial_key), data_annotations[trial_key] | {PointingDatasetBuilder.CLUSTER: data_annotations[trial_key][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: trial_key.split('_')[0], PointingDatasetBuilder.HOLD_FRAMES: [data_annotations[trial_key].get(PointingDatasetBuilder.FIRST_HOLD_FRAME, 0), data_annotations[trial_key].get(PointingDatasetBuilder.LAST_HOLD_FRAME, 0)], PointingDatasetBuilder.DATASET_ID: dataset_id})
 
@@ -553,7 +558,7 @@ class PointingDatasetBuilder():
                  feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], 
                  predicted_frames: int = -1, window_size = 50, cache_limit = 1024, 
                  frame_restrictions=ANY_PHASE, sample_rate=1, limit=-1, flatten_sequences = False, 
-                 exclude: Callable[[str, dict[str, Any]], bool] | None = None, trials = None):
+                 restrictions: Callable[[str, dict[str, Any]], bool] | None = None, trials = None):
         super().__init__()
         self.feature_extractor = feature_extractor
         self.gap_filling = gap_filling
@@ -562,7 +567,7 @@ class PointingDatasetBuilder():
         self.windows = []
         self.feature_transformations = []
         self.window_size = window_size
-        self.trials = trials if trials is not None else PointingDatasetBuilder.__fetchtrials__(data_directories, limit, exclude)
+        self.trials = trials if trials is not None else PointingDatasetBuilder.__fetchtrials__(data_directories, limit, restrictions)
         self.cache_limit = cache_limit
         self.cache = cache
         self.frame_restrictions = frame_restrictions

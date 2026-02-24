@@ -153,7 +153,7 @@ class LSTMPointingRecognition(nn.Module):
             hidden_to_fcn = nn.Linear(self._hidden_size, self._fcn_width, device=self.device)
             nn.init.xavier_uniform_(hidden_to_fcn.weight)
             nn.init.zeros_(hidden_to_fcn.bias)
-            seq = []
+            seq = [hidden_to_fcn]
             if self._fcn_layers > 2:
                 for _ in range(self._fcn_layers-2):
                     fcn_layer = nn.Linear(self._fcn_width, self._fcn_width, device=self.device)
@@ -458,7 +458,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
     dataset_builder_logfile = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "dataset_builder_logs.tsv")
 
-    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, exclude = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT")
+    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, restrictions = None)
     # print(trials)
     model = None
     output_features = [x[0] for x in output_feature_list]
@@ -523,7 +523,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         args.training_data_dir,
         data_cache,
         nan_strategy,
-        lambda df, trial_key: get_features(df, input_features, output_features, model.window_size, hyperparams.get("predicted_frames", -1), log=(trial_extraction_log_file, trial_key)), 
+        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate), hyperparams.get("predicted_frames", -1), log=(trial_extraction_log_file, trial_key)), 
         hyperparams.get("predicted_frames", -1), 
         hyperparams.get("window_size", -1), 
         args.cache_limit,
@@ -570,7 +570,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         lambda a: a[PointingDatasetBuilder.DATASET_ID],
     ])
 
-    collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, hyperparams.get("window_size", expected_trial_length))
+    collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hyperparams.get("window_size", -1), hyperparams.get('predicted_frames', -1))
     train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
     validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices), collate_fn=collate_func)
     test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices), collate_fn=collate_func)
