@@ -44,29 +44,30 @@ def save_logs(log, level, msg):
 
 ### Dataset Util - Should be able to extract to core model tuning script
 def unpack_batch(labels, predictions, sequence_lengths):
+    is_batched = len(labels.shape) == 3 # [Batch dim, Time dim, Features dim]
     # print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
+    # Extract only the frames which are associated to real input frames (e.g. not padded)
     if sequence_lengths is not None:
-        # Extract only the frames which are associated to real input frames (e.g. not padded)
-        if labels.shape[0] > 1:
+        if is_batched:
             mask = torch.arange(predictions.size(1)).expand(len(sequence_lengths), predictions.size(1)) < sequence_lengths.unsqueeze(1)
             mask = mask.unsqueeze(-1).expand_as(predictions)
-            predictions = predictions[mask].view(-1, predictions.size(-1))  # Flatten outputs for loss calculation
-            labels = labels[mask[:, :, 0]].view(-1)
+            unbatched_predictions = predictions[mask].view(-1, predictions.size(-1))  # Flatten outputs for loss calculation
+            unbatched_labels = labels[mask[:, :, 0]].view(-1)
             # print(f"Flattened batch batch dimension and removed padding - labels: {labels.shape} - predictions: {predictions.shape}")
         else: # not batched, for testing
             # print(f"Flattened single batch dimension and removed padding - labels: {labels.shape} - predictions: {predictions.shape}")
-            predictions = predictions.view(-1, predictions.size(-1))
-            labels = labels[:, :predictions.size(0), :].view(-1)
+            unbatched_predictions = predictions.view(-1, predictions.size(-1))
+            unbatched_labels = labels[:, :unbatched_predictions.size(0), :].view(-1)
     else:
-        predictions = predictions.view(-1, predictions.size(-1))
-        if labels.shape[0] > 1:
-            labels = labels.view(-1, labels.size(-1))
+        unbatched_predictions = predictions.view(-1, predictions.size(-1))
+        if is_batched:
+            unbatched_labels = labels.view(-1, labels.size(-1))
             # print(f"Flattened batch dimension - labels: {labels.shape} - predictions: {predictions.shape}")
         else:
             # print(f"Flattened single batch dimension - labels: {labels.shape} - predictions: {predictions.shape}")
-            labels = labels.view(-1)
+            unbatched_labels = labels.view(-1)
 
-    return labels, predictions
+    return unbatched_labels, unbatched_predictions
 
 def pad_tailing(df, expected_sequence_length, dtype=np.float32):
     missing_rows = expected_sequence_length - df.shape[0]
@@ -483,9 +484,9 @@ def halving_random_parameter_search(
                 collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, hp.get("window_size", expected_trial_length))
                 train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
                 validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
-                
+                batch_error_log_path = join(model_tuning_dir, f"{halving_iteration}-{hpg_idx}_")
                 # print(train_dataset.dataset[0])
-                v_loss, _ = train_model(model, (train_dataset, validate_dataset), optimiser, None, epoch_count, epsilon = epsilon, patience=3, report_func=report_func)
+                v_loss, _ = train_model(model, (train_dataset, validate_dataset), optimiser, None, epoch_count, epsilon = epsilon, patience=3, report_func=report_func, batch_err_log_dir=batch_error_log_path)
                 cv_losses.append(v_loss)
             if report_func[0] is not None:
                 report_func[0](report_path, halving_iteration)
@@ -562,7 +563,7 @@ def halving_random_parameter_search(
     return best_parameter_sample
         
 ## Training Loops
-def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, checkpoint_dir):
+def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, checkpoint_dir, batch_err_log_path=None):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
         print(f'    | batch {i+1} loss: {last_loss:.6f}')
@@ -582,7 +583,10 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
             # Each 'data' return is a tuple of batched input features, labels, sequence lengths (if padded), and annotations
             inputs, labels, seq_lengths, annotations, dropped = data
             if len(dropped) > 0:
-                print(f"The following trials were dropped from the batch, check logs for cause - {dropped}")
+                print(f"{len(dropped)} trials were dropped from the batch, check logs for cause - {dropped}")
+                if batch_err_log_path is not None and isdir(dirname(batch_err_log_path)):
+                    with open(batch_err_log_path, 'a') as batch_err_log_file:
+                        batch_err_log_file.writelines(dropped)
 
             # print(packed_data, inputs.shape, labels.shape)
             inputs = inputs.to("cuda:0")
@@ -614,7 +618,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
 
     return np.mean(losses)
 
-def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20, report_func=(None, None)):
+def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20, report_func=(None, None), batch_err_log_dir=None):
     first_epoch_num = 0
     if last_checkpoint_path is not None:
         checkpoint_dir = dirname(last_checkpoint_path)
@@ -627,7 +631,12 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
-        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir)
+        train_batch_err_log_path = None
+        validation_batch_err_log_path = None
+        if batch_err_log_dir is not None:
+            train_batch_err_log_path = f"{batch_err_log_dir}train_batch_err.log"
+            validation_batch_err_log_path = f"{batch_err_log_dir}validation_batch_err.log"
+        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir, train_batch_err_log_path)
 
         # Set the model to evaluation mode, disabling dropout and using population statistics for batch normalization.
         model.eval()
@@ -639,8 +648,11 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
             for i, vdata in enumerate(datasets[1]):
                 vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
                 if len(vdropped) > 0:
-                    print(f"The following trials were dropped from the batch, check logs for cause - {vdropped}")
-                    continue
+                    print(f"{len(vdropped)} trials were dropped from the batch, check logs for cause - {vdropped}")
+                    if validation_batch_err_log_path is not None and isdir(dirname(validation_batch_err_log_path)):
+                        with open(validation_batch_err_log_path, 'a') as batch_err_log_file:
+                            batch_err_log_file.writelines(vdropped)
+
                 vinputs = vinputs.to("cuda:0")
                 vlabels = vlabels.to("cuda:0")
 

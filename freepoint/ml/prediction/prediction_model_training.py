@@ -1,5 +1,5 @@
 import sys
-from os.path import isfile, realpath, dirname
+from os.path import isdir, realpath, dirname, basename, join
 script_root = dirname(dirname(dirname(realpath(__file__))))
 sys.path.insert(1, script_root)
 
@@ -13,7 +13,6 @@ from datetime import datetime
 # from torchsummary import summary
 
 ## Data
-from os.path import isfile, join, dirname, basename
 from os import getpid, mkdir, listdir
 from pathlib import Path
 from collections import OrderedDict
@@ -507,8 +506,10 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
 
     epoch_count = 100
 
+    batch_err_log_path = f"{checkpoint_dir}/" if checkpoint_dir[-1] != '/' else checkpoint_dir
+    test_batch_err_log_path = f"{batch_err_log_path}test_batch_err.log"
     if not skip_training:
-        _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, report_func=report_func)
+        _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, report_func=report_func, batch_err_log_dir=batch_err_log_path)
     else:
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")
@@ -522,8 +523,12 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         for i, tdata in enumerate(test_loader):
             tinputs, tlabels, tseq_lengths, annotations, dropped = tdata
             if len(dropped) > 0:
-                print(f"The following trials were dropped from the batch, check logs for cause - {dropped}")
+                print(f"{len(dropped)} trials were dropped from the batch, check logs for cause - {dropped}")
+                if test_batch_err_log_path is not None and isdir(dirname(test_batch_err_log_path)):
+                    with open(test_batch_err_log_path, 'a') as batch_err_log_file:
+                        batch_err_log_file.writelines(dropped)
                 continue
+
             tinputs = tinputs.to("cuda:0")
             tlabels = tlabels.to("cuda:0")
 

@@ -233,20 +233,22 @@ class PointingDataset(Dataset):
         # return (features, labels, seq_length)
 
     @staticmethod
-    def collate(data_tuple, expected_input_size):
+    def collate(data_tuple, expected_input_size, predicted_size=-1):
         feature_tensors = []
         label_tensors = [] 
         seq_length_tensors = []
         annotations = []
         dropped_samples = []
         for f, l, s, a in data_tuple:
-            if f is not None and f.shape[0] == expected_input_size:
+            input_valid = f is not None and f.shape[0] == expected_input_size
+            output_valid = l is not None and ((predicted_size > 1 and l.shape[0] == predicted_size) or l.shape[0] == f.shape[0])
+            if input_valid and output_valid:
                 feature_tensors.append(torch.tensor(f, dtype=torch.float32))
                 label_tensors.append(torch.tensor(l, dtype=torch.float32))
                 seq_length_tensors.append(torch.tensor(s, dtype=torch.float32))
                 annotations.append(f"Input provided with {f.shape[0]} frames, when {expected_input_size} expected. {a}")
             else:
-                dropped_samples.append(a)
+                dropped_samples.append(f"Invalid batch item found - input size: {f.shape} ((..., {expected_input_size}) expected), output size: {l.shape[0]} ((..., {predicted_size}) expected) = input_valid: {input_valid}, output_valid: {output_valid} - {a}\n")
         return torch.stack(feature_tensors), torch.stack(label_tensors), torch.stack(seq_length_tensors), annotations, dropped_samples
 
 
@@ -310,7 +312,7 @@ class PointingDatasetBuilder():
     @staticmethod
     def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str, dict[str, int]], tuple[pd.DataFrame, dict[str, int]]] | None, feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, frame_restrictions=ANY_PHASE, progress=None, workers=16, log_file=None):
         
-        step_size = 1 if window_size == -1 else (window_size*resample)
+        step_size = -1 if window_size == -1 else (window_size*resample)
         scaled_prediction_range = predicted_frames*resample if predicted_frames > 0 else predicted_frames
         not_predicted_frames = step_size - scaled_prediction_range if step_size > 1 and predicted_frames > 0 else -1
         window_msg = f"Generating windows using frames limited to: {frame_restrictions} - step_size: {step_size}, scaled_prediction_range: {scaled_prediction_range}, not_predicted: {not_predicted_frames}"
@@ -444,18 +446,22 @@ class PointingDatasetBuilder():
             sliding_windows = []
             generated_windows = 0
             
+            # if there is no window, we want to tke as many frames as we can from the trial, based on the resample rate.
+            if step_size < 0:
+                step_size = trial_frame_count // resample
+
             # trim the step size (length of generated windows) if the window length exceeds the valid frames, will pad (tailing) on feature extraction.
             if step_size > sample_range.shape[0]:
                 warnings.append(f"Truncating window size ({step_size} -> {length}) as not enough valid frames for {frame_restrictions} given frame restriction - {trial_key}")
                 step_size = sample_range.shape[0]
-
+            
             if sample_range.shape[0] < 1:
                 errors.append(f"Failed to generate a sample range from which to generate windows (no valid frames) - {first_window_idx} - {last_window_idx}")
                 return (None, 1, trial_key, raw_df, errors, warnings)
 
             # print(f"Searching for windows ({step_size}) in possible frames ({sample_range.shape[0]})")
             # compute every possible sliding window over the data. Not efficient (stated in docs) but will generate all valid windows, of different step sizes, which we can then select from.
-            all_possible_sliding_windows = sliding_window_view(sample_range, step_size if step_size > 0 else sample_range.shape[0])
+            all_possible_sliding_windows = sliding_window_view(sample_range, step_size)
 
             # based on the sample rate, pick the windows where the frame frequency matches the sample rate (e.g. frames [0, 5, 10, ...], [1, 6, 11, ...], ... for a sample rate of 5)
             for i in range(resample):
@@ -561,10 +567,6 @@ class PointingDatasetBuilder():
         self.cache = cache
         self.frame_restrictions = frame_restrictions
         self.flatten_sequences = flatten_sequences
-        
-    def transform_output_features(self, transformation: Callable[[pd.Series], np.ndarray]):
-        self.feature_transformations.append(transformation)
-        return self
     
     def build(self, progress_bar=None, workers=8, log_file=None):
         self.windows = PointingDatasetBuilder.parallel_sliding_window_generation(self.trials.items(), self.window_size, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate, feature_extractor=self.feature_extractor, trial_cache=self.cache, cache_limit=self.cache_limit, frame_restrictions=self.frame_restrictions, progress=progress_bar, workers=workers, log_file=log_file)
@@ -574,9 +576,8 @@ class PointingDatasetBuilder():
         if len(self.cache) < 1:
             print("Failed to generate windows from trials")
             return None
-        print(f"First window frame count: {self.windows[0][2].shape}, step size = {self.windows[0][2][1]-self.windows[0][2][0]}\nFirst Window: {self.windows[0][2]}")
-        # print(f"Second window frame count: {self.windows[1][2].shape}, step size = {self.windows[1][2][1]-self.windows[1][2][0]}\nSecond Window: {self.windows[1][2]}")
-        print(f"Window {self.sample_rate} frame count: {self.windows[self.sample_rate-1][2].shape}, step size = {self.windows[self.sample_rate-1][2][1]-self.windows[self.sample_rate-1][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate-1][2]}")
-        # print(f"Window {self.sample_rate+1} frame count: {self.windows[self.sample_rate][2].shape}, step size = {self.windows[self.sample_rate][2][1]-self.windows[self.sample_rate][2][0]}\nWindow {self.sample_rate}: {self.windows[self.sample_rate][2]}")
+        
+        step_size = self.window_size * self.sample_rate if self.window_size > 0 else self.sample_rate
+        print(f"First window frame count: {self.windows[0][2].shape}, step size = {step_size}\nFirst Window: {self.windows[0][2]}")
 
         return PointingDataset(self.windows, self.gap_filling, self.feature_extractor, self.predicted_frames, self.cache_limit, loaded_data_frames=self.cache, flatten_sequences=self.flatten_sequences)
