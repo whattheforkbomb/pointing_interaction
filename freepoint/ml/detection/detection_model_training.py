@@ -41,37 +41,43 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
     unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, None)
     print(f"Unpacked data - labels: {unpacked_labels.shape} - predictions: {unpacked_predictions.shape}")
 
+    loss = []
+    predicted_classes = []
     if len(output_class_sizes) > 1:
-        split_outputs = []
+        # split_outputs = []
         output_start = 0
-        for class_size, _ in output_class_sizes:
+        for i, (class_size, _) in enumerate(output_class_sizes):
             output_end = output_start+class_size
             print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes")
             output_group = unpacked_predictions[..., output_start:output_end]
+            if reporting_func is not None:
+                predicted_classes.append(torch.argmax(output_group, dim=-1))
             print(f"Extracted class data: {output_group.shape}")
+            l = loss_funcs[i](output_group, unpacked_labels[:, i].long())
+            loss.append(l)
             output_start = output_end
-            label_class = torch.argmax(output_group, dim=-1)
-            print(f"Extracting label class via argmax: {label_class.shape}")
-            split_outputs.append(label_class)
-        unpacked_predictions = torch.stack(split_outputs, dim=0)
-        print(f"Re-stacked predictions: {unpacked_predictions.shape}")
+            # label_class = torch.argmax(output_group, dim=-1)
+        #     print(f"Extracting label class via argmax: {label_class.shape}")
+        #     split_outputs.append(label_class)
+        # unpacked_predictions = torch.stack(split_outputs, dim=1)
+        # print(f"Re-stacked predictions: {unpacked_predictions.shape}")
     else:
-        unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
+        # unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
+        l = loss_funcs[0](unpacked_predictions, unpacked_labels.long())
+        loss.append(l)
+        if reporting_func is not None:
+            predicted_classes.append(torch.argmax(unpacked_predictions, dim=-1))
 
-    # With the batchless data, calculate the loss.
-    loss = None
-    for i, loss_func in enumerate(loss_funcs):
-        l = loss_func(unpacked_predictions[:, i], unpacked_labels[:, i])
-        if loss is None:
-            loss = l
-        else:
-            loss = loss + l
+    total_loss = 0
+    for l in loss:
+        total_loss = total_loss + loss
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
-        reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
+        predicted_classes = torch.stack(predicted_classes, dim=1)
+        reporting_func(labels.to("cpu").numpy().list(), predicted_classes.to("cpu").numpy().list(), annotations)
 
-    return loss
+    return total_loss
 
 class LSTMPointingRecognition(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_class_sizes"])
@@ -160,7 +166,7 @@ class LSTMPointingRecognition(nn.Module):
                     nn.init.xavier_uniform_(fcn_layer.weight)
                     nn.init.zeros_(fcn_layer.bias)
                     seq.append(fcn_layer)
-            self.fc = nn.Sequential(*seq, self.fc)
+            self.fc = nn.Sequential(*seq, self.fc, nn.Sigmoid())
 
         self._built = True
 
@@ -287,7 +293,7 @@ class TCNPointingRecognition(nn.Module):
         nn.init.xavier_uniform_(decoder2.weight)
         nn.init.zeros_(decoder2.bias)
 
-        self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels)))
+        self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels)), nn.Sigmoid())
         self._built = True
 
     def __init__(self, output_class_sizes, dropout=0.2, device="cuda", **kwargs):

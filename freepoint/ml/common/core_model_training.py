@@ -434,7 +434,7 @@ def halving_random_parameter_search(
         hpg_logs = []
 
         if isfile(halving_logs_path):
-            hpg_logs = pd.read_csv(halving_logs_path, names=["parameter_idx", "vloss"])
+            hpg_logs = pd.read_csv(halving_logs_path, names=["parameter_idx", "vloss"], dtype={"parameter_idx": int, "vloss": float})
             best_loss = np.nanmin(hpg_logs["vloss"].values)
             last_grid_idx = hpg_logs.shape[0]
             hpg_logs = hpg_logs.values.tolist()
@@ -558,9 +558,9 @@ def halving_random_parameter_search(
             halving_losses[k].append(cv)
 
         cv_losses = sorted(cv_losses, key=lambda x: x[1])
-        top_half = cv_losses[:len(cv_losses) // 2]
-        print(f"Next half: {top_half}")
-        sample_indices = [l[0] for l in top_half]
+        halfway_idx = len(cv_losses) // 2
+        sample_indices = [int(k) for k, cvl in cv_losses[:halfway_idx]]
+        print(f"Next half: {sample_indices}")
 
     plot_halving_loss(len(budget), halving_losses, model_tuning_dir)
     
