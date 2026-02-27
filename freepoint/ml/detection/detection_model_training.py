@@ -644,7 +644,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
 
     average_test_loss = running_tloss / (i+1)
     print(f"    | Loss - test: {average_test_loss:.6f}")
-    open(join(output_dir, "TestLoss.csv"), 'w').write(f"Test,{average_test_loss}\n
+    open(join(output_dir, "TestLoss.csv"), 'w').write(f"Test,{average_test_loss}\n")
 
 def process_args():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
