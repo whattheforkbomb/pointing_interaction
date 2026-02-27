@@ -82,7 +82,8 @@ def common_calc_loss(loss_func, predictions, labels, sequence_lengths, annotatio
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
-        reporting_func(labels.to("cpu").numpy().list(), predictions.to("cpu").numpy().list(), annotations)
+        unpacked_lengths = sequence_lengths.numpy() if sequence_lengths is not None else (np.zeros(len(annotations)) + labels.shape[1])
+        reporting_func(unpacked_labels.to("cpu").numpy().tolist(), unpacked_predictions.to("cpu").numpy().tolist(), unpacked_lengths.tolist(), annotations)
 
     return loss
 
@@ -542,7 +543,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
     average_test_loss = running_tloss / (i+1)
     print(f"    | Loss - test: {average_test_loss:.6f}")
 
-    open(join(output_dir, "TestLoss.csv"), 'w').write(average_test_loss)
+    open(join(output_dir, "TestLoss.csv"), 'w').write(f"Test,{average_test_loss}\n")
     
 
 def process_args():

@@ -46,6 +46,7 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
     # We could weight each output if one is performing worse, but given we mirror the dataset, this should be fine.
     total_loss = 0
     predicted_classes = []
+    label_classes = []
     if len(output_class_sizes) > 1:
         # split_outputs = []
         output_start = 0
@@ -59,7 +60,9 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
             output_start = output_end
             
             if reporting_func is not None:
-                predicted_classes.append(torch.argmax(output_group, dim=-1))
+                predicted_classes.append(torch.argmax(output_group, dim=-1).to("cpu").numpy())
+                label_classes.append(unpacked_labels[:, i].to("cpu").numpy())
+
             # label_class = torch.argmax(output_group, dim=-1)
         #     print(f"Extracting label class via argmax: {label_class.shape}")
         #     split_outputs.append(label_class)
@@ -70,12 +73,14 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         total_loss = loss_funcs[0](unpacked_predictions, unpacked_labels.long()) # should already be a long, but being safe.
 
         if reporting_func is not None:
-            predicted_classes.append(torch.argmax(unpacked_predictions, dim=-1))
+            predicted_classes.append(torch.argmax(unpacked_predictions, dim=-1).to("cpu").numpy())
+            label_classes.append(unpacked_labels.to("cpu").numpy())
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
         predicted_classes = torch.stack(predicted_classes, dim=1)
-        reporting_func(labels.to("cpu").numpy().list(), predicted_classes.to("cpu").numpy().list(), annotations)
+        unpacked_lengths = sequence_lengths.numpy() if sequence_lengths is not None else (np.zeros(len(annotations)) + labels.shape[1])
+        reporting_func(label_classes, predicted_classes, unpacked_lengths.tolist(), annotations)
 
     return total_loss
 
@@ -321,16 +326,17 @@ class TCNPointingRecognition(nn.Module):
         return res
 
 ####  Data loading and reporting  ####
-def build_phase_confusion_matrix(labels, predictions, annotations, confusion_matrix):
-    for i, (_, _, output_matrix) in enumerate(confusion_matrix):
-        for k in output_matrix.keys():
-            if output_matrix["GROUPER"](annotations):
-                if isinstance(labels[0], list):
-                    output_matrix[k]["ACTUAL"].extend([l[i] for l in labels])
-                    output_matrix[k]["PREDICTION"].extend([p[i] for p in predictions])
-                else:
-                    output_matrix[k]["ACTUAL"].extend(labels)
-                    output_matrix[k]["PREDICTION"].extend(predictions)
+def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, confusion_matrix):
+    for i, (_, _, output_matrix, get_groups) in enumerate(confusion_matrix):
+        last_sequence_end = 0
+        for j, annotation in enumerate(annotations):
+            groups = get_groups(annotation)
+            sequence_labels = labels[i][last_sequence_end:sequence_lengths[j]]
+            sequence_output = predictions[i][last_sequence_end:sequence_lengths[j]]
+            last_sequence_end = last_sequence_end + sequence_lengths[j]
+            for g in groups:
+                output_matrix[g]["ACTUAL"].extend(sequence_labels)
+                output_matrix[g]["PREDICTION"].extend(sequence_output)
 
 
 def plot_phase_confusion_matrix(plot_dir, idx, plots):
@@ -342,7 +348,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                 output_matrix[k]["PREDICTION"] = []
         return
 
-    fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for cm in confusion_matrix]), nrows=len(plots), figsize=(16,9))
+    fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm in plots]), nrows=len(plots), figsize=(16,9))
     fig.suptitle("Phase Confusion Matrices")
     for i, (name, class_size, output_matrix) in enumerate(plots):
         match class_size[0]:
@@ -474,39 +480,48 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             model = TCNPointingRecognition(output_class_sizes)
     
     confusion_matrix = []
+    
+    def get_groups(a):
+        groups = ["OVERALL"]
+        match a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]:
+            case "HIPFIRE":
+                groups.append("HIPFIRE")
+            case "PROXIMAL":
+                groups.append("PROXIMAL")
+            case "OUTSTRETCHED":
+                groups.append("OUTSTRETCHED")
+            case _:
+                groups.append("NOT POINTING")
+        return groups
+
     for of, of_size, _ in output_feature_list:
         cm = {
             "OVERALL": {
-                "GROUPER": lambda a: True,
                 "ACTUAL": [],
                 "PREDICTION": []
             },
             "HIPFIRE": {
-                "GROUPER": lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] == "HIPFIRE",
                 "ACTUAL": [],
                 "PREDICTION": []
             },
             "PROXIMAL": {
-                "GROUPER": lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] == "PROXIMAL",
                 "ACTUAL": [],
                 "PREDICTION": []
             },
             "OUTSTRETCHED": {
-                "GROUPER": lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] == "OUTSTRETCHED", 
                 "ACTUAL": [],
                 "PREDICTION": []
             },
             "NOT POINTING": {
-                "GROUPER": lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1] not in PointingDatasetBuilder.POINTING_BEHAVIOURS, 
                 "ACTUAL": [],
                 "PREDICTION": []
             }
         }
-        confusion_matrix.append((of, of_size, cm))
+        confusion_matrix.append((of, of_size, cm, get_groups))
 
     report_func = (
         lambda plot_dir, idx: plot_phase_confusion_matrix(plot_dir, idx, confusion_matrix),
-        lambda labels, predictions, annoations: build_phase_confusion_matrix(labels, predictions, annoations, confusion_matrix),
+        lambda labels, predictions, sequence_lengths, annotations: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, confusion_matrix),
     )
     # Perform parameter tuning, or load last hyper_params.
     hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, get_features, lambda hp: PointingDatasetBuilder.CONTAINS_GESTURE, report_func=report_func, trials=trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor)
@@ -629,7 +644,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
 
     average_test_loss = running_tloss / (i+1)
     print(f"    | Loss - test: {average_test_loss:.6f}")
-    open(join(output_dir, "TestLoss.csv"), 'w').write(average_test_loss)
+    open(join(output_dir, "TestLoss.csv"), 'w').write(f"Test,{average_test_loss}\n
 
 def process_args():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
