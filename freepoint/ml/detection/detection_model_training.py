@@ -38,25 +38,28 @@ import scipy.stats as stats
 
 ### Models
 def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func=None):
-    print(f"Raw data - labels: {labels.shape} - predictions: {predictions.shape}")
+    # print(f"Raw data - labels: {labels.shape} - predictions: {predictions.shape}")
     unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
-    print(f"Unpacked data - labels: {unpacked_labels.shape} - predictions: {unpacked_predictions.shape}")
+    # print(f"Unpacked data - labels: {unpacked_labels.shape} - predictions: {unpacked_predictions.shape}")
 
-    loss = []
+    # We want the total loss for each 'head' of the output
+    # We could weight each output if one is performing worse, but given we mirror the dataset, this should be fine.
+    total_loss = 0
     predicted_classes = []
     if len(output_class_sizes) > 1:
         # split_outputs = []
         output_start = 0
         for i, (class_size, _) in enumerate(output_class_sizes):
             output_end = output_start+class_size
-            print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes")
+            # print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes")
             output_group = unpacked_predictions[..., output_start:output_end]
+            # print(f"Extracted class data: {output_group.shape}")
+
+            total_loss = total_loss + loss_funcs[i](output_group, unpacked_labels[:, i].long()) # should already be a long, but being safe.
+            output_start = output_end
+            
             if reporting_func is not None:
                 predicted_classes.append(torch.argmax(output_group, dim=-1))
-            print(f"Extracted class data: {output_group.shape}")
-            l = loss_funcs[i](output_group, unpacked_labels[:, i].long())
-            loss.append(l)
-            output_start = output_end
             # label_class = torch.argmax(output_group, dim=-1)
         #     print(f"Extracting label class via argmax: {label_class.shape}")
         #     split_outputs.append(label_class)
@@ -64,14 +67,10 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         # print(f"Re-stacked predictions: {unpacked_predictions.shape}")
     else:
         # unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
-        l = loss_funcs[0](unpacked_predictions, unpacked_labels.long())
-        loss.append(l)
+        total_loss = loss_funcs[0](unpacked_predictions, unpacked_labels.long()) # should already be a long, but being safe.
+
         if reporting_func is not None:
             predicted_classes.append(torch.argmax(unpacked_predictions, dim=-1))
-
-    total_loss = 0
-    for l in loss:
-        total_loss = total_loss + loss
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
@@ -459,11 +458,9 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input_feature_lists, output_feature_list, skip_training, checkpoint_path, args):
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
     
-    # scipy.stats.rand
-
-    trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
-    gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
-    dataset_builder_logfile = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "dataset_builder_logs.tsv")
+    trial_extraction_log_file = join(checkpoint_dir, "trial_extraction_logs.tsv")
+    gap_fill_log_file = join(checkpoint_dir, "gap_fill_logs.tsv")
+    dataset_builder_logfile = join(checkpoint_dir, "dataset_builder_logs.tsv")
 
     trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, restrictions = None)
     # print(trials)
@@ -517,9 +514,8 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     input_features = hyperparams.get("input_features", input_feature_lists[0])
     print(f"  | Using {len(input_features)} input features")
 
-    if not model.built:
-        model.from_hyperparams(**hyperparams)
-        model.build_network()
+    model.from_hyperparams(**hyperparams)
+    model.build_network()
     padding = model.packed
     nan_strategy = model.nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length)
     
@@ -590,8 +586,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
 
     optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
 
-    epoch_count = 100
-
+    epoch_count = args.training_epochs
     checkpoint_dir_path = checkpoint_dir.as_posix()
     batch_err_log_path = f"{checkpoint_dir_path}/" if checkpoint_dir_path[-1] != '/' else checkpoint_dir_path
     test_batch_err_log_path = f"{batch_err_log_path}test_batch_err.log"
@@ -665,6 +660,7 @@ def process_args():
     if args.checkpoint:
         if args.checkpoint.name.endswith(".pt"):
             checkpoint_path = args.checkpoint
+            checkpoint_dir = checkpoint_path.parent
         else:
             checkpoint_dir = args.checkpoint
     elif args.resume:
@@ -673,7 +669,7 @@ def process_args():
             print(f"Unable to locate any models in the provide export_dir: {args.export_dir}")
             parser.print_help()
             exit()
-        checkpoint_dir = join(args.export_dir, last_trained_model_dir[0])
+        checkpoint_dir = Path(join(args.export_dir, last_trained_model_dir[0]))
 
         checkpoint_path = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]), reverse=True)
         if len(checkpoint_path) < 1:
@@ -681,7 +677,7 @@ def process_args():
             # empty_model_dir = last_trained_model_dir
             checkpoint_path = None
         else:
-            checkpoint_path = join(checkpoint_dir, checkpoint_path[0])
+            checkpoint_path = Path(join(checkpoint_dir, checkpoint_path[0]))
 
     if checkpoint_dir is not None:
         args_file = join(checkpoint_dir, "args.txt")
@@ -710,7 +706,7 @@ def process_args():
 
     if checkpoint_dir is None:
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        checkpoint_dir = join(args.export_dir, f'{timestamp}-{architecture}-Recognition')
+        checkpoint_dir = Path(join(args.export_dir, f'{timestamp}-{architecture}-Recognition'))
         mkdir(checkpoint_dir)
         with open(join(checkpoint_dir, "args.txt"), "w") as args_file:
             args_file.write('\n'.join(sys.argv[1:]))

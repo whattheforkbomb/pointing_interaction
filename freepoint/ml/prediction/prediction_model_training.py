@@ -400,11 +400,9 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length, input_feature_lists, output_feature_list, skip_training, checkpoint_path, args):
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}\n")
     
-    # scipy.stats.rand
-
-    trial_extraction_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "trial_extraction_logs.tsv")
-    gap_fill_log_file = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "gap_fill_logs.tsv")
-    dataset_builder_logfile = join(checkpoint_dir if checkpoint_path is None else dirname(checkpoint_path), "dataset_builder_logs.tsv")
+    trial_extraction_log_file = join(checkpoint_dir, "trial_extraction_logs.tsv")
+    gap_fill_log_file = join(checkpoint_dir, "gap_fill_logs.tsv")
+    dataset_builder_logfile = join(checkpoint_dir, "dataset_builder_logs.tsv")
     print(f"Please find logs at the following:\n\tTrial Feature Extraction logs: {trial_extraction_log_file}\n\tNaN resolution logs: {gap_fill_log_file}\n\tDataset Construction logs: {dataset_builder_logfile}\n")
 
     output_features = output_feature_list
@@ -432,9 +430,8 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
     input_features = hyperparams.get("input_features", input_feature_lists[0])
     print(f"  | Using {len(input_features)} input features")
 
-    if not model.built:
-        model.from_hyperparams(**hyperparams)
-        model.build_network()
+    model.from_hyperparams(**hyperparams)
+    model.build_network()
     nan_strategy = model.nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length)
     
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
@@ -504,7 +501,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
 
     optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
 
-    epoch_count = 100
+    epoch_count = args.training_epochs
     checkpoint_dir_path = checkpoint_dir.as_posix()
     batch_err_log_path = f"{checkpoint_dir_path}/" if checkpoint_dir_path[-1] != '/' else checkpoint_dir_path
     test_batch_err_log_path = f"{batch_err_log_path}test_batch_err.log"
@@ -578,6 +575,7 @@ def process_args():
     if args.checkpoint:
         if args.checkpoint.name.endswith(".pt"):
             checkpoint_path = args.checkpoint
+            checkpoint_dir = checkpoint_path.parent
         else:
             checkpoint_dir = args.checkpoint
     elif args.resume:
@@ -586,7 +584,7 @@ def process_args():
             print(f"Unable to locate any models in the provide export_dir: {args.export_dir}")
             parser.print_help()
             exit()
-        checkpoint_dir = join(args.export_dir, last_trained_model_dir[0])
+        checkpoint_dir = Path(join(args.export_dir, last_trained_model_dir[0]))
 
         checkpoint_path = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]), reverse=True)
         if len(checkpoint_path) < 1:
@@ -594,7 +592,7 @@ def process_args():
             # empty_model_dir = last_trained_model_dir
             checkpoint_path = None
         else:
-            checkpoint_path = join(checkpoint_dir, checkpoint_path[0])
+            checkpoint_path = Pathjoin(checkpoint_dir, checkpoint_path[0])
 
     if checkpoint_dir is not None:
         args_file = join(checkpoint_dir, "args.txt")
@@ -623,7 +621,7 @@ def process_args():
 
     if checkpoint_dir is None:
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        checkpoint_dir = join(args.export_dir, f'{timestamp}-{architecture}-Prediction')
+        checkpoint_dir = Path(join(args.export_dir, f'{timestamp}-{architecture}-Prediction'))
         mkdir(checkpoint_dir)
         with open(join(checkpoint_dir, "args.txt"), "w") as args_file:
             args_file.write('\n'.join(sys.argv[1:]))

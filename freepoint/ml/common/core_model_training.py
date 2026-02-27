@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, root_mean_squared_log_error
 import math
 import traceback
+from pathlib import Path
 
 # from torchsummary import summary
 
@@ -426,6 +427,7 @@ def halving_random_parameter_search(
         last_grid_idx = 0
         best_loss = 1_000_000
         hpg_logs = []
+        skipped = True
 
         if isfile(halving_logs_path):
             hpg_logs = pd.read_csv(halving_logs_path, names=["parameter_idx", "vloss"], dtype={"parameter_idx": int, "vloss": float})
@@ -435,6 +437,7 @@ def halving_random_parameter_search(
             print(f"    | {grid_name} processing previously attempted ({last_grid_idx} iteration/s)")
 
         for hpg_idx in sample_indices[last_grid_idx:]:
+            skipped = False
             hp = grid[hpg_idx]
             hp_string = '\n      | '.join([f'{k} - {v if k != "input_features" else len(v)}' for k, v in hp.items()])
             print(f"    | HyperParams-{hpg_idx}\n      | {hp_string}")
@@ -507,7 +510,7 @@ def halving_random_parameter_search(
                 with open(feature_file , 'w') as hpf:
                     json.dump(hp, hpf)
         
-        return hpg_logs
+        return hpg_logs, skipped
 
     hyperparams_path = join(checkpoint_dir, "hyperparams.json")
     hpg_path = join(checkpoint_dir, "hyperparam_grid.json")
@@ -543,11 +546,12 @@ def halving_random_parameter_search(
     
     sample_indices = [i for i in range(len(samples))]
     halving_losses = {k: np.zeros(len(budget)) + np.nan for k in sample_indices}
+    skipped=True
     for idx, (dataset_size, epoch_count) in enumerate(budget):
         if len(sample_indices) < 2:
             print(f"Somehow ended-up with only one sample, skipping halving iteration {idx}")
             break
-        cv_losses = search_halving_grid(samples, sample_indices, idx, dataset_size, epoch_count)
+        cv_losses, skipped = search_halving_grid(samples, sample_indices, idx, dataset_size, epoch_count)
         for k, cv in cv_losses:
             halving_losses[k][idx] = cv
 
@@ -556,7 +560,8 @@ def halving_random_parameter_search(
         sample_indices = [int(k) for k, cvl in cv_losses[:halfway_idx]]
         print(f"Next half: {sample_indices}")
 
-    plot_halving_loss(len(budget), halving_losses, model_tuning_dir)
+    if not skipped:
+        plot_halving_loss(len(budget), halving_losses, model_tuning_dir)
     
     best_parameter_sample = samples[sample_indices[0]]
     print(f"Halving Random Grid Search parameter tuning found the below parameters with loss: {halving_losses[sample_indices[0]][-1]}")
@@ -628,11 +633,16 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
 
     return np.mean(losses)
 
-def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path = None, plot_dir = None, epsilon = None, patience = 20, report_func=(None, None), batch_err_log_dir=None):
+def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path: Path|None = None, plot_dir = None, epsilon = 5e-3, patience = None, report_func=(None, None), batch_err_log_dir=None):
     first_epoch_num = 0
     if last_checkpoint_path is not None:
-        checkpoint_dir = dirname(last_checkpoint_path)
-        first_epoch_num = int(basename(last_checkpoint_path)[7:-3]) + 1
+        # checkpoint_dir = dirname(last_checkpoint_path)
+        first_epoch_num = int(last_checkpoint_path.stem[7:]) + 1
+        validation_logs_pth = join(checkpoint_dir, "VLoss.csv")
+        if isfile(validation_logs_pth):
+            validation_logs = pd.read_csv(validation_logs_pth, names=["Epoch", "Validation Loss"])
+            validation_logs = validation_logs.loc[:first_epoch_num, :]
+            validation_logs.to_csv(validation_logs_pth, index=False, header=False)
 
     best_vloss = 1_000_000.
     last_vloss = []
@@ -696,7 +706,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
                 torch.save(model.state_dict(), join(checkpoint_dir, model_path))
                     
         last_vloss.append(avg_vloss)
-        if len(last_vloss) > patience:
+        if patience is not None and len(last_vloss) > patience:
             last_vloss = last_vloss[1:patience+1]
             min_loss = np.nanargmin(last_vloss)
             if min_loss > 0:
