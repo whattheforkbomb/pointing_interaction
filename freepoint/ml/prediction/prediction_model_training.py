@@ -486,7 +486,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     # exit()
 
     # we want to ensure that data is stratified such that we have the same ratio of trials from each provided dataset within the subsets and the same ratio of behaviours.
-    train_indices, validation_indices, test_indices = dataset.tvt_split_dataset(0.8, 0.8, [
+    train_indices, validation_indices, test_indices = dataset.train_validate_test_split(0.8, 0.8, [
         lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
         lambda a: a[PointingDatasetBuilder.DATASET_ID],
     ])

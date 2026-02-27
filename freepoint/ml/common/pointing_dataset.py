@@ -99,12 +99,12 @@ class PointingDataset(Dataset):
 
         return train_test_generator
 
-    def train_validate_test_split(self, train_ratio, validation_ratio, stratification_field_extractors, folds=2, truncation=None):
+    def train_validate_test_split(self, train_ratio, validation_ratio, stratification_field_extractors, folds=1, truncation=None):
         train_indices, test_indices = next(self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, truncation=truncation))
 
-        train_validate_generator = self.stratified_ratio_dataset_split(validation_ratio, stratification_field_extractors, folds, truncation, sample_indices=train_indices)
+        train_indices, validate_indices = next(self.stratified_ratio_dataset_split(validation_ratio, stratification_field_extractors, truncation=truncation, sample_indices=train_indices))
 
-        return (train_validate_generator, test_indices)
+        return (train_indices, validate_indices, test_indices)
     
     # Leave N out cross validation
     ''''''
