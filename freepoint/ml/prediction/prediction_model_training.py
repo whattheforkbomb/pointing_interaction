@@ -397,7 +397,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length)
 
 ### Program Setup and Start
-def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input_feature_lists, output_feature_list, skip_training, checkpoint_path, args):
+def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length, input_feature_lists, output_feature_list, skip_training, checkpoint_path, args):
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}\n")
     
     # scipy.stats.rand
@@ -505,8 +505,8 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
 
     epoch_count = 100
-
-    batch_err_log_path = f"{checkpoint_dir}/" if checkpoint_dir[-1] != '/' else checkpoint_dir
+    checkpoint_dir_path = checkpoint_dir.as_posix()
+    batch_err_log_path = f"{checkpoint_dir_path}/" if checkpoint_dir_path[-1] != '/' else checkpoint_dir_path
     test_batch_err_log_path = f"{batch_err_log_path}test_batch_err.log"
     if not skip_training:
         _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, report_func=report_func, batch_err_log_dir=batch_err_log_path)

@@ -38,7 +38,8 @@ import scipy.stats as stats
 
 ### Models
 def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func=None):
-    unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, None)
+    print(f"Raw data - labels: {labels.shape} - predictions: {predictions.shape}")
+    unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
     print(f"Unpacked data - labels: {unpacked_labels.shape} - predictions: {unpacked_predictions.shape}")
 
     loss = []
@@ -591,7 +592,8 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
 
     epoch_count = 100
 
-    batch_err_log_path = f"{checkpoint_dir}/" if checkpoint_dir[-1] != '/' else checkpoint_dir
+    checkpoint_dir_path = checkpoint_dir.as_posix()
+    batch_err_log_path = f"{checkpoint_dir_path}/" if checkpoint_dir_path[-1] != '/' else checkpoint_dir_path
     test_batch_err_log_path = f"{batch_err_log_path}test_batch_err.log"
     if not skip_training:
         _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, report_func=report_func, batch_err_log_dir=batch_err_log_path)
