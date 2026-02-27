@@ -161,20 +161,14 @@ def fill_nan(df, in_features, out_features, expected_trial_length, log, phase_fr
 
 ### Plotting
 def plot_halving_loss(iterations, cvloss, output_dir):
-    labels = []
-    losses = []
+    fig, ax = plt.subplots(figsize=(16,9))        # tloss = tloss.groupby("Epoch")
+    iteration_axis_labels = np.arange(iterations)
+
     for k in cvloss.keys():
         loss = cvloss[k]
-        omitted_iterations = len(loss) - iterations+1
-        if omitted_iterations > 0:
-            loss.extend([np.nan for _ in range(omitted_iterations)])
-        labels.append(k)
-        losses.append(loss)
+        ax.plot(iteration_axis_labels, loss, label=str(k))
 
-    fig, ax = plt.subplots(figsize=(16,9))        # tloss = tloss.groupby("Epoch")
-    
-    
-    ax.plot(labels, losses)
+    ax.legend(title="Parameter Sample idx")
     ax.set_title(f"Cross Validation Loss for each sample during each halving iteration")
     ax.set_xlabel("Halving Iteration")
     ax.set_ylabel("Cross Validation Loss")
@@ -548,14 +542,14 @@ def halving_random_parameter_search(
     print(f"Computed budget: {', '.join([f'{i+1}-{b}' for i, b in enumerate(budget)])}")
     
     sample_indices = [i for i in range(len(samples))]
-    halving_losses = {k: [] for k in sample_indices}
+    halving_losses = {k: np.zeros(len(budget)) + np.nan for k in sample_indices}
     for idx, (dataset_size, epoch_count) in enumerate(budget):
         if len(sample_indices) < 2:
             print(f"Somehow ended-up with only one sample, skipping halving iteration {idx}")
             break
         cv_losses = search_halving_grid(samples, sample_indices, idx, dataset_size, epoch_count)
         for k, cv in cv_losses:
-            halving_losses[k].append(cv)
+            halving_losses[k][idx] = cv
 
         cv_losses = sorted(cv_losses, key=lambda x: x[1])
         halfway_idx = len(cv_losses) // 2
