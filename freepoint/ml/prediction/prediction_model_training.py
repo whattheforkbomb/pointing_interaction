@@ -318,7 +318,7 @@ class TCNPointingPrediction(nn.Module):
         layer_out = x
         masked_out = mask
         for layer in self.layers:
-            layer_out, mask = layer(layer_out, masked_out)
+            layer_out, masked_out = layer(layer_out, masked_out)
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
         res = self.decoder(layer_out)

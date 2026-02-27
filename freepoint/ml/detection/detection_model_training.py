@@ -78,7 +78,6 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
-        predicted_classes = torch.stack(predicted_classes, dim=1)
         unpacked_lengths = sequence_lengths.numpy() if sequence_lengths is not None else (np.zeros(len(annotations)) + labels.shape[1])
         reporting_func(label_classes, predicted_classes, unpacked_lengths.tolist(), annotations)
 
@@ -316,9 +315,10 @@ class TCNPointingRecognition(nn.Module):
         if not features_first:
             x = x.transpose(1,2)
         
+        layer_out = x
         masked_out = mask
         for layer in self.layers:
-            layer_out, mask = layer(layer_out, masked_out)
+            layer_out, masked_out = layer(layer_out, masked_out)
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
         res = self.decoder(layer_out)
