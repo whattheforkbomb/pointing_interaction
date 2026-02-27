@@ -78,7 +78,7 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
-        unpacked_lengths = sequence_lengths.numpy() if sequence_lengths is not None else (np.zeros(len(annotations)) + labels.shape[1])
+        unpacked_lengths = sequence_lengths.numpy() if sequence_lengths is not None else (np.zeros(len(annotations), dtype=int) + labels.shape[1])
         reporting_func(label_classes, predicted_classes, unpacked_lengths.tolist(), annotations)
 
     return total_loss
@@ -328,12 +328,13 @@ class TCNPointingRecognition(nn.Module):
 ####  Data loading and reporting  ####
 def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, confusion_matrix):
     for i, (_, _, output_matrix, get_groups) in enumerate(confusion_matrix):
-        last_sequence_end = 0
+        sequence_start = 0
         for j, annotation in enumerate(annotations):
             groups = get_groups(annotation)
-            sequence_labels = labels[i][last_sequence_end:sequence_lengths[j]]
-            sequence_output = predictions[i][last_sequence_end:sequence_lengths[j]]
-            last_sequence_end = last_sequence_end + sequence_lengths[j]
+            sequence_end = int(sequence_lengths[j])
+            sequence_labels = labels[i][sequence_start:sequence_end]
+            sequence_output = predictions[i][sequence_start:sequence_end]
+            sequence_start = sequence_start + sequence_end
             for g in groups:
                 output_matrix[g]["ACTUAL"].extend(sequence_labels)
                 output_matrix[g]["PREDICTION"].extend(sequence_output)

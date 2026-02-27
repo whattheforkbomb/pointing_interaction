@@ -82,7 +82,7 @@ def common_calc_loss(loss_func, predictions, labels, sequence_lengths, annotatio
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
-        unpacked_lengths = sequence_lengths.numpy() if sequence_lengths is not None else (np.zeros(len(annotations)) + labels.shape[1])
+        unpacked_lengths = sequence_lengths.numpy() if sequence_lengths is not None else (np.zeros(len(annotations), dtype=int) + labels.shape[1])
         reporting_func(unpacked_labels.to("cpu").numpy().tolist(), unpacked_predictions.to("cpu").numpy().tolist(), unpacked_lengths.tolist(), annotations)
 
     return loss
