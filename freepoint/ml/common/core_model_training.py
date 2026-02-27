@@ -165,7 +165,7 @@ def plot_halving_loss(iterations, cvloss, output_dir):
     losses = []
     for k in cvloss.keys():
         loss = cvloss[k]
-        omitted_iterations = len(loss[k]) - iterations+1
+        omitted_iterations = len(loss) - iterations+1
         if omitted_iterations > 0:
             loss.extend([np.nan for _ in range(omitted_iterations)])
         labels.append(k)
