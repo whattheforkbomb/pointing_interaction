@@ -386,15 +386,16 @@ class PointingDatasetBuilder():
                 
                 # limit valid windows to those that have frame within the start and end of the gesture - ideal for recognition, as want to reduce null data from rest for short pointing or gesture frames.
                 case PointingDatasetBuilder.CONTAINS_GESTURE if window_size > 0:
-                    first_window_idx = first_pointing_frame-step_size if not_predicted_frames < 0 else first_pointing_frame-not_predicted_frames
-                    last_window_idx = last_gesture_frame+step_size if not_predicted_frames < 0 else last_gesture_frame+step_size-not_predicted_frames
-                    last_valid_frame = last_gesture_frame+step_size if not_predicted_frames < 0 else last_gesture_frame+step_size-not_predicted_frames
+                    first_window_idx = first_pointing_frame-step_size if scaled_prediction_range < 1 else first_pointing_frame-not_predicted_frames
+                    last_window_idx = last_gesture_frame+step_size if scaled_prediction_range < 1 else last_gesture_frame+scaled_prediction_range
+                    last_valid_frame = last_gesture_frame+step_size if scaled_prediction_range < 1 else last_gesture_frame+scaled_prediction_range                       
 
                 case PointingDatasetBuilder.CONTAINS_GESTURE if window_size < 1:
                     # if there is no window size try to limit the range to have no more NULL frames than 2 x pointing frames
-                    first_window_idx = first_pointing_frame-(last_gesture_frame-first_hold_frame)
-                    last_window_idx = last_gesture_frame+(last_gesture_frame-first_hold_frame)-1
-                    last_valid_frame = last_gesture_frame+(last_gesture_frame-first_hold_frame)
+                    gesture_length = last_gesture_frame-first_pointing_frame
+                    first_window_idx = first_pointing_frame-gesture_length
+                    last_window_idx = last_gesture_frame+gesture_length-1
+                    last_valid_frame = last_gesture_frame+gesture_length
             
                 # limit valid windows to those that have frame within the start and end of the hold phase - for LSTM, as no labels for start frames
                 case PointingDatasetBuilder.HOLD_ONLY:
@@ -436,6 +437,8 @@ class PointingDatasetBuilder():
             
             length = (last_window_idx - first_window_idx)
             sample_range = np.arange(first_window_idx, length)
+            # TODO - We probably want to double check the window length against this.
+            # if we want something that contains a gesture, but the window is longer than the gesture, this should be fine, but we would trim and pad...
 
             # print(f"Valid frame range: {first_window_idx} - {length+first_window_idx} | window: {window_size}, predicted frames: {predicted_frames}, step: {step_size} - Annotations - First Gesture: {trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME]}, First Hold: {trial_annotations[PointingDatasetBuilder.FIRST_HOLD_FRAME]}, Last Frame: {trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME] if trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] in PointingDatasetBuilder.POINTING_BEHAVIOURS else trial_annotations[PointingDatasetBuilder.LAST_GESTURE_FRAME]}\n{sample_range}")
 
