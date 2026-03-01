@@ -343,16 +343,16 @@ def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotati
 def plot_phase_confusion_matrix(plot_dir, idx, plots):
     # reset
     if plot_dir is None:
-        for name, class_size, output_matrix in plots:
+        for name, class_size, output_matrix, _ in plots:
             for k in output_matrix.keys():
                 output_matrix[k]["ACTUAL"] = []
                 output_matrix[k]["PREDICTION"] = []
         return
 
-    fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm in plots]), nrows=len(plots), figsize=(16,9))
+    fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, _ in plots]), nrows=len(plots), figsize=(16,9))
     fig.suptitle("Phase Confusion Matrices")
-    for i, (name, class_size, output_matrix) in enumerate(plots):
-        match class_size[0]:
+    for i, (name, class_size, output_matrix, _) in enumerate(plots):
+        match class_size:
             case 2:
                 class_labels = ["NULL", "POINTING"]
             case 3 if "POINTING_PHASE_NUMERIC" in name:
@@ -373,8 +373,15 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
 
             predictions_present = len(output_matrix[k]["ACTUAL"]) > 0 and len(output_matrix[k]["PREDICTION"]) > 0
             if predictions_present:
-                conf_mat = confusion_matrix(output_matrix[k]["ACTUAL"], output_matrix[k]["PREDICTION"])
-                conf_mat = ConfusionMatrixDisplay(conf_mat, display_labels=class_labels)
+                # conf_mat = confusion_matrix(output_matrix[k]["ACTUAL"], output_matrix[k]["PREDICTION"])
+                conf_mat = ConfusionMatrixDisplay.from_predictions(
+                    output_matrix[k]["ACTUAL"], 
+                    output_matrix[k]["PREDICTION"],
+                    labels=[i for i in range(len(class_labels))],
+                    display_labels=class_labels,
+                    values_format=".2f",
+                    normalize="pred"
+                )
             
                 conf_mat.plot(ax=ax)
             else:
@@ -384,6 +391,8 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
             output_matrix[k]["ACTUAL"] = []
             output_matrix[k]["PREDICTION"] = []
 
+    if not isdir(plot_dir):
+        mkdir(plot_dir)
     fig.savefig(join(plot_dir, f"{idx}-ConfusionMatrix.png"))
     plt.close(fig)
 
