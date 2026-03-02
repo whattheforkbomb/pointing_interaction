@@ -400,7 +400,7 @@ class PointingDatasetBuilder():
                 # limit valid windows to those that have frame within the start and end of the hold phase - for LSTM, as no labels for start frames
                 case PointingDatasetBuilder.HOLD_ONLY:
                     first_window_idx = first_hold_frame
-                    last_window_idx = last_gesture_frame
+                    last_window_idx = last_gesture_frame-1
                     last_valid_frame = last_gesture_frame
                 
                 # limit valid windows to those that have at least one frame in the hold phase - possibly will be unused
