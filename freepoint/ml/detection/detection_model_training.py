@@ -92,10 +92,10 @@ class LSTMPointingRecognition(nn.Module):
             # parameter - ((sample_ranges), num_samples)
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
             # "hidden_size": sorted(prng.choice(np.arange(8, 64, dtype=int), size=8, replace=False).tolist(), reverse=True),
-            ("hidden_size", lambda hp: stats.randint(8, 64).rvs()),
-            ("lstm_layers", lambda hp: stats.randint(2, 16).rvs()),
+            ("hidden_size", lambda hp: 2**(stats.randint(3,8).rvs())),
+            ("lstm_layers", lambda hp: stats.randint(1, 4).rvs()),
             ("fcn_layers", lambda hp: stats.randint(2, 8).rvs()),
-            ("fcn_width", lambda hp: stats.randint(8, 128).rvs()),
+            ("fcn_width", lambda hp: 2**(stats.randint(3,7).rvs())),
         ]
 
     @property
