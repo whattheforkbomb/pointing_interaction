@@ -436,7 +436,7 @@ class PointingDatasetBuilder():
                 last_gesture_frame = trial_frame_count-1
             
             length = (last_window_idx - first_window_idx)
-            sample_range = np.arange(first_window_idx, length)
+            sample_range = np.arange(first_window_idx, last_window_idx)
             # TODO - We probably want to double check the window length against this.
             # if we want something that contains a gesture, but the window is longer than the gesture, this should be fine, but we would trim and pad...
 
