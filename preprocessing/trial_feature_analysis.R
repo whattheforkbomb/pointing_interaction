@@ -27,14 +27,13 @@ annotations <- map_df(data_dirs, function(dir) {
     tibble(filename = filename, !!!trial)
   })
   
-  
-  
   ann <- ann %>%
     unnest_wider(Behaviour, names_sep = ".")
   
   # ann %>%
   #   bind_rows(.id = "filename") %>%
   #   mutate(source_dir = dir)
+  return(ann)
 })
 
 
