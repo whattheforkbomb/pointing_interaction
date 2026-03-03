@@ -398,7 +398,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
 
 
 # How to extract features and labels from the data
-def get_features(dataframe, in_features, out_features, expected_sequence_length, predicted_frames = -1, log=None):
+def get_features(dataframe, in_features, out_features, expected_sequence_length, predicted_frames = -1, cadence=1, log=None):
     # shape_logs = []
     # # filtered_dataframe = dataframe
     # shape_logs.append(f"Original dataframe shape {dataframe.shape}")
@@ -423,8 +423,8 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     
     # We want to pad the leading frames since we want to predict the last n valid frames
     if expected_sequence_length is not None and sequence_length < expected_sequence_length:
-        input_frame = pad_tailing(input_frame, expected_sequence_length)
-        output_frame = pad_tailing(output_frame, expected_sequence_length)
+        input_frame = pad_tailing(input_frame, expected_sequence_length, index_cadence=cadence)
+        output_frame = pad_tailing(output_frame, expected_sequence_length, index_cadence=cadence)
         save_logs(log, "WARNING", f"Window padded as frame count ({sequence_length}) doesn't match expected sequence length ({expected_sequence_length})")
 
     # trim output size to predicted frames, if set
@@ -551,7 +551,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         args.training_data_dir,
         data_cache,
         nan_strategy,
-        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate), hyperparams.get("predicted_frames", -1), log=(trial_extraction_log_file, trial_key)), 
+        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate), hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
         hyperparams.get("predicted_frames", -1), 
         hyperparams.get("window_size", -1), 
         args.cache_limit,

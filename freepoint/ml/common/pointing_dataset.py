@@ -432,15 +432,11 @@ class PointingDatasetBuilder():
                 else:
                     first_window_idx = 0
             
-            if last_gesture_frame >= trial_frame_count and not_predicted_frames < 0:
-                last_gesture_frame = trial_frame_count-1
+            if last_window_idx >= trial_frame_count and not_predicted_frames < 0:
+                last_window_idx = trial_frame_count-1
             
             length = (last_window_idx - first_window_idx)
             sample_range = np.arange(first_window_idx, last_window_idx)
-            # TODO - We probably want to double check the window length against this.
-            # if we want something that contains a gesture, but the window is longer than the gesture, this should be fine, but we would trim and pad...
-
-            # print(f"Valid frame range: {first_window_idx} - {length+first_window_idx} | window: {window_size}, predicted frames: {predicted_frames}, step: {step_size} - Annotations - First Gesture: {trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME]}, First Hold: {trial_annotations[PointingDatasetBuilder.FIRST_HOLD_FRAME]}, Last Frame: {trial_annotations[PointingDatasetBuilder.LAST_HOLD_FRAME] if trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] in PointingDatasetBuilder.POINTING_BEHAVIOURS else trial_annotations[PointingDatasetBuilder.LAST_GESTURE_FRAME]}\n{sample_range}")
 
             # if we aren't generating windows or resampling, skip generating sliding windows
             if (window_size == -1 and resample == 1):
@@ -460,11 +456,11 @@ class PointingDatasetBuilder():
 
             # trim the step size (length of generated windows) if the window length exceeds the valid frames, will pad (tailing) on feature extraction.
             if step_size > sample_range.shape[0]:
-                warnings.append(f"Truncating window size ({step_size} -> {length}) as not enough valid frames for {frame_restrictions} given frame restriction - {trial_key}")
+                warnings.append(f"{trial_key} - Truncating window size ({step_size} -> {length}) as not enough valid frames for {frame_restrictions} given frame restriction")
                 step_size = sample_range.shape[0]
             
             if sample_range.shape[0] < 1:
-                errors.append(f"Failed to generate a sample range from which to generate windows (no valid frames) - {first_window_idx} - {last_window_idx}")
+                errors.append(f"{trial_key} - Failed to generate a sample range from which to generate windows (no valid frames) - {first_window_idx} - {last_window_idx}")
                 return (None, 1, trial_key, raw_df, errors, warnings)
 
             # print(f"Searching for windows ({step_size}) in possible frames ({sample_range.shape[0]})")
@@ -475,19 +471,28 @@ class PointingDatasetBuilder():
             for i in range(resample):
                 resampled_windows = all_possible_sliding_windows[::step_size, i::resample]
                 for j in range(resampled_windows.shape[0]):
+                    # take window
+                    sw = resampled_windows[j]
                     # we might generate windows that need padding (tailing), as such, we should ensure we trim them to a valid range.
-                    sw = resampled_windows[j][resampled_windows[j][:]<last_valid_frame]
+                    sw = sw[sw[:]<last_valid_frame]
+                    # if we are returning the entire trial, we may have dropped NaN frames, in which case we need to remove any indices that have been dropped
+                    if window_size < 1:
+                        valid_indices = np.isin(sw, df.index)
+                        sw = sw[valid_indices]
+                    generated_windows = generated_windows + 1
                     if sw.shape[0] > 0:
-                        # BUG - if we have dropped nan frames, the index will be removed from the dataframe, as such .loc may fail.
+                        # BUG? - if we have dropped nan frames, the index will be removed from the dataframe, as such .loc may fail.
                         # TODO - Either adjust drop-nan logic to reset the index (the relevant frame indices should already be corrected)
                         #   - Or alter the feature extractor to take the frame and window, and validate the frames wanted exist, and only extract the valid ones (should only matter for the dropnan trials)
                         #       This would ensure we aren't getting frames from a different sample rate sequence.
                         #   - or alter logic to use an iloc
                         if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
                             sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
+                    else:
+                        warnings.append(f"{trial_key} - Failed to generate sliding window - sample: {j}, length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}")
             
             if len(sliding_windows) < 1:
-                print(f"No windows found - length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}")
+                print(f"{trial_key} - No windows found - length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}")
 
             removed_windows = generated_windows - len(sliding_windows)
             # if ("20.csv" in trial_key):

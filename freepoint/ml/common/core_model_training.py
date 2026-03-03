@@ -82,13 +82,12 @@ def unpack_batch(labels, predictions, sequence_lengths):
 
     return unbatched_labels, unbatched_predictions
 
-def pad_tailing(df, expected_sequence_length, dtype=np.float32):
+def pad_tailing(df, expected_sequence_length, index_cadence=1, dtype=np.float32):
     missing_rows = expected_sequence_length - df.shape[0]
     if expected_sequence_length < df.shape[0]:
         print(f"Somehow ended-up with a dataframe rows ({df.shape[0]}) exceeding the expected length ({expected_sequence_length})")
     if missing_rows == 0:
         return df
-    index_cadence = df.index[1] - df.index[0]
     missing_index = np.array([df.index[-1]+((i+1)*index_cadence) for i in range(missing_rows)], dtype=int)
     missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=dtype)
     missing_rows = pd.DataFrame(missing_rows, columns=df.columns, index=missing_index)
@@ -106,12 +105,22 @@ def drop_nan(df, in_features, out_features, log, phase_frame_indices):
     # for each nan frame, we want to adjust the frame indices used in the dataset trial extraction.
     nan_index = df[features_in_dataset].isnull()
     nan_frames = np.any(nan_index, axis=1)
-    if phase_frame_indices is not None:
-        for k in phase_frame_indices.keys():
-            phase_frame_indices[k] = phase_frame_indices[k] - np.sum(nan_frames[:phase_frame_indices[k]])
     
+    nan_frame_count = np.sum(nan_frames)
+    if nan_frame_count > 0:
+        if nan_frame_count == df.shape[0]:
+            save_logs(log, "ERROR", f"Dropped all frames ({nan_frame_count}) from the data frame as at least one feature is NaN: {df.columns[np.all(nan_index, axis=0)]}")
+            return None, phase_frame_indices
+        else:
+            save_logs(log, "WARNING", f"Dropped {nan_frame_count} frames as they were nan - {df.index[nan_frames]}")
+
     # remove nan values
-    return df.loc[~nan_frames, :], phase_frame_indices
+    non_nan_df = df.loc[~nan_frames, :]
+    # if phase_frame_indices is not None:
+    #     for k in phase_frame_indices.keys():
+    #         phase_frame_indices[k] = phase_frame_indices[k] - np.sum(nan_frames[:phase_frame_indices[k]])
+    
+    return non_nan_df, phase_frame_indices
 
 def fill_nan(df, in_features, out_features, expected_trial_length, log, phase_frame_indices):
     features_in_dataset = [f for f in in_features if f in df]
@@ -147,10 +156,10 @@ def fill_nan(df, in_features, out_features, expected_trial_length, log, phase_fr
         # first_nan_frame_after_end = df.index[(still_nan_index & df.index[:]>phase_frame_indices[PointingDatasetBuilder.LAST_GESTURE_FRAME])][-1]
 
         save_logs(log, "WARNING", f"{last_nan_frame_before_start} leading frames were still NaN after forward fill, dropping these.")
-        df = df.loc[last_nan_frame_before_start+1:, :]
-        if phase_frame_indices is not None:
-            for k in phase_frame_indices.keys():
-                phase_frame_indices[k] = phase_frame_indices[k] - last_nan_frame_before_start
+        # df = df.loc[last_nan_frame_before_start+1:, :]
+        # if phase_frame_indices is not None:
+        #     for k in phase_frame_indices.keys():
+        #         phase_frame_indices[k] = phase_frame_indices[k] - last_nan_frame_before_start
     
     # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
     # if df.shape[0] < expected_trial_length:
@@ -451,7 +460,7 @@ def halving_random_parameter_search(
             different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
             if len(different_params) > 0:
                 data_cache = OrderedDict()
-                feature_extraction_error_path = f"{feature_processing_log_file}-{halving_iteration}.tsv"
+                feature_extraction_error_path = f"{feature_processing_log_file}-{halving_iteration}-{hpg_idx}.tsv"
                 # to reduce logs, especially when the process is going to fail, clear the last set of logs that were written for the current halving iteration
                 if isfile(feature_extraction_error_path):
                     open(feature_extraction_error_path, 'w').close()
@@ -459,7 +468,7 @@ def halving_random_parameter_search(
                     training_data_dirs, 
                     data_cache,
                     nan_strategy,
-                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", expected_trial_length // sample_rate), hp.get("predicted_frames", -1), log=(feature_extraction_error_path, trial_key)), 
+                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", expected_trial_length // sample_rate), hp.get("predicted_frames", -1), cadence=sample_rate, log=(feature_extraction_error_path, trial_key)), 
                     hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1),
                     cache_limit,
