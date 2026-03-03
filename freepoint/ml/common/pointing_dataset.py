@@ -481,11 +481,6 @@ class PointingDatasetBuilder():
                         sw = sw[valid_indices]
                     generated_windows = generated_windows + 1
                     if sw.shape[0] > 0:
-                        # BUG? - if we have dropped nan frames, the index will be removed from the dataframe, as such .loc may fail.
-                        # TODO - Either adjust drop-nan logic to reset the index (the relevant frame indices should already be corrected)
-                        #   - Or alter the feature extractor to take the frame and window, and validate the frames wanted exist, and only extract the valid ones (should only matter for the dropnan trials)
-                        #       This would ensure we aren't getting frames from a different sample rate sequence.
-                        #   - or alter logic to use an iloc
                         if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
                             sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
                     else:
