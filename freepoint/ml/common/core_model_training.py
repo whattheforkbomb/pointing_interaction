@@ -109,7 +109,7 @@ def drop_nan(df, in_features, out_features, log, phase_frame_indices):
     nan_frame_count = np.sum(nan_frames)
     if nan_frame_count > 0:
         if nan_frame_count == df.shape[0]:
-            save_logs(log, "ERROR", f"Dropped all frames ({nan_frame_count}) from the data frame as at least one feature is NaN: {df.columns[np.all(nan_index, axis=0)]}")
+            save_logs(log, "ERROR", f"Dropped all frames ({nan_frame_count}) from the data frame as at least one feature is NaN: {df[features_in_dataset].columns[np.all(nan_index, axis=0)]}")
             return None, phase_frame_indices
         else:
             save_logs(log, "WARNING", f"Dropped {nan_frame_count} frames as they were nan - {df.index[nan_frames]}")
