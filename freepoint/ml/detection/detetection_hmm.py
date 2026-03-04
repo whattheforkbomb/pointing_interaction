@@ -290,7 +290,7 @@ def estimate_supervised_hmm_params(data_loader,
         sumsq = np.zeros((state_count, feature_count))  # diag
     
     with Progress() as t_bar: 
-        t_task = t_bar.add_task(f"Creating Sample Windows From Trials", total=len(data_loader))
+        t_task = t_bar.add_task(f"Processing Transitions in Data", total=len(data_loader))
         for X, y, size, metadata in data_loader:
             samples = X.to("cpu").numpy()[0, ...] # remove batch dimension
             labels = y.to("cpu").int().numpy()[0, ...] # remove batch and output dim (as only returning one value)
