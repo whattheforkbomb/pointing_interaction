@@ -494,7 +494,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     def get_groups(a):
         groups = ["OVERALL"]
         match a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]:
-            case "HIPFIRE":
+            case "HIPFIRE" | "HIP-FIRE":
                 groups.append("HIPFIRE")
             case "PROXIMAL":
                 groups.append("PROXIMAL")

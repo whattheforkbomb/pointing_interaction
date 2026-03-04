@@ -412,7 +412,7 @@ dataset_builder = PointingDatasetBuilder(
     data_cache,
     lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, OUTPUT_FEATURES, expected_trial_length, None, phase_frame_indices=phase_frame_indices),
     lambda df, trial_key: get_features(df, input_features, OUTPUT_FEATURES, window_size, -1, sample_rate), 
-   -1, 
+    -1, 
     window_size,
     cache_limit,
     frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
