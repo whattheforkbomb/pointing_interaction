@@ -410,7 +410,7 @@ trials = PointingDatasetBuilder.__fetchtrials__(training_data_dirs) #, limit=10)
 dataset_builder = PointingDatasetBuilder(
     training_data_dirs, 
     data_cache,
-    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, OUTPUT_FEATURES, expected_trial_length, None, phase_frame_indices=phase_frame_indices),
+    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, OUTPUT_FEATURES, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
     lambda df, trial_key: get_features(df, input_features, OUTPUT_FEATURES, window_size, -1, sample_rate), 
     -1, 
     window_size,

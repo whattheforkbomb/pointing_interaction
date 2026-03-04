@@ -197,7 +197,11 @@ class PointingDataset(Dataset):
             sample_dataframe = pd.read_csv(file_path, index_col=0)
             
             if self.gap_filling is not None:
-                sample_dataframe, _ = self.gap_filling(sample_dataframe, sample_key, None)
+                phase_frame_indices = {
+                    PointingDatasetBuilder.FIRST_GESTURE_FRAME: annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME],
+                    PointingDatasetBuilder.FIRST_HOLD_FRAME: annotations[PointingDatasetBuilder.FIRST_HOLD_FRAME]
+                }
+                sample_dataframe, _ = self.gap_filling(sample_dataframe, sample_key, phase_frame_indices)
                 if sample_dataframe is None:
                     return None, None, None, None
             self.loaded_data_frames[sample_key] = sample_dataframe
