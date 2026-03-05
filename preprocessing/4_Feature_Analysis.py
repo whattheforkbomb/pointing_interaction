@@ -78,13 +78,14 @@ class OnlineStats:
     def update(self, key: str, vec: np.ndarray, length: int):
         assert vec.shape[0] <= self.n_points, "Vector length mismatch."
         if key not in self.counts:
-            self.counts[key] = np.zeros(self.n_points, dtype=np.int32)
-            self.means[key] = np.zeros(self.n_points, dtype=np.float64)
+            self.counts[key] = np.zeros(self.n_points, dtype=np.float64)
+            self.means[key] = np.zeros(self.n_points, dtype=np.float64) + np.nan
             self.M2s[key] = np.zeros(self.n_points, dtype=np.float64)
         # print(vec.shape, length, self.means[key].shape, self.means[key][:length].shape)
 
         self.counts[key][:length] += 1
         cnt = self.counts[key]
+        self.means[key][:length][np.isnan(self.means[key][:length])] = 0
         delta = vec - self.means[key][:length]
         self.means[key][:length] += delta / cnt[:length]
         self.M2s[key][:length] += delta * (vec - self.means[key][:length])
@@ -100,7 +101,7 @@ class OnlineStats:
         }
         for key in self.counts:
             count = self.counts[key][:trim_length] - 1
-            count[(count[:] < 1)] = 1
+            count[(count[:] < 1)] = np.nan
             # truncate to the max observed gesture length
             mean = np.zeros_like(plot_index) + np.nan
             mean[10:-10] = self.means[key][:trim_length]
@@ -279,9 +280,9 @@ def main(root_dir: Path, plot_dir: Path):
         n_groups = max(1, len(groupings))
         ncols = n_groups
         # nrows = int(np.ceil(n_groups / ncols))
-        fig, axes = plt.subplots(ncols=ncols, figsize=(6 * ncols, 4), squeeze=False, sharex=True, sharey=True)
 
         for with_full_plots in [True, False]:
+            fig, axes = plt.subplots(ncols=ncols, figsize=(6 * ncols, 4), squeeze=False, sharex=True, sharey=True)
             for i, (group_name, group_stats) in enumerate(groupings):
                 ax = axes[0, i]
 
@@ -317,16 +318,44 @@ def main(root_dir: Path, plot_dir: Path):
                                 ax.plot(index, padded_data, color="#A8A8A8", alpha=0.05, linewidth=1, zorder=1.) #, label=f'{g} - 10%')
 
                     # Mean ± SD ribbon
-                    ax.fill_between(index, mean - std, mean + std, color=colour, alpha=0.5, label=f"{g} - ±1 SD", zorder=2.)
                     ax.plot(index, mean, color=colour, linewidth=2, label=f"{g} - Mean", zorder=3.)
+                    ax.fill_between(index, mean - std, mean + std, color=colour, alpha=0.5, label=f"{g} - ±1 SD", zorder=2.)
 
                 # # Event marker at 0% only if you used event-aligned window normalization
                 # if USE_EVENT_WINDOW:
                 #     ax.axvline(x=100.0 * PRE_FRAMES / (PRE_FRAMES + POST_FRAMES), color="k", linestyle="--", alpha=0.5)
 
+                box = ax.get_position()
+                ax.set_position([box.x0, box.y0, box.width, box.height * 0.9])
+                
                 ax.set_title(f"{group_name}", loc="left") # (n={int(len(trials))})", loc="left")
-                ax.legend()
+                
+                legend_rows = len(group_stats)
+                # print(legend_rows, group_stats)
+                if legend_rows > 1:
+                    raw_handles, raw_labels = ax.get_legend_handles_labels()
+                    # print(raw_labels)
+                    group_indices = [i for i in range(legend_rows)]
+                    group_indices = groupby(group_indices, lambda x: raw_labels[x].split(" - ")[0])
+                    
+                    handles = [None for _ in range(legend_rows)]
+                    labels = [None for _ in range(legend_rows)]
+                    for row, (g, indices) in enumerate(group_indices):
+                    #     i = list(indices)
+                    #     print(g, i)
+                        mean, sd = tuple(indices)
+                        # sd = i[1]
+                        handles[row] = raw_handles[mean]
+                        labels[row] = raw_labels[mean]
+                        handles[row+legend_rows] = raw_handles[sd]
+                        labels[row+legend_rows] = raw_labels[sd]
+                else:
+                    handles, labels = ax.get_legend_handles_labels()
+                # handles, labels = ax.get_legend_handles_labels()
+
+                ax.legend(handles, labels, loc="center left", bbox_to_anchor=(0.4, 1.05), ncol=2)
                 ax.set_xlabel("Time (10ms increments)")
+
                 if i == 0:
                     ax.set_ylabel(feature)
                 if "MAGNITUDE" in feature:
@@ -338,7 +367,7 @@ def main(root_dir: Path, plot_dir: Path):
             #     r, c = divmod(j, ncols)
             #     fig.delaxes(axes[r][c])
 
-            fig.tight_layout()
+            # fig.tight_layout()
             fig_name = f"{feature}_profile_with_raw_plots.png" if with_full_plots else f"{feature}_profile.png"
             fig.savefig(join(plot_dir, fig_name))
             plt.close()
