@@ -3,11 +3,9 @@
 from argparse import ArgumentParser
 from pathlib import Path
 import random
-import traceback
 from os.path import isfile, isdir, join, dirname
-from os import listdir, environ, getcwd, makedirs
+from os import listdir
 from typing import Any, Callable
-import warnings
 
 # Data
 import numpy as np
@@ -15,14 +13,12 @@ import pandas as pd
 import json
 
 # Util
-import datetime as dt
 from itertools import groupby
 
 # Plotting
 import matplotlib.pyplot as plt
 
 # Logging
-from rich.table import Table
 from rich.console import Console
 from rich.progress import Progress
 
@@ -49,7 +45,6 @@ LAST_GESTURE_FRAME = "Last Gesture Frame"
 
 console = Console()
 
-# TODO - Get stats and plots for features in dataset (joint angles, distances, velocity, abs of features)
 #   We want to plot overall (with different lines (mean +/- S.D.) for different conditions, e.g. pointing vs non-pointing, different pointing behaviours)
 #   We then want to breakdown to within a condition to show variability within, then the same for distracted vs focused, then same for a single behaviour and or participant
 #   These may help to highlight why defining simple heuristics alone may not be feasible
@@ -171,7 +166,7 @@ def main(root_dir: Path, plot_dir: Path):
         key: max(1, int(len(listdir(join(root_dir, key))) * 0.1))
         for key in DATA_DIRS
     }
-    print(k)
+    # print(k)
     plot_files = [
         trial for key in DATA_DIRS for trial in random.sample([trial_key for trial_key, (_, ann) in trials.items() if f'{ann["DATASET_ID"]}/AUGMENTED' == key], k[key])
     ]
@@ -192,7 +187,7 @@ def main(root_dir: Path, plot_dir: Path):
     # Collect plotting samples (only for the sampled files)
     plot_rows = []
 
-    feature_cols = ["RIGHT_ELBOW_FLEXION VECTOR_COSINE", "RIGHT_SHOULDER_FLEXION VECTOR_COSINE", "RIGHT_FOREARM_HEAD_ALIGNMENT VECTOR_COSINE", "RIGHT_SHOULDER_TO_RIGHT_HAND DISTANCE", "HEAD_RIGHT_HAND DISTANCE", "RIGHT_INDEX_TIP_VELOCITY_MAGNITUDE", "RIGHT_HAND_VELOCITY_MAGNITUDE"]
+    feature_cols = ["RIGHT_ELBOW_FLEXION VECTOR_COSINE", "RIGHT_SHOULDER_FLEXION VECTOR_COSINE", "RIGHT_FOREARM_HEAD_ALIGNMENT VECTOR_COSINE", "RIGHT_FOREARM_HEAD_ALIGNMENT PITCH", "RIGHT_FOREARM_HEAD_ALIGNMENT YAW", "RIGHT_SHOULDER_TO_RIGHT_HAND DISTANCE", "HEAD_RIGHT_HAND DISTANCE", "RIGHT_INDEX_TIP_VELOCITY_MAGNITUDE", "RIGHT_HAND_VELOCITY_MAGNITUDE", "RIGHT_HAND_RIGHT_SHOULDER_FRONTAL DISTANCE", "RIGHT_HAND_TORSO_SAGITTAL DISTANCE", "RIGHT_HAND_TORSO_TRANSVERSE DISTANCE", "RIGHT_HAND_TORSO_FRONTAL DISTANCE", "HEAD YAW", "RIGHT_FINGER_FLEXION VECTOR_COSINE"]
 
     max_trial_length = 0
     with Progress() as t_bar: 
@@ -319,7 +314,7 @@ def main(root_dir: Path, plot_dir: Path):
 
                     # Mean ± SD ribbon
                     ax.plot(index, mean, color=colour, linewidth=2, label=f"{g} - Mean", zorder=3.)
-                    ax.fill_between(index, mean - std, mean + std, color=colour, alpha=0.5, label=f"{g} - ±1 SD", zorder=2.)
+                    ax.fill_between(index, mean - std, mean + std, color=colour, alpha=0.25, label=f"{g} - ±1 SD", zorder=2.)
 
                 # # Event marker at 0% only if you used event-aligned window normalization
                 # if USE_EVENT_WINDOW:
@@ -331,26 +326,22 @@ def main(root_dir: Path, plot_dir: Path):
                 ax.set_title(f"{group_name}", loc="left") # (n={int(len(trials))})", loc="left")
                 
                 legend_rows = len(group_stats)
-                # print(legend_rows, group_stats)
-                if legend_rows > 1:
-                    raw_handles, raw_labels = ax.get_legend_handles_labels()
-                    # print(raw_labels)
-                    group_indices = [i for i in range(legend_rows)]
-                    group_indices = groupby(group_indices, lambda x: raw_labels[x].split(" - ")[0])
-                    
-                    handles = [None for _ in range(legend_rows)]
-                    labels = [None for _ in range(legend_rows)]
-                    for row, (g, indices) in enumerate(group_indices):
-                    #     i = list(indices)
-                    #     print(g, i)
-                        mean, sd = tuple(indices)
-                        # sd = i[1]
-                        handles[row] = raw_handles[mean]
-                        labels[row] = raw_labels[mean]
-                        handles[row+legend_rows] = raw_handles[sd]
-                        labels[row+legend_rows] = raw_labels[sd]
-                else:
-                    handles, labels = ax.get_legend_handles_labels()
+                raw_handles, raw_labels = ax.get_legend_handles_labels()
+                # print(raw_labels)
+                group_indices = [i for i in range(legend_rows*2)]
+                group_indices = groupby(group_indices, lambda x: raw_labels[x].split(" - ")[0])
+                
+                handles = [None for _ in range(legend_rows*2)]
+                labels = [None for _ in range(legend_rows*2)]
+                for row, (g, indices) in enumerate(group_indices):
+                #     i = list(indices)
+                #     print(g, i)
+                    mean, sd = tuple(indices)
+                    # sd = i[1]
+                    handles[row] = raw_handles[mean]
+                    labels[row] = raw_labels[mean]
+                    handles[row+legend_rows] = raw_handles[sd]
+                    labels[row+legend_rows] = "±1 SD"
                 # handles, labels = ax.get_legend_handles_labels()
 
                 ax.legend(handles, labels, loc="center left", bbox_to_anchor=(0.4, 1.05), ncol=2)
