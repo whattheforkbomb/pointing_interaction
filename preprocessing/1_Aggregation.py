@@ -1156,7 +1156,7 @@ def process_gesture_participant(force, participant_id, participant_path, partici
                 
                 # Update this to only find gesture start and end.
                 hand = condition_key.split("_")[-1]
-                print(f"Searching for gesture window - Expected on the '{hand}' hand")
+                # print(f"Searching for gesture window - Expected on the '{hand}' hand")
                 if "ESTIMATED_GESTURE_WINDOWS" not in old_metadata or force:
                     estimated_windows = {
                         "LEFT": {"START":[], "END": [], "HOLD": []},

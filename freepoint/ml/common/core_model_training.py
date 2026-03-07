@@ -146,17 +146,22 @@ def fill_nan(df, in_features, out_features, expected_trial_length, log, phase_fr
     still_nan_index = np.any(df[features_in_dataset].isnull().values, axis=1)
     if np.any(still_nan_index):
         # We want to check if forward fill failed (first values were NaN), in which case we want to trim those frames
-        if np.any(still_nan_index[phase_frame_indices[PointingDatasetBuilder.FIRST_GESTURE_FRAME]:]):
-            save_logs(log, "ERROR", "Unable to fill data as too much is missing within gesture frames.")
-            return None, phase_frame_indices
+        nan_frame_count = np.sum(nan_frames)
+        if nan_frame_count > 0:
+            if nan_frame_count == df.shape[0]:
+                save_logs(log, "ERROR", f"Dropped all frames ({nan_frame_count}) from the data frame as at least one feature is NaN: {df[features_in_dataset].columns[np.all(nan_index, axis=0)]}")
+                return None, phase_frame_indices
         
         # If the frames within the gesture are not nan, then we can trim the leading NaN frames
+        # if phase_frame_indices is not None:
         last_nan_frame_before_start = int(df.index[(still_nan_index & df.index[:]<phase_frame_indices[PointingDatasetBuilder.FIRST_GESTURE_FRAME])][-1])
         # We don't need to check frames after the gesture, as if these are NaN, then frames in the gesture are also NaN
         # first_nan_frame_after_end = df.index[(still_nan_index & df.index[:]>phase_frame_indices[PointingDatasetBuilder.LAST_GESTURE_FRAME])][-1]
 
         save_logs(log, "WARNING", f"{last_nan_frame_before_start} leading frames were still NaN after forward fill, dropping these.")
-        # df = df.loc[last_nan_frame_before_start+1:, :]
+        # else:
+        #     return 
+        df = df.loc[last_nan_frame_before_start+1:, :]
         # if phase_frame_indices is not None:
         #     for k in phase_frame_indices.keys():
         #         phase_frame_indices[k] = phase_frame_indices[k] - last_nan_frame_before_start
