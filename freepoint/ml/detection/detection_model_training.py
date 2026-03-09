@@ -154,7 +154,7 @@ class LSTMPointingRecognition(nn.Module):
                 case 'bias':
                     nn.init.zeros_(p)
                     p.data[self._hidden_size:2*self._hidden_size].fill_(1.0)
-
+        torch.nn.utils.clip_grad_norm_(self.lstm.parameters(), 1.0)
         self.fc = nn.Linear(self._fcn_width, self._output_channels, device=self.device)
         nn.init.xavier_uniform_(self.fc.weight)
         nn.init.zeros_(self.fc.bias)
@@ -170,7 +170,7 @@ class LSTMPointingRecognition(nn.Module):
                     nn.init.xavier_uniform_(fcn_layer.weight)
                     nn.init.zeros_(fcn_layer.bias)
                     seq.append(fcn_layer)
-            self.fc = nn.Sequential(*seq, self.fc, nn.Sigmoid())
+            self.fc = nn.Sequential(*seq, self.fc)# , nn.Sigmoid()) # Sigmoid shouldn't be used, as cross entropy expects logits and does internal softmax
 
         self._built = True
 
@@ -297,7 +297,7 @@ class TCNPointingRecognition(nn.Module):
         nn.init.xavier_uniform_(decoder2.weight)
         nn.init.zeros_(decoder2.bias)
 
-        self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels)), nn.Sigmoid())
+        self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels)))# , nn.Sigmoid()) # Sigmoid shouldn't be used, as cross entropy expects logits and does internal softmax
         self._built = True
 
     def __init__(self, output_class_sizes, dropout=0.2, device="cuda", **kwargs):

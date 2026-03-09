@@ -40,7 +40,7 @@ annotations <- map_df(data_dirs, function(dir) {
 all_files <- map(data_dirs, ~ list.files(file.path(.x, "AUGMENTED"), full.names = TRUE, pattern = "*.csv")) %>%
   unlist()
 
-
+# This is real slow
 data <- map_df(all_files, function(path) {
   
   df <- read_csv(path) %>% clean_names()

@@ -109,7 +109,7 @@ RAY_CONFIG = {
     "EFRC":           ("CYCLOPS",           (1, 0, 1, 1)),
     "IFRC":           ("SIDE_INDEX_BASE",   (1, 0, 0, 1)),
     "FRC":            ("SIDE_ELBOW",        (1, 1, 0, 1)),
-    "OPTIMAL_TORSO":  (None,                (0, 1, 0, 1)),
+    "OPTIMAL_TORSO":  ("TORSO",             (0, 1, 0, 1)),
     "OPTIMAL_HEAD":   ("HEAD",              (0.5, 1, 0, 1)),
     "OPTIMAL_HAND":   ("SIDE_HAND",         (0, 1, 0.5, 1)),
     "OPTIMAL_FINGER": ("SIDE_INDEX_TIP",    (1, 0.5, 0, 1)),
@@ -159,7 +159,7 @@ def get_landmark_positions(row, landmark_names):
         try:
             x, y, z = row[f'{name} X'], row[f'{name} Y'], row[f'{name} Z']
             if np.isnan(x) or np.isnan(y) or np.isnan(z):
-                positions[name] = None
+                positions[name] = (None, None)
             else:
                 positions[name] = ((x, y, z), colour)
         except KeyError:
