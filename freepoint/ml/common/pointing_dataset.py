@@ -479,10 +479,9 @@ class PointingDatasetBuilder():
                     sw = resampled_windows[j]
                     # we might generate windows that need padding (tailing), as such, we should ensure we trim them to a valid range.
                     sw = sw[sw[:]<last_valid_frame]
-                    # if we are returning the entire trial, we may have dropped NaN frames, in which case we need to remove any indices that have been dropped
-                    if window_size < 1:
-                        valid_indices = np.isin(sw, df.index)
-                        sw = sw[valid_indices]
+                    # we may have dropped NaN frames (either throughout the trial or frames that could not be filled), in which case we need to remove any indices that have been dropped
+                    valid_indices = np.isin(sw, df.index)
+                    sw = sw[valid_indices]
                     generated_windows = generated_windows + 1
                     if sw.shape[0] > 0:
                         if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:

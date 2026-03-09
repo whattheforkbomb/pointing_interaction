@@ -730,7 +730,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
             min_loss = last_vloss[min_loss]
             loss_diff = max_loss - min_loss
             if loss_diff < epsilon:
-                print(f"    | Early Exit, None of the last 5 runs have improved on the best loss by more than {epsilon} (Max: {max_loss:.4f}, Min: {min_loss:.4f}, Diff: {loss_diff}).")
+                print(f"    | Early Exit, None of the last {patience} runs have improved on the best loss by more than {epsilon} (Max: {max_loss:.4f}, Min: {min_loss:.4f}, Diff: {loss_diff}).")
                 break
         # reset, as we only want to report the final validation
         if report_func[0] is not None:

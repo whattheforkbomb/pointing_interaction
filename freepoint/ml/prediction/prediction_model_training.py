@@ -593,7 +593,7 @@ def process_args():
             # empty_model_dir = last_trained_model_dir
             checkpoint_path = None
         else:
-            checkpoint_path = Pathjoin(checkpoint_dir, checkpoint_path[0])
+            checkpoint_path = Path(join(checkpoint_dir, checkpoint_path[0]))
 
     if checkpoint_dir is not None:
         args_file = join(checkpoint_dir, "args.txt")
