@@ -1,6 +1,7 @@
 from pathlib import Path
 import sys
-from os.path import isfile, join, realpath, dirname
+from os.path import isfile, join, realpath, dirname, isdir
+from os import mkdir
 script_root = dirname(dirname(dirname(realpath(__file__))))
 sys.path.insert(1, script_root)
 
@@ -12,12 +13,16 @@ from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from rich.progress import Progress
+import matplotlib.pyplot as plt
 
 from torch.utils.data import DataLoader, SubsetRandomSampler
 from sklearn.ensemble import AdaBoostClassifier, GradientBoostingClassifier, RandomForestClassifier
 from sklearn.model_selection import cross_val_score
+from sklearn.metrics import ConfusionMatrixDisplay
 
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
+from ml.common.core_model_training import load_input_features, pad_tailing, fill_nan
+
 
 # Ada - creates models for misclassified data
 # Gradient/XGBoost - builds trees to fit residuals, uses regularisation to reduce overfitting
@@ -44,69 +49,91 @@ def load_output_features(output_feature_list_paths, classification=False):
             print("Unable to locate output features file")
     return output_features
 
-def pad_tailing(df, expected_sequence_length, index_cadence=1, dtype=np.float32):
-    missing_rows = expected_sequence_length - df.shape[0]
-    if expected_sequence_length < df.shape[0]:
-        print(f"Somehow ended-up with a dataframe rows ({df.shape[0]}) exceeding the expected length ({expected_sequence_length})")
-    if missing_rows == 0:
-        return df
-    missing_index = np.array([df.index[-1]+((i+1)*index_cadence) for i in range(missing_rows)], dtype=int)
-    missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=dtype)
-    missing_rows = pd.DataFrame(missing_rows, columns=df.columns, index=missing_index)
-    df = pd.concat([df, missing_rows], axis=0)
-    return df
+def confusion_matrix(y_true, y_pred, classes):
+    confusion_matrices = []
+    for i in y_true.shape[1]:
+        class_count = len(classes)
+        # cm = np.zeros((class_count, class_count))
+        # for j, k in ((j, k) for j in range(class_count) for k in range(class_count)):
+        #     c_true = classes[i][j]
+        #     c_pred = classes[i][k]
+        #     cm[j,k] = np.sum((y_true[:, i] == c_true) & (y_pred[:, i] == c_pred))
 
-def fill_nan(df, in_features, out_features, expected_trial_length, log, phase_frame_indices):
-    features_in_dataset = [f for f in in_features if f in df]
-    missing_features = list(set(in_features) - set(features_in_dataset))
+        conf_mat = ConfusionMatrixDisplay.from_predictions(
+            y_true[:, i], 
+            y_pred[:, i],
+            labels=[i for i in range(class_count)],
+            display_labels=classes,
+            values_format=".2f",
+            normalize="pred"
+        )
+        confusion_matrices.append(conf_mat)
+    return confusion_matrices
+    
 
-    # Fail if require feature is missing
-    if len(missing_features) > 0:
-        # input_frame = pad(input_frame, 1, missing_features)
-        # print(f"Trial is missing features {log[1]}")
-        # save_logs(log, "ERROR", f"Features are missing: {missing_features}")
-        return None, phase_frame_indices
+# def pad_tailing(df, expected_sequence_length, index_cadence=1, dtype=np.float32):
+#     missing_rows = expected_sequence_length - df.shape[0]
+#     if expected_sequence_length < df.shape[0]:
+#         print(f"Somehow ended-up with a dataframe rows ({df.shape[0]}) exceeding the expected length ({expected_sequence_length})")
+#     if missing_rows == 0:
+#         return df
+#     missing_index = np.array([df.index[-1]+((i+1)*index_cadence) for i in range(missing_rows)], dtype=int)
+#     missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=dtype)
+#     missing_rows = pd.DataFrame(missing_rows, columns=df.columns, index=missing_index)
+#     df = pd.concat([df, missing_rows], axis=0)
+#     return df
+
+# def fill_nan(df, in_features, out_features, expected_trial_length, log, phase_frame_indices):
+#     features_in_dataset = [f for f in in_features if f in df]
+#     missing_features = list(set(in_features) - set(features_in_dataset))
+
+#     # Fail if require feature is missing
+#     if len(missing_features) > 0:
+#         # input_frame = pad(input_frame, 1, missing_features)
+#         # print(f"Trial is missing features {log[1]}")
+#         # save_logs(log, "ERROR", f"Features are missing: {missing_features}")
+#         return None, phase_frame_indices
     
-    # Identify frames containing NaN values and attempt to perform a forward fill
-    nan_index = df[features_in_dataset].isnull()
-    nan_frames = []
-    nan_cols = []
-    if np.any(nan_index):
-        nan_frames = df.index[np.any(nan_index, axis=1)]
-        nan_cols = df[features_in_dataset].columns[nan_index.any()].tolist()
-        df.loc[:, features_in_dataset] = df[features_in_dataset].ffill(axis=0, inplace=False).values
-        # save_logs(log, "WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
+#     # Identify frames containing NaN values and attempt to perform a forward fill
+#     nan_index = df[features_in_dataset].isnull()
+#     nan_frames = []
+#     nan_cols = []
+#     if np.any(nan_index):
+#         nan_frames = df.index[np.any(nan_index, axis=1)]
+#         nan_cols = df[features_in_dataset].columns[nan_index.any()].tolist()
+#         df.loc[:, features_in_dataset] = df[features_in_dataset].ffill(axis=0, inplace=False).values
+#         # save_logs(log, "WARNING", f"Fill Forward Performed - Filled Frames: {nan_frames}, Filled Columns: {nan_cols}")
     
-    still_nan_index = np.any(df[features_in_dataset].isnull().values, axis=1)
-    if np.any(still_nan_index):
-        # We want to check if forward fill failed (first values were NaN), in which case we want to trim those frames
-        nan_frame_count = np.sum(nan_frames)
-        if nan_frame_count > 0:
-            if nan_frame_count == df.shape[0]:
-                # save_logs(log, "ERROR", f"Dropped all frames ({nan_frame_count}) from the data frame as at least one feature is NaN: {df[features_in_dataset].columns[np.all(nan_index, axis=0)]}")
-                return None, phase_frame_indices
+#     still_nan_index = np.any(df[features_in_dataset].isnull().values, axis=1)
+#     if np.any(still_nan_index):
+#         # We want to check if forward fill failed (first values were NaN), in which case we want to trim those frames
+#         nan_frame_count = np.sum(nan_frames)
+#         if nan_frame_count > 0:
+#             if nan_frame_count == df.shape[0]:
+#                 # save_logs(log, "ERROR", f"Dropped all frames ({nan_frame_count}) from the data frame as at least one feature is NaN: {df[features_in_dataset].columns[np.all(nan_index, axis=0)]}")
+#                 return None, phase_frame_indices
         
-        # If the frames within the gesture are not nan, then we can trim the leading NaN frames
-        # if phase_frame_indices is not None:
-        last_nan_frame_before_start = int(df.index[(still_nan_index & df.index[:]<phase_frame_indices[PointingDatasetBuilder.FIRST_GESTURE_FRAME])][-1])
-        # We don't need to check frames after the gesture, as if these are NaN, then frames in the gesture are also NaN
-        # first_nan_frame_after_end = df.index[(still_nan_index & df.index[:]>phase_frame_indices[PointingDatasetBuilder.LAST_GESTURE_FRAME])][-1]
+#         # If the frames within the gesture are not nan, then we can trim the leading NaN frames
+#         # if phase_frame_indices is not None:
+#         last_nan_frame_before_start = int(df.index[(still_nan_index & df.index[:]<phase_frame_indices[PointingDatasetBuilder.FIRST_GESTURE_FRAME])][-1])
+#         # We don't need to check frames after the gesture, as if these are NaN, then frames in the gesture are also NaN
+#         # first_nan_frame_after_end = df.index[(still_nan_index & df.index[:]>phase_frame_indices[PointingDatasetBuilder.LAST_GESTURE_FRAME])][-1]
 
-        # save_logs(log, "WARNING", f"{last_nan_frame_before_start} leading frames were still NaN after forward fill, dropping these.")
-        # else:
-        #     return 
-        df = df.loc[last_nan_frame_before_start+1:, :]
-        # if phase_frame_indices is not None:
-        #     for k in phase_frame_indices.keys():
-        #         phase_frame_indices[k] = phase_frame_indices[k] - last_nan_frame_before_start
+#         # save_logs(log, "WARNING", f"{last_nan_frame_before_start} leading frames were still NaN after forward fill, dropping these.")
+#         # else:
+#         #     return 
+#         df = df.loc[last_nan_frame_before_start+1:, :]
+#         # if phase_frame_indices is not None:
+#         #     for k in phase_frame_indices.keys():
+#         #         phase_frame_indices[k] = phase_frame_indices[k] - last_nan_frame_before_start
     
-    # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
-    # if df.shape[0] < expected_trial_length:
-    #     prepadded_shape = df.shape[0]
-    #     df = pad(df, expected_trial_length)
-    #     save_logs(log, "WARNING", f"Trial data is padded (tail) from {prepadded_shape} to {df.shape}")
+#     # If we are batching we want data to be padded to the same length, e.g. all sequences in the batch must have the same length
+#     # if df.shape[0] < expected_trial_length:
+#     #     prepadded_shape = df.shape[0]
+#     #     df = pad(df, expected_trial_length)
+#     #     save_logs(log, "WARNING", f"Trial data is padded (tail) from {prepadded_shape} to {df.shape}")
     
-    return df, phase_frame_indices
+#     return df, phase_frame_indices
 
 def get_features(dataframe, in_features, out_features, expected_sequence_length, predicted_frames = -1, cadence=1, log=None):
     # shape_logs = []
@@ -192,11 +219,7 @@ parser.add_argument("-c", "--cache_limit",              type=int,               
 args = parser.parse_args()
 
 input_feature_path = args.input_features
-input_features = []
-if isfile(input_feature_path):
-    with open(input_feature_path, 'r') as input_features_file:
-        for line in input_features_file:
-            input_features.append(line.rstrip("\n"))
+input_features = load_input_features(input_feature_path, False)
 if len(input_features) < 1:
     print(f"Not input features found at: {input_feature_path}")
     exit(2)
@@ -205,7 +228,7 @@ output_features = load_output_features(args.output_features, classification=True
 if len(output_features) < 1:
     parser.exit(1, f"Unable to locate output features at given path: {args.output_features}")
 
-if args.export_dir is None:
+if args.export_dir is None or not isdir(args.export_dir):
     print("Export dir not given.")
     parser.print_help()
     exit(1)
@@ -213,7 +236,15 @@ if args.export_dir is None:
 output_features = [x[0] for x in output_features]
 
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-output_path = join(args.export_dir, f"AdaBoost_{timestamp}.pkl")
+
+output_path = join(args.export_dir, f"AdaBoost_{timestamp}")
+if not isdir(output_path):
+    mkdir(output_path)
+model_output_path = join(output_path, "model.pkl")
+metrics_output_path = join(output_path, "metrics")
+if not isdir(metrics_output_path):
+    mkdir(metrics_output_path)
+
 training_data_dir = args.training_data_dir
 cache_limit = args.cache_limit
 resample = 5 # 20Hz
@@ -229,6 +260,7 @@ dataset_builder = PointingDatasetBuilder(
     predicted_frames=1,
     window_size=window_size, 
     cache_limit=cache_limit,
+    # frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
     sample_rate=resample,
     flatten_sequences=True,
     trials=trials
@@ -257,7 +289,7 @@ print(f"dataset found {len(dataset)} windows")
 print("Fetching subsets")
 train_dataloader = DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices))
 train_subset_x = np.zeros((train_indices.shape[0], len(input_features) * window_size))
-train_subset_y = np.zeros((train_indices.shape[0], 1))
+train_subset_y = np.zeros((train_indices.shape[0], 2))
 
 print(train_subset_x.shape, train_subset_y.shape)
 for i, (x, y, size, meta) in enumerate(train_dataloader):
@@ -275,7 +307,7 @@ del train_subset_y
 
 test_dataloader = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))
 test_subset_x = np.zeros((test_indices.shape[0], len(input_features) * window_size))
-test_subset_y = np.zeros((test_indices.shape[0], 1))
+test_subset_y = np.zeros((test_indices.shape[0], 2))
 for i, (x, y, size, meta) in enumerate(test_dataloader):
     # print(f"processing {i}, {x.shape}, {y.shape}")
     test_subset_x[i, :] = x.numpy()[0,...]
@@ -284,8 +316,23 @@ print(test_subset_x.shape, test_subset_y.shape)
 score = ab_classifier_model.score(test_subset_x, test_subset_y.ravel())
 print(f"Model Accuracy = {score}")
 
+
+# y_true = np.zeroslike(test_subset_y)
+y_pred = ab_classifier_model.predict(test_subset_x)
+confusions = confusion_matrix(test_subset_y, y_pred, output_features)
+fig, axes = plt.subplots(ncols=2, nrows=1, figsize=(16,9))
+axis_labels = ["Left Hand", "Right Hand"]
+for i, cm in enumerate(confusions):
+    cm.plot(ax = axes[0, i])
+    axes[0, i].set_title(axis_labels[i])
+
+fig.savefig(join(metrics_output_path, "ConfusionMatrix.png"))
+
+with open(f'{metrics_output_path}_Metrics.txt', 'w') as metrics_file:
+    metrics_file.write(f"Model Accuracy = {score}\n")
+
 # save
-joblib.dump(ab_classifier_model, "model.pkl") 
+joblib.dump(ab_classifier_model, model_output_path) 
 
 # load
-# clf2 = joblib.load("model.pkl")
+# clf2 = joblib.load(model_output_path)
