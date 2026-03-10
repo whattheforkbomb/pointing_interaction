@@ -96,15 +96,16 @@ class Trial:
                 elif line[1] == "OFF":
                     previous_time = dt.datetime.fromisoformat(line[0][:19].replace(".", ":") + line[0][19:]) + dt.timedelta(milliseconds=400)
                     has_target = len(line) > 3
+                    first_target_index = 3 if len(line) > 6 else 2
                     trial = Trial(
                         sequence_start,
                         file_name,
                         start_time,
                         dt.datetime.fromisoformat(line[0][:19].replace(".", ":") + line[0][19:]) + dt.timedelta(milliseconds=400),
-                        int(line[2]) if has_target else None,
-                        int(line[3]) if has_target else None,
-                        int(line[4]) if has_target else None,
-                        int(line[5]) if has_target else None,
+                        int(line[first_target_index]) if has_target else None,
+                        int(line[first_target_index+1]) if has_target else None,
+                        int(line[first_target_index+2]) if has_target else None,
+                        int(line[first_target_index+3]) if has_target else None,
                         isfile(stroop_file)
                     )
                     if last_line_off:

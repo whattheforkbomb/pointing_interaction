@@ -882,6 +882,7 @@ def process_gesture_participant(force, participant_id, participant_path, partici
             name = f"{name[0]}_LEFT"
         
         f_path = join(d_path, C3D_FNAME)
+        
         if not isfile(f_path):
             print(f"Unable to locate markerless pose data at {d_path}")
             f_path = None
@@ -909,7 +910,7 @@ def process_gesture_participant(force, participant_id, participant_path, partici
             participant_metadata_json[DEMOGRAPHICS_KEY] = json.load(questionnaire_file) #, cls=json_serialize)
             # print(participant_metadata_json[DEMOGRAPHICS_KEY])
     else:
-        print(f"Unable to locate demographics at {questionnaire_pth}")
+        console.print(f"[red]Unable to locate demographics at {questionnaire_pth}[/red]")
         extend_errors(participant_metadata_json, "Unable to locate demographics.")
 
     # match participant_metadata_json[DEMOGRAPHICS_KEY]["0_0_hand-dom"]:
@@ -932,7 +933,7 @@ def process_gesture_participant(force, participant_id, participant_path, partici
     mocap_dir_re = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
     mocap_dir = [join(participant_path, d) for d in listdir(participant_path) if isdir(join(participant_path, d)) and mocap_dir_re.match(d) is not None]
     if len(mocap_dir) != 1:
-        print(f"Unable to process {participant_id}, as unable to locate Qualisys mocap data")
+        console.print(f"[red]Unable to process {participant_id}, as unable to locate Qualisys mocap data[/red]")
         extend_errors(participant_metadata_json, f"Unable to locate QTM mocap data within {participant_path}")
     mocap_dir = mocap_dir[0]
     mocap_data = {}
@@ -967,14 +968,25 @@ def process_gesture_participant(force, participant_id, participant_path, partici
         lambda x: x[0]
     ):
         if condition_key not in mocap_data:
-            extend_errors(participant_metadata_json, f"Theia mocap data found but no QTM data available -  {participant_path} - {condition_key[0]}")
+            console.print(f"[red]Theia mocap data found but no QTM data available - {participant_path} - {condition_key}[/red]")
+            extend_errors(participant_metadata_json, f"Theia mocap data found but no QTM data available - {participant_path} - {condition_key}")
             continue
+        theia_data_missing = None
         for con_key, datatype, pth in list(condition_data):
+            if pth is None:
+                theia_data_missing = f"No Theia c3d data could be found - {participant_path} - {condition_key}"
+                extend_errors(participant_metadata_json, theia_data_missing)
+                continue
             if datatype in TRIAL_DATA_PROCESSING:
+                theia_data_missing = None
                 mocap_data[condition_key].append((
                     datatype, 
                     MarkerlessDataReader(pth, datatype, 1000) # It seems a theia update has changed the scale for this to be meters rather than mm :(
                 ))
+        if theia_data_missing is not None:
+            console.print(f"[red]{theia_data_missing}[/red]")
+            del mocap_data[condition_key]
+
 
     # print("Finding target data")
     target_pth = join(mocap_dir, TARGET_FNAME)
@@ -982,9 +994,11 @@ def process_gesture_participant(force, participant_id, participant_path, partici
     if isfile(target_pth):
         target_data = process_target_markers(target_pth)
         if target_data is None:
+            console.print(f"[red]Unable to extract target data from {target_pth}[/red]")
             extend_errors(participant_metadata_json, f"Unable to extract target data from {target_pth}")
             return participant_metadata_json, participant_metadata_csv
     else:
+        console.print(f"[red]Unable to locate target data at {target_pth}[/red]")
         extend_errors(participant_metadata_json, f"Unable to locate target data at {target_pth}")
         return participant_metadata_json, participant_metadata_csv
     
@@ -1015,14 +1029,15 @@ def process_gesture_participant(force, participant_id, participant_path, partici
             ERRORS_KEY: []
         }
         print(f"processing {participant_id} - {condition_key}")
-        if condition_key in participant_recordings:
+        if condition_key in participant_recordings.keys():
             if condition_key not in mocap_data:
+                console.print(f"\n[red]Unable to locate {condition_key} mocap data[/red]")
                 extend_errors(condition_metadata, f"Unable to locate {condition_key} mocap data")
                 continue
 
             trial_idx = 0
             trial_logs_pth = participant_recordings[condition_key][0]
-            # print("Loading trial logs")
+            # print(f"Loading trial logs - {trial_logs_pth}")
             trials = Trial.load_trials_from_LED_activation_logs(trial_logs_pth)
             timestamp = participant_recordings[condition_key][1]
             # print(trials)
@@ -1046,8 +1061,8 @@ def process_gesture_participant(force, participant_id, participant_path, partici
             tailing_trials_to_skip = 0
             first_event_idx = 0
             if event_count_diff != 0: # A complete recording should contain 10 trials.
-                print(f"Unable to sync recorded data to LED events due to size mismatch (Captured: {len(led_events)}, Expected: 10, Diff: {event_count_diff}).")
-                print(f"First Event in capture: {first_capture_event}, First LED activation: {trials[trial_idx].start_time}")
+                console.print(f"\n[yellow]Unable to sync recorded data to LED events due to size mismatch (Captured: {len(led_events)}, Expected: 10, Diff: {event_count_diff}).[/yellow]")
+                console.print(f"[yellow]First Event in capture: {first_capture_event}, First LED activation: {trials[trial_idx].start_time}[/yellow]")
                 m_sync_provided = False
                 if manual_sync is not None:
                     manual_sync_keys = (condition_key, "RECORDING_LOG_SYNC")
@@ -1056,35 +1071,57 @@ def process_gesture_participant(force, participant_id, participant_path, partici
                         m_sync_provided = True
 
                 if not m_sync_provided:
+                    console.print(f"\n[red]Missing LED events {condition_key} (events: {len(led_events)}), but no manual sync provided.[/red]")
                     extend_errors(condition_metadata, f"Missing LED events {condition_key} (events: {len(led_events)})")
                     continue 
 
-            # iterate through the trials, grabbing data based on the trial duration, and then grabbing frames from that tsv
-            if manual_sync is not None and condition_key in manual_sync and "PREVIOUS_RECORDING_MISSING" in manual_sync[condition_key]:
-                trial_idx += 10
-
             # print("Extracting trials from file")
-            for _ in range(10 if len(led_events) > 10 else len(led_events)):
+            skipped = []
+            for _ in range(first_event_idx, 10 if len(led_events) >= 10 else len(led_events)+first_event_idx):
                 # TODO: Check that the timestamps make sense
                 print(f"Processing {participant_id} - {condition_key} - {trial_idx}")
+                trial_path = join(participant_output_path, f"{condition_key}_data_{trial_idx}.csv")
+                
+                old_metadata = participant_metadata.get("Conditions", {}).get(condition_key, {}).get("Trials", {}).get(str(trial_idx), {}).copy()
+                trial_metadata = trials[trial_idx].get_metadata()
+                
+                if isfile(trial_path) and not force:
+                    condition_metadata[TRIALS_KEY][str(trial_idx)] = old_metadata.copy()
+                    # print("Skipping, as trial already processed and '--force' not enabled.")
+                    skipped.append(trial_idx)
+                    trial_idx = trial_idx+1
+                    continue
+
+                # print("Trial not previously processed, or --force given")
                 previous_offset = trials[trial_idx].end_offset
                 # print(previous_offset)
                 capture_frame = int(led_events[(trial_idx-first_event_idx) % 10][1])
                 # print(capture_frame)
                 # print(markers_df)
+                # print(f"Deriving indices - {capture_frame} - {capture_frame + 450} - {markers_df["Frame"].shape}")
                 indices = ((markers_df["Frame"] < capture_frame + 450), (markers_df["Frame"] >= capture_frame - 0))
                 # print(indices)
-                # print(capture_frame, capture_frame - 25 , capture_frame + 50)
                 # print(led_events)
                 # print(indices)
+                # print(f"Getting valid indices")
                 indices = indices[0] & indices[1]
-                # print(indices)
+
+                # print(trials[trial_idx])
+                # print(start_time)
+                # print(trials[trial_idx].start_offset)
+                # print(trials[trial_idx].end_offset)
+                # print(type(start_time))
                 trial_data = []
                 data_alignment_error = False
-                # print(f"{trial_idx} - Start Offset: {trials[trial_idx].start_offset+start_time}({trials[trial_idx].start_offset}s), End Offset: {trials[trial_idx].end_offset+start_time}({trials[trial_idx].end_offset}s)")
+                # print(type(trials[trial_idx].start_offset))
+                # print(type(trials[trial_idx].end_offset))
+                # print(start_time+trials[trial_idx].start_offset)
+                # print(start_time+trials[trial_idx].end_offset)
+                # print(f"Fetching data {trial_idx} - Start Offset: {trials[trial_idx].start_offset+start_time}({trials[trial_idx].start_offset}s), End Offset: {trials[trial_idx].end_offset+start_time}({trials[trial_idx].end_offset}s)")
                 for key, metadata in mocap_data[condition_key]:
                     # print(f"Checking {key} - {metadata}")
                     if metadata.data is None:
+                        # print("Retrieving data")
                         metadata.fetch_metadata()
                         metadata.fetch_data()
                     if key != "StartEvent" and metadata is not None and metadata.data is not None:
@@ -1093,9 +1130,10 @@ def process_gesture_participant(force, participant_id, participant_path, partici
                             df = metadata.data.loc[indices].copy()
                         except Exception:
                             # print(f"Unable to get slice: {key}, {indices}, {df}")
-                            # print(df.index, indices.index)
-                            extend_errors(condition_metadata, f"Unable to read {key} data")
+                            console.print(f"\n[red]{key} data does not have frames for current trial {trial_idx} - {participant_id} - {condition_key}[/red]")
+                            extend_errors(condition_metadata, f"{key} data does not have frames for current trial {trial_idx}a")
                             data_alignment_error = True
+                            break
                         df = df.reset_index(drop=True)
                         trial_data.append((key, df)) 
                         # trial_data[key] = trial_data[key].sort_index()
@@ -1104,8 +1142,8 @@ def process_gesture_participant(force, participant_id, participant_path, partici
 
                 if data_alignment_error:
                     # print("Unable to align data")
+                    console.print(f"\n[red]Unable to align mocap data - {key}[/red]")
                     extend_errors(condition_metadata, f"Unable to align mocap data.")
-                    trial_idx = trial_idx + (10 - trial_idx % 10)
                     break
 
                 trial_targets = {}
@@ -1137,14 +1175,12 @@ def process_gesture_participant(force, participant_id, participant_path, partici
                 else:
                     trial_targets["ACTIVE"] = "99999"
                 
-                old_metadata = participant_metadata.get("Conditions", {}).get(condition_key, {}).get("Trials", {}).get(str(trial_idx), {}).copy()
-                trial_metadata = trials[trial_idx].get_metadata()
-
                 # print("Computed Targets")
                 with open(join(participant_output_path, f"{condition_key}_TARGETS_{trial_idx}.json"), "w") as targets_file:
                     # print(targets_file.name)
                     json.dump({ k: v if k == "ACTIVE" else v.json_data() for k, v in trial_targets.items() }, targets_file)
 
+                # print("Computing hand motion")
                 motion_df = get_hand_motion(trial_data, indices)
 
                 # Concat the data for the current trial
@@ -1179,16 +1215,21 @@ def process_gesture_participant(force, participant_id, participant_path, partici
                     estimated_windows = old_metadata["ESTIMATED_GESTURE_WINDOWS"]
 
                 if active_target_id is not None:
+                    # print(f"Getting Target Info - {active_target_id}")
                     active_target = trial_targets[active_target_id]
                     (target_row_name, target_col_name, target_name) = Target.get_target_label(str(active_target.row), str(active_target.column))
                 else:
+                    # print(f"Skipping target, as none in logs")
                     active_target = None
                     target_row_name = "NA"
                     target_col_name = "NA"
                     target_name = "NA"
 
-                gesture_start_delay = estimated_windows.get(hand, {}).get("START", [-1])[0]
-                gesture_duration = -1 if gesture_start_delay == -1 else estimated_windows.get(hand, {}).get("END", [-1])[0] - gesture_start_delay
+                # print(f"estimating gesture frames - {estimated_windows}")
+                g_start = estimated_windows.get(hand, {}).get("START", [-1])
+                g_end = estimated_windows.get(hand, {}).get("END", [-1])
+                gesture_start_delay = g_start[0] if len(g_start) > 0 else -1
+                gesture_duration = -1 if gesture_start_delay == -1 else (g_end[0] - gesture_start_delay if len(g_end) > 0 else 0)
                 if gesture_duration > 0:
                     gesture_duration = gesture_duration * 100
                 if gesture_start_delay > 0:
@@ -1197,6 +1238,7 @@ def process_gesture_participant(force, participant_id, participant_path, partici
                 is_dom_hand = "NA"
                 # print(f"Estimated gesture - start: {gesture_start_delay}, length: {gesture_duration}\n{estimated_windows}")
                 
+                # print("checking if manual gesture frame labelling performed")
                 if "GESTURE" in old_metadata:
                     trial_metadata["GESTURE"] = old_metadata["GESTURE"]
                     if "START" in old_metadata["GESTURE"] and "END" in old_metadata["GESTURE"]:
@@ -1240,26 +1282,24 @@ def process_gesture_participant(force, participant_id, participant_path, partici
                 )
 
                 # print("Saving data")
-                trial_path = join(participant_output_path, f"{condition_key}_data_{trial_idx}.csv")
                 trial_metadata["Trial Path"] = join(".", participant_id, f"{condition_key}_data_{trial_idx}.csv")
                 # print(trial_path, trial_metadata["Trial Path"])
+                trial_path = join(participant_output_path, f"{condition_key}_data_{trial_idx}.csv")
                 if not isfile(trial_path) or force:
                     # print("Saving aggregated trial")
                     trials[trial_idx].data["FULL"].to_csv(trial_path, index=True, index_label="index")
-                else:
-                    print("Skipping, as trial already processed and '--force' not enabled.")
                 condition_metadata[TRIALS_KEY][str(trial_idx)] = trial_metadata.copy()
                 trial_idx += 1
 
-            if tailing_trials_to_skip > 0:
-                trial_idx += tailing_trials_to_skip
-            
+            if len(skipped) > 0:
+                console.print(f"\n[yellow]Skipping the following trials for {participant_id} - {condition_key} as already processed and --force not provided[/yellow] - {skipped}")
+
             condition_metadata["Trial Count"] = len(condition_metadata[TRIALS_KEY])
             participant_metadata_json[CONDITION_ORDER_KEY].append((timestamp, condition_key))
 
             del participant_recordings[condition_key]
         else:
-            print(f"condition key: {condition_key} - recordings: {list(participant_recordings.keys())}")
+            console.print(f"\n[red]condition key: {condition_key} - Unable to locate data at: {list(participant_recordings.keys())}[/red]")
             extend_errors(condition_metadata, f"Unable to locate data at: {join(participant_path, condition_key)}...")
 
         participant_metadata_json[CONDITIONS_KEY][condition_key] = condition_metadata.copy()
@@ -1273,6 +1313,7 @@ def process_gesture_participants(force, participant_id, participant_path, partic
         trial_metadata, trial_metadata_csv = process_gesture_participant(force, participant_id, participant_path, participant_metadata)
         queue.put((participant_id, trial_metadata, trial_metadata_csv, f"Completed trials for participant {participant_id}"))
     except Exception as e:
+        console.print(f"\n[red]Failed to process '{participant_id}' - {e.with_traceback()}[/red]")
         queue.put((participant_id, None, None, f"Error processing trial for participant {participant_id}: {e.with_traceback()}"))
 
 
@@ -1429,7 +1470,7 @@ with ThreadPoolExecutor(max_workers=4) as executor:
             while not completion_queue.empty():
                 participant_id, participant_metadata_json, participant_metadata_csv, msg = completion_queue.get()
                 
-                print(f"{participant_id} Processed")
+                console.print(f"[green]{participant_id} Processed[/green]")
 
                 # participant_metadata_csv = None
                 # print(participant_gesture_metadata)
@@ -1441,7 +1482,7 @@ with ThreadPoolExecutor(max_workers=4) as executor:
                         "ID": participant_id,
                         "ConditionOrder": [],
                         "Conditions": [],
-                        "ProcessingNotes": f"Unable to process participant data: {msg}"
+                        "ProcessingNotes": msg
                     }
                 
                 #  Write a file covering the stats for excluded trials, coverage, etc...
