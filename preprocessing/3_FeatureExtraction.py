@@ -355,7 +355,7 @@ class TrialMetadata():
             metadata_row["SUB_TARGET_COL"],
             metadata_row["SUB_TARGET_ROW"] + (metadata_row["SUB_TARGET_COL"]*3)
         ]
-        self.active_target_str = f"({self.target[0]}{self.target[1]})[{self.sub_target[-1]}]"
+        self.active_target_str = "NA" if self.target[-1] == "NA" else f"({self.target[0]}{self.target[1]})[{self.sub_target[-1]}]"
 
         # Pointing Phases
 #           - Start[beginning]: GESTURE_START_DELAY_MS / 10
@@ -377,7 +377,7 @@ class TrialMetadata():
         
         self.augmented_fname = f"{self.participant}_{self.condition[-1]}_{self.idx}.csv" if not mirror else f"{self.participant}_{self.condition[-1]}_{self.idx}_mirror.csv"
         self.trial_annotations = {
-            "Target": f"{self.target[0]}{self.target[1]}{self.sub_target[0]}{self.sub_target[1]}{self.sub_target[2]}",
+            "Target": "NA" if self.target[-1] == "NA" else f"{self.target[0]}{self.target[1]}{self.sub_target[0]}{self.sub_target[1]}{self.sub_target[2]}",
             "Behaviour": [self.orientation, self.pose, self.finger],
             "Gesture Hand": self.hand,
             # "Dominant Hand": self.hand if self.is_dominant_hand else self.non_pointing_hand,
@@ -953,6 +953,8 @@ class TrialAugmenter():
         for behaviour_key, behaviour in [("GESTURE_ORIENTATION", metadata.orientation), ("ARM_POSE", metadata.pose), ("FINGER_INCORPORATION", metadata.finger), ("HAND", metadata.hand)]:
             if behaviour_key not in augmented_trial or force_augmentation:
                 behaviour_series = pd.Series(data=["NULL" for i in range(behaviour_df.shape[0])], index=behaviour_df.index.copy(), dtype=str)
+                gesture_start = metadata.pointing_hold[0] if len(metadata.pointing_hold) > 0 else metadata.gesture_start[0]
+                gesture_end = metadata.pointing_hold[1] if len(metadata.pointing_hold) > 1 else metadata.gesture_start[0]
                 behaviour_series[((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))] = behaviour
                 behaviour_df[behaviour_key] = behaviour_series
                 if behaviour_key in augmented_trial:
