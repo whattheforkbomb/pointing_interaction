@@ -313,7 +313,7 @@ class TrialVisualiser:
             self.controls[f"{opposite}_SELECT"].label.set_text(opposite)
 
             if "GESTURE" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]:
-                self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] = { "HAND": side, "FLAGS": {} }
+                self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] = { "HAND": side if self.condition[1] != "BOTH" else "BOTH", "FLAGS": {} }
             
             if self.is_pointing:
                 if "START" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] or len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"]) < 2:
@@ -332,13 +332,13 @@ class TrialVisualiser:
 
     def process_pointing_window_change(self, side, ballistic_idx, start, end):
         hand = side
-        opposite = "RIGHT" if hand == "LEFT" else "LEFT"
+        opposite = "LEFT" if hand == "RIGHT" else "RIGHT"
         if "GESTURE" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]:
             self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] = {"FLAGS": {}, "START": [], "END": [], "HOLD": []}
         start_changed = start != self.ballistic_ranges[side][ballistic_idx][0]
         end_changed = end != self.ballistic_ranges[side][ballistic_idx][1]
         if self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"].get("HAND", None) != hand:
-            self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HAND"] = hand
+            self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HAND"] = hand if self.condition[1] != "BOTH" else "BOTH"
             self.controls[f"{hand}_SELECT"].label.set_text(f"{hand} - SELECTED")
             self.controls[f"{opposite}_SELECT"].label.set_text(opposite)
 
