@@ -31,7 +31,8 @@ class TrialVisualiser:
     def __init__(self, match_participant_perspective = False, fig_size = (16,9),
                  width=1000, depth=1000, height=1000,
                  width_offset=None, depth_offset=None, height_offset=None, render_all=False,
-                 condition_levels=(["ACCURATE", "CASUAL"], ["FOCUSED", "DISTRACTED"])
+                 condition_levels=(["ACCURATE", "CASUAL"], ["FOCUSED", "DISTRACTED"]),
+                 is_pointing=False
                 ):
         self.condition_levels = condition_levels
         self.width = width
@@ -49,6 +50,7 @@ class TrialVisualiser:
         self.ax.set_xlim(-self.depth, self.depth)
         self.ax.set_ylim(-self.width, self.width)
         self.ax.set_zlim(500, (self.height*2) - 500)
+        self.is_pointing = is_pointing
         self.plots = {}
 
     def plot_target_positions(self):
@@ -65,6 +67,13 @@ class TrialVisualiser:
                     plot.remove()
 
         self.active_target_id = self.trials[self.condition][self.trial_idx]["TARGETS"]["ACTIVE"]
+        if self.active_target_id is None or self.active_target_id == "99999":
+            self.ax.set_xlim(-self.depth, self.depth)
+            self.ax.set_ylim(-self.width, self.width)
+            head = self.trials[self.condition][self.trial_idx]["FULL"].loc[self.frame, "head Z"] if "head Z" in self.trials[self.condition][self.trial_idx]["FULL"] else 1500
+            self.ax.set_zlim(head-(self.height + self.height_offset), head+(self.height + self.height_offset))
+            self.ax.view_init(azim=170, elev=10)
+            return
         active_target_key =  self.active_target_id
         self.active_target = self.trials[self.condition][self.trial_idx]["TARGETS"][active_target_key[:4]]
 
@@ -173,25 +182,26 @@ class TrialVisualiser:
 
         gesture_side = self.trials[self.condition][self.trial_idx]["P_WINDOWS"].get("GESTURE", {}).get("HAND", None)
         # print(f"Gesture Side: {gesture_side} - {self.trials[self.condition][self.trial_idx]['P_WINDOWS']}")
-        for marker_label, side in [("LH_LIndexTip", "LEFT"), ("RH_RIndexTip", "RIGHT")]:
-            if (gesture_side == side or gesture_side is None) and f"{marker_label} X" in joint_frame:
-                fingertip = joint_frame[[f"{marker_label} {axis}" for axis in ["X", "Y", "Z"]]].values
-                head = joint_frame[[f"head {axis}" for axis in ["X", "Y", "Z"]]].values
-                direction = fingertip - head
-                direction_mag = np.linalg.norm(direction)
-                direction = direction / direction_mag
+        if self.is_pointing:
+            for marker_label, side in [("LH_LIndexTip", "LEFT"), ("RH_RIndexTip", "RIGHT")]:
+                if (gesture_side == side or gesture_side is None) and f"{marker_label} X" in joint_frame:
+                    fingertip = joint_frame[[f"{marker_label} {axis}" for axis in ["X", "Y", "Z"]]].values
+                    head = joint_frame[[f"head {axis}" for axis in ["X", "Y", "Z"]]].values
+                    direction = fingertip - head
+                    direction_mag = np.linalg.norm(direction)
+                    direction = direction / direction_mag
 
-                direction = head + (direction * 2000)
+                    direction = head + (direction * 2000)
 
-                if f"{marker_label}_HFRC_VECTOR" not in self.plots[prefix]:
-                    ray_plot = self.ax.plot([head[0], direction[0]], [head[1], direction[1]], [head[2], direction[2]], color="blue", linestyle="dashed", zorder=80)
-                    self.plots[prefix][f"{marker_label}_HFRC_VECTOR"] = ray_plot[0]
-                else:
-                    self.plots[prefix][f"{marker_label}_HFRC_VECTOR"].set_data(
-                        [head[0], direction[0]], 
-                        [head[1], direction[1]]
-                    )
-                    self.plots[prefix][f"{marker_label}_HFRC_VECTOR"].set_3d_properties([head[2], direction[2]])
+                    if f"{marker_label}_HFRC_VECTOR" not in self.plots[prefix]:
+                        ray_plot = self.ax.plot([head[0], direction[0]], [head[1], direction[1]], [head[2], direction[2]], color="blue", linestyle="dashed", zorder=80)
+                        self.plots[prefix][f"{marker_label}_HFRC_VECTOR"] = ray_plot[0]
+                    else:
+                        self.plots[prefix][f"{marker_label}_HFRC_VECTOR"].set_data(
+                            [head[0], direction[0]], 
+                            [head[1], direction[1]]
+                        )
+                        self.plots[prefix][f"{marker_label}_HFRC_VECTOR"].set_3d_properties([head[2], direction[2]])
 
         if "TORSO_NORMAL" in self.plots[prefix]:
             self.plots[prefix]["TORSO_NORMAL"].remove()
@@ -304,12 +314,21 @@ class TrialVisualiser:
 
             if "GESTURE" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]:
                 self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] = { "HAND": side, "FLAGS": {} }
-            if "START" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] or len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"]) < 2:
-                self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["START"]
-            if "HOLD" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] or len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"]) < 2:
-                self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["HOLD"]
-            if "END" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] or len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["END"]) < 2:
-                self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["END"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["END"]
+            
+            if self.is_pointing:
+                if "START" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] or len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"]) < 2:
+                    self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["START"]
+                if "HOLD" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] or len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"]) < 2:
+                    self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["HOLD"]
+                if "END" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] or len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["END"]) < 2:
+                    self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["END"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["END"]
+            else:
+                if "START" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] or len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"]) < 1:
+                    self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["START"]
+                if "HOLD" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]:
+                    self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"] = []
+                if "END" not in self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"] or len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["END"]) < 1:
+                    self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["END"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["END"]
 
     def process_pointing_window_change(self, side, ballistic_idx, start, end):
         hand = side
@@ -323,26 +342,31 @@ class TrialVisualiser:
             self.controls[f"{hand}_SELECT"].label.set_text(f"{hand} - SELECTED")
             self.controls[f"{opposite}_SELECT"].label.set_text(opposite)
 
-        if ballistic_idx == 0:
-            self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"] = [start, end]
-            hold_end = end + 1
-            if len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"]) > 0:
-                hold_end = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"][-1] 
-            elif len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side].get("END", [])) > 0:
-                hold_end = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["END"][0]
-            self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"] = [end, hold_end]
-            if len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"].get("END", [])) < 1 and len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"].get("END", [])) == 2:
-                self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["END"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["END"].copy()
+        if self.is_pointing:
+            if ballistic_idx == 0:
+                self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"] = [start, end]
+                hold_end = end + 1
+                if len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"]) > 0:
+                    hold_end = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"][-1] 
+                elif len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side].get("END", [])) > 0:
+                    hold_end = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["END"][0]
+                self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"] = [end, hold_end]
+                if len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"].get("END", [])) < 1 and len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"].get("END", [])) == 2:
+                    self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["END"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["END"].copy()
+            else:
+                if len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"].get("START", [])) < 1 and len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"].get("START", [])) == 2:
+                    self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["START"].copy()
+                hold_start = start - 1
+                if len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"]) > 0:
+                    hold_start = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"][0] 
+                elif len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side].get("START", [])) > 0:
+                    hold_start = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["START"][-1]
+                self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"] = [hold_start, start]
+                self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["END"] = [start, end]
         else:
-            if len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"].get("START", [])) < 1 and len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"].get("START", [])) == 2:
-                self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"] = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["START"].copy()
-            hold_start = start - 1
-            if len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"]) > 0:
-                hold_start = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"][0] 
-            elif len(self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side].get("START", [])) > 0:
-                hold_start = self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["ESTIMATED_GESTURE_WINDOWS"][side]["START"][-1]
-            self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["HOLD"] = [hold_start, start]
-            self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["END"] = [start, end]
+            self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["START"] = [start]
+            self.trials[self.condition][self.trial_idx]["P_WINDOWS"]["GESTURE"]["END"] = [end]
+            
         self.overriden = True
         self.ballistic_ranges[side][ballistic_idx] = (start, end)
         frame = start if start_changed else (end if end_changed else self.frame)
@@ -409,8 +433,9 @@ class TrialVisualiser:
                     if not self.render_all:
                         self.controls[f"{label}_START_RANGE"] = RangeSlider(self.plots[prefix]["START"], "Ballistic 0", 0, frame_count-1, valstep=1)
                         self.controls[f"{label}_START_RANGE"].on_changed(lambda vals, side=label: self.process_pointing_window_change(side, 0, vals[0], vals[1]))
-                        self.controls[f"{label}_END_RANGE"] = RangeSlider(self.plots[prefix]["END"], "Ballistic 1", 0, frame_count-1, valstep=1)
-                        self.controls[f"{label}_END_RANGE"].on_changed(lambda vals, side=label: self.process_pointing_window_change(side, 1, vals[0], vals[1]))
+                        if self.is_pointing:
+                            self.controls[f"{label}_END_RANGE"] = RangeSlider(self.plots[prefix]["END"], "Ballistic 1", 0, frame_count-1, valstep=1)
+                            self.controls[f"{label}_END_RANGE"].on_changed(lambda vals, side=label: self.process_pointing_window_change(side, 1, vals[0], vals[1]))
                 if new_trial:
                     label_text = f"{label} - SELECTED" if self.trials[self.condition][self.trial_idx]["P_WINDOWS"].get("GESTURE", {}).get("HAND", None) == label else label
                     self.controls[f"{label}_SELECT"].label.set_text(label_text)
@@ -421,39 +446,48 @@ class TrialVisualiser:
                             self.plots[prefix][f"{label}_{motion}_MEAN"] = self.plots[prefix]["AX"].plot(smoothed, color="black", linestyle="dashed", label="MEAN", zorder=200)
                             
                             plot_phases = False
-                            if ("START" in windows[label] and "END" in windows[label]) and (len(windows[label]["START"]) == 2 and len(windows[label]["END"]) == 2):
+                            if self.is_pointing and ("START" in windows[label] and "END" in windows[label]) and (len(windows[label]["START"]) == 2 and len(windows[label]["END"]) == 2) :
                                 ballistic_0 = (windows[label]["START"][0], windows[label]["START"][1])
                                 ballistic_1 = (windows[label]["END"][0], windows[label]["END"][1])
+                                plot_phases = True
+                            elif not self.is_pointing and ("START" in windows[label] and "END" in windows[label]) and (len(windows[label]["START"]) == 1 and len(windows[label]["END"]) == 1):
+                                ballistic_0 = (windows[label]["START"][0], windows[label]["END"][0])
+                                ballistic_1 = (0, frame_count)
                                 plot_phases = True
                             else:
                                 ballistic_0 = (0, frame_count)
                                 ballistic_1 = (0, frame_count)
 
-                            if gesture_side == label:
+                            if self.is_pointing and gesture_side == label:
                                 if len(gesture["START"]) > 1:
                                     ballistic_0 = (gesture["START"][0], gesture["START"][1])
                                 if len(gesture["END"]) > 1:
                                     ballistic_1 = (gesture["END"][0], gesture["END"][1])
                                 plot_phases = True
+                            elif not self.is_pointing and gesture_side == label:
+                                if len(gesture["START"]) == 1 and len(gesture["END"]) == 1:
+                                    ballistic_0 = (gesture["START"][0], gesture["END"][0])
 
                             if plot_phases:
                                 self.plots[prefix]["BALLISTIC_0"] = self.plots[prefix]["AX"].axvspan(ballistic_0[0], ballistic_0[1], facecolor='firebrick', alpha=0.5)
                                 self.plots[prefix][f"EDGE START-0"] = self.plots[prefix]["AX"].axvline(ballistic_0[0], linestyle="-", color='cyan')
                                 self.plots[prefix][f"EDGE START-1"] = self.plots[prefix]["AX"].axvline(ballistic_0[1], linestyle="-", color='cyan')
-                                self.plots[prefix]["HOLD"] = self.plots[prefix]["AX"].axvspan(ballistic_0[1], ballistic_1[0], facecolor='greenyellow', alpha=0.5)
-                                self.plots[prefix]["BALLISTIC_1"] = self.plots[prefix]["AX"].axvspan(ballistic_1[0], ballistic_1[1], facecolor='lightsteelblue', alpha=0.5)
-                                self.plots[prefix][f"EDGE END-0"] = self.plots[prefix]["AX"].axvline(ballistic_1[0], linestyle="-", color='purple')
-                                self.plots[prefix][f"EDGE END-1"] = self.plots[prefix]["AX"].axvline(ballistic_1[1], linestyle="-", color='purple')
+                                if self.is_pointing:
+                                    self.plots[prefix]["HOLD"] = self.plots[prefix]["AX"].axvspan(ballistic_0[1], ballistic_1[0], facecolor='greenyellow', alpha=0.5)
+                                    self.plots[prefix]["BALLISTIC_1"] = self.plots[prefix]["AX"].axvspan(ballistic_1[0], ballistic_1[1], facecolor='lightsteelblue', alpha=0.5)
+                                    self.plots[prefix][f"EDGE END-0"] = self.plots[prefix]["AX"].axvline(ballistic_1[0], linestyle="-", color='purple')
+                                    self.plots[prefix][f"EDGE END-1"] = self.plots[prefix]["AX"].axvline(ballistic_1[1], linestyle="-", color='purple')
                             
                             self.ballistic_ranges[label][0] = ballistic_0
                             self.ballistic_ranges[label][1] = ballistic_1
                             if not self.render_all:
                                 self.controls[f"{label}_START_RANGE"].eventson = False
-                                self.controls[f"{label}_END_RANGE"].eventson = False
                                 self.controls[f"{label}_START_RANGE"].set_val(ballistic_0)
-                                self.controls[f"{label}_END_RANGE"].set_val(ballistic_1)
                                 self.controls[f"{label}_START_RANGE"].eventson = True
-                                self.controls[f"{label}_END_RANGE"].eventson = True
+                                if self.is_pointing:
+                                    self.controls[f"{label}_END_RANGE"].eventson = False
+                                    self.controls[f"{label}_END_RANGE"].set_val(ballistic_1)
+                                    self.controls[f"{label}_END_RANGE"].eventson = True
                     self.plots[prefix]["AX"].set_xbound(0, self.trials[self.condition][self.trial_idx]["FULL"].shape[0])
                     self.plots[prefix]["AX"].set_ybound(-1, 3)
                     
@@ -464,10 +498,14 @@ class TrialVisualiser:
     # Bind to radio buttons + button
     def update_condition(self, accuracy, distraction, trial = 0, frame = None, previous_trial = None):
         self.condition = (accuracy, distraction)
+        if self.condition not in self.trials:
+            print(f"{self.condition} not a valid compound condition")
+            return None
         if not self.animated:
             self.trial_slider.valmax = len(self.trials[self.condition]) - 1
             self.trial_slider.valstep = range(len(self.trials[self.condition]))
             self.trial_slider.ax.set_xlim(self.trial_slider.valmin, self.trial_slider.valmax)
+
         self.override(None)
         self.update_trial(trial, frame, previous_trial)
         return None
@@ -484,20 +522,39 @@ class TrialVisualiser:
                 "HOLD": left.get("HOLD", []),
                 "END": left.get("END", [])
             }
-            if len(gesture["START"]) < 2 or len(gesture["HOLD"]) < 2 or len(gesture["END"]) < 2:
-                gesture["START"] = right.get("START", [])
-                gesture["HOLD"] = right.get("HOLD", [])
-                gesture["END"] = right.get("END", [])
-                gesture["HAND"] = "RIGHT"
-            elif len(right.get("START", [])) == 2 or len(right.get("HOLD", [])) == 2 or len(right.get("END", [])) == 2:
-                gesture["START"] = []
-                gesture["HOLD"] = []
-                gesture["END"] = []
-            
-            if len(gesture["START"]) == 2 or len(gesture["HOLD"]) == 2 or len(gesture["END"]) == 2:
-                print(f"Defaulting the gesture metadata to the estimated values as no gesture defined while a suitable estimation exists. | {self.condition} {previous_trial} {gesture['HAND']}")
-                self.trials[self.condition][previous_trial]["P_WINDOWS"]["GESTURE"] = gesture.copy()
-                self.overriden = True
+            if self.is_pointing:
+                if len(gesture["START"]) < 2 or len(gesture["HOLD"]) < 2 or len(gesture["END"]) < 2:
+                    gesture["START"] = right.get("START", [])
+                    gesture["HOLD"] = right.get("HOLD", [])
+                    gesture["END"] = right.get("END", [])
+                    gesture["HAND"] = "RIGHT"
+                # Do not default if valid options in both hands
+                elif len(right.get("START", [])) == 2 or len(right.get("HOLD", [])) == 2 or len(right.get("END", [])) == 2:
+                    gesture["START"] = []
+                    gesture["HOLD"] = []
+                    gesture["END"] = []
+                
+                if len(gesture["START"]) == 2 or len(gesture["HOLD"]) == 2 or len(gesture["END"]) == 2:
+                    print(f"Defaulting the gesture metadata to the estimated values as no gesture defined while a suitable estimation exists. | {self.condition} {previous_trial} {gesture['HAND']}")
+                    self.trials[self.condition][previous_trial]["P_WINDOWS"]["GESTURE"] = gesture.copy()
+                    self.overriden = True
+            else:
+                if len(gesture["START"]) < 1 or len(gesture["END"]) < 1:
+                    gesture["START"] = right.get("START", [])
+                    gesture["HOLD"] = right.get("HOLD", [])
+                    gesture["END"] = right.get("END", [])
+                    gesture["HAND"] = "RIGHT"
+                # Do not default if valid options in both hands
+                elif len(right.get("START", [])) == 1 or len(right.get("END", [])) == 1:
+                    gesture["START"] = []
+                    gesture["HOLD"] = []
+                    gesture["END"] = []
+                
+                if len(gesture["START"]) == 1 or len(gesture["END"]) == 1:
+                    print(f"Defaulting the gesture metadata to the estimated values as no gesture defined while a suitable estimation exists. | {self.condition} {previous_trial} {gesture['HAND']}")
+                    self.trials[self.condition][previous_trial]["P_WINDOWS"]["GESTURE"] = gesture.copy()
+                    self.overriden = True
+
 
 
     def update_trial(self, i, frame = None, previous_trial = None):
@@ -586,7 +643,7 @@ class TrialVisualiser:
             self.frame_slider = None
 
 
-        trial_axes = self.fig.add_axes([0.05, 0.15, 0.4, 0.01])
+        trial_axes = self.fig.add_axes([0.05, 0.4, 0.4, 0.01])
         self.trial_slider = Slider(
             ax=trial_axes,
             label='Trial',
@@ -595,23 +652,23 @@ class TrialVisualiser:
             valstep=range(trial_count),
             valinit=0
         )
-        previous_trial_axes = self.fig.add_axes([0.05, 0.075, 0.1, 0.05])
+        previous_trial_axes = self.fig.add_axes([0.05, 0.325, 0.1, 0.05])
         self.previous_trial_button = Button(previous_trial_axes, "prev_trial")
         self.previous_trial_button.on_clicked(lambda _: self.update_trial(self.trial_idx-1, previous_trial=self.trial_idx) if self.trial_idx > 0 else None)
-        next_trial_axes = self.fig.add_axes([0.35, 0.075, 0.1, 0.05])
+        next_trial_axes = self.fig.add_axes([0.35, 0.325, 0.1, 0.05])
         self.next_trial_button = Button(next_trial_axes, "next_trial")
         self.next_trial_button.on_clicked(lambda _: self.update_trial(self.trial_idx+1, previous_trial=self.trial_idx) if self.trial_idx < len(self.trials[self.condition])-1 else None)
         controls["TRIALS"] = self.trial_slider
         controls["PREV_TRIAL"] = self.previous_trial_button
         controls["NEXT_TRIAL"] = self.next_trial_button
 
-        flags_axis = self.fig.add_axes([0.5, 0.1, 0.1, 0.2])
+        flags_axis = self.fig.add_axes([0.5, 0.05, 0.1, 0.2])
         flags_axis.set_title("Trial Flags")
         self.flags_buttons = CheckButtons(flags_axis, FLAGS)
         self.flags_buttons.on_clicked(self.process_flag)
         controls[f"FLAGS"] = self.flags_buttons
 
-        accuracy_axes = self.fig.add_axes([0.05, 0.0, 0.2, 0.08])
+        accuracy_axes = self.fig.add_axes([0.05, 0.05, 0.2, 0.25])
         print(f"Condition Levels: {self.condition_levels}")
         acc_labels = self.condition_levels[0] if trial_count > 1 else [condition[0]]
         acc_active = acc_labels.index(condition[0])
@@ -621,9 +678,9 @@ class TrialVisualiser:
             labels=acc_labels, 
             active=acc_active
         )
-        controls["ACCURACY"] = self.accuracy_radio
+        controls["CONDITION_1"] = self.accuracy_radio
         
-        distraction_axes = self.fig.add_axes([0.25, 0.0, 0.2, 0.08])
+        distraction_axes = self.fig.add_axes([0.25, 0.05, 0.2, 0.25])
         focus_labels = self.condition_levels[1] if trial_count > 1 else [condition[1]]
         focus_active = focus_labels.index(condition[1])
         print(f"Focus: {condition[1]} - {focus_active}")
@@ -632,7 +689,7 @@ class TrialVisualiser:
             labels=focus_labels,
             active=focus_active
         )
-        controls["DISTRACTION"] = self.distraction_radio
+        controls["CONDITION_2"] = self.distraction_radio
             
         return controls
 

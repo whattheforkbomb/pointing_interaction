@@ -100,24 +100,25 @@ def load_participant_data(participant, participant_path, global_metadata):
                     
                 if isfile(trial_path):
                     trial["DATA"] = pd.read_csv(trial_path)
-                    active_target = f'({trial["Target"][0:2]})[{trial["Target"][-1]}]'
-                    if "Target Path" in trial:
-                        targets_path = join(args.dir, trial["Target Path"])
-                    else:
-                        targets_path = join(participant_path, f"{condition_key}_TARGETS_{int(trial_idx)-1}.json")
-                    if isfile(targets_path):
-                        with open(targets_path, 'r') as targets_file:
-                            trial["TARGETS"] = json.load(targets_file)
-                            trial["TARGETS"]["ACTIVE"] = active_target
-                            for target_id in trial["TARGETS"].keys():
-                                target = trial["TARGETS"][target_id]
-                                if target_id != "ACTIVE":
-                                    trial["TARGETS"][target_id] = Target(int(target_id[1]), int(target_id[2]))
-                                    trial["TARGETS"][target_id].init_from_json(target)
-                                    if trial["TARGETS"]["ACTIVE"][0:4] == target_id:
-                                        trial["TARGETS"][target_id].set_subtarget(int(trial["TARGETS"]["ACTIVE"][-2]))
-                    else:
-                        print(f"Unable to locate target file at: {targets_path}")
+                    if "TARGET" in trial:
+                        active_target = f'({trial["Target"][0:2]})[{trial["Target"][-1]}]'
+                        if "Target Path" in trial:
+                            targets_path = join(args.dir, trial["Target Path"])
+                        else:
+                            targets_path = join(participant_path, f"{condition_key}_TARGETS_{int(trial_idx)-1}.json")
+                        if isfile(targets_path):
+                            with open(targets_path, 'r') as targets_file:
+                                trial["TARGETS"] = json.load(targets_file)
+                                trial["TARGETS"]["ACTIVE"] = active_target
+                                for target_id in trial["TARGETS"].keys():
+                                    target = trial["TARGETS"][target_id]
+                                    if target_id != "ACTIVE":
+                                        trial["TARGETS"][target_id] = Target(int(target_id[1]), int(target_id[2]))
+                                        trial["TARGETS"][target_id].init_from_json(target)
+                                        if trial["TARGETS"]["ACTIVE"][0:4] == target_id:
+                                            trial["TARGETS"][target_id].set_subtarget(int(trial["TARGETS"]["ACTIVE"][-2]))
+                        else:
+                            print(f"Unable to locate target file at: {targets_path}")
                 else:
                     print(f"Unable to find file at: {trial_path}")
                     trial["DATA"] = None
@@ -149,6 +150,7 @@ parser = ArgumentParser(description="Visualise aggregated trial data and provide
 parser.add_argument("-d", "--dir", type=Path, nargs="?", default=None)
 parser.add_argument("-m", "--metadata", type=Path, nargs="?", default=None)
 parser.add_argument("-p", "--participants", metavar="P", type=str, nargs="+")
+parser.add_argument("--is_pointing", action='store_const', const=True, default=False)
 
 args = parser.parse_args()
 
@@ -267,15 +269,15 @@ for participant, participant_path in participants:
 
     # print(participant_data[("PROXIMAL", "FOCUSED")])
 
-    plotter = TrialVisualiser(fig_size=(16,9), match_participant_perspective=False, condition_levels=condition_levels)
+    plotter = TrialVisualiser(fig_size=(16,9), match_participant_perspective=False, condition_levels=condition_levels, is_pointing=args.is_pointing)
     data_to_visualise = {
         condition: [
             {
                 "FULL": trial["DATA"], 
-                "TARGETS": trial["TARGETS"], 
+                "TARGETS": trial["TARGETS"] if "TARGETS" in trial else {"ACTIVE": None}, 
                 "P_WINDOWS": get_gesture_metadata(trial)
             } for trial_id, trial in data.items() if trial["DATA"] is not None]
             for condition, data in participant_data.items()
         }
-    plotter_controls = plotter.show(data_to_visualise, participant, list(data_to_visualise.keys())[0], 0, 0, hand_dominance=participant_metadata["Dominant Hand"], eye_dominance=participant_metadata["Eye Dominance"], override_callback=lambda participant_id, condition, trial_idx, overrides, path=args.metadata, metadata=metadata: save_override(participant_id, condition, trial_idx, overrides, path, metadata))
+    plotter_controls = plotter.show(data_to_visualise, participant, list(data_to_visualise.keys())[0], 0, 0, hand_dominance=participant_metadata.get("Dominant Hand", "NA"), eye_dominance=participant_metadata.get("Eye Dominance", "NA"), override_callback=lambda participant_id, condition, trial_idx, overrides, path=args.metadata, metadata=metadata: save_override(participant_id, condition, trial_idx, overrides, path, metadata))
     plt.show(block = True)
