@@ -283,7 +283,6 @@ train_indices, test_indices = next(dataset.train_test_split(0.8, [
     lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
     # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
 ]))
-print(f"dataset found {len(dataset)} windows")
 
 # Unable to pass generator, or partially train, must provide the full set of data...
 print("Fetching subsets")
@@ -291,29 +290,36 @@ train_dataloader = DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indi
 train_subset_x = np.zeros((train_indices.shape[0], len(input_features) * window_size))
 train_subset_y = np.zeros((train_indices.shape[0], 2))
 
-print(train_subset_x.shape, train_subset_y.shape)
-for i, (x, y, size, meta) in enumerate(train_dataloader):
-    # print(f"processing {i}, {x.shape}, {y.shape}")
-    train_subset_x[i, :] = x.numpy()[0,...]
-    train_subset_y[i, :] = y.numpy()[0,...]
+with Progress() as p_bar:
+    c_task = p_bar.add_task(f"Building training input and output matrices: ", total=len(train_dataloader))
+    for i, (x, y, size, meta) in enumerate(train_dataloader):
+        # print(f"processing {i}, {x.shape}, {y.shape}")
+        train_subset_x[i, :] = x.numpy()[0,...]
+        train_subset_y[i, :] = y.numpy()[0,...]
+        p_bar.advance(c_task, 1)
 print(train_subset_x.shape, train_subset_y.shape)
     
 # We also want to do 'bag-of-features', generating the mean, stddev, variance, etc, on the window to get more features.
 ab_classifier_model = AdaBoostClassifier()
 print("Training AdaBoost Classifier")
-ab_classifier_model = ab_classifier_model.fit(train_subset_x, train_subset_y.ravel())
+ab_classifier_model = ab_classifier_model.fit(train_subset_x, train_subset_y)
 del train_subset_x
 del train_subset_y
 
 test_dataloader = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))
 test_subset_x = np.zeros((test_indices.shape[0], len(input_features) * window_size))
 test_subset_y = np.zeros((test_indices.shape[0], 2))
-for i, (x, y, size, meta) in enumerate(test_dataloader):
-    # print(f"processing {i}, {x.shape}, {y.shape}")
-    test_subset_x[i, :] = x.numpy()[0,...]
-    test_subset_y[i, :] = y.numpy()[0,...]
+
+with Progress() as p_bar:
+    c_task = p_bar.add_task(f"Building testing input and output matrices: ", total=len(train_dataloader))
+    for i, (x, y, size, meta) in enumerate(test_dataloader):
+        # print(f"processing {i}, {x.shape}, {y.shape}")
+        test_subset_x[i, :] = x.numpy()[0,...]
+        test_subset_y[i, :] = y.numpy()[0,...]
+        p_bar.advance(c_task, 1)
+
 print(test_subset_x.shape, test_subset_y.shape)
-score = ab_classifier_model.score(test_subset_x, test_subset_y.ravel())
+score = ab_classifier_model.score(test_subset_x, test_subset_y)
 print(f"Model Accuracy = {score}")
 
 
