@@ -276,7 +276,7 @@ dataset_builder = PointingDatasetBuilder(
     training_data_dir, 
     data_cache,
     lambda df, trial_key, pfi: fill_nan(df, input_features, output_features, expected_sequence_length, None, phase_frame_indices=pfi),
-    lambda df, trial_key: get_features(df, input_features, output_features, None, 1, resample), 
+    lambda df, trial_key: get_features(df, input_features, output_features, None, window_size, resample), 
     predicted_frames=1,
     window_size=window_size, 
     cache_limit=cache_limit,
@@ -315,7 +315,7 @@ with Progress() as p_bar:
     for i, (x, y, size, meta) in enumerate(train_dataloader):
         # print(f"processing {i}, {x.shape}, {y.shape}")
         train_subset_x[i, :] = x.numpy()[0,...]
-        train_subset_y[i] = y.numpy()[0,...]
+        train_subset_y[i] = y.numpy()[0]
         p_bar.advance(c_task, 1)
 print(train_subset_x.shape, train_subset_y.shape)
     
@@ -334,8 +334,8 @@ with Progress() as p_bar:
     c_task = p_bar.add_task(f"Building testing input and output matrices: ", total=len(train_dataloader))
     for i, (x, y, size, meta) in enumerate(test_dataloader):
         # print(f"processing {i}, {x.shape}, {y.shape}")
-        test_subset_x[i, :] = x.numpy()[0,...]
-        test_subset_y[i] = y.numpy()[0,...]
+        test_subset_x[i, :] = x.numpy()[0, ...]
+        test_subset_y[i] = y.numpy()[0]
         p_bar.advance(c_task, 1)
 
 print(test_subset_x.shape, test_subset_y.shape)

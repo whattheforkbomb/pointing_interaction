@@ -82,6 +82,52 @@ def unpack_batch(labels, predictions, sequence_lengths):
 
     return unbatched_labels, unbatched_predictions
 
+
+def masked_global_average_pooling(features, mask):
+    """
+    features: [B, C, T]
+    mask:     [B, 1, T]  with 1=valid, 0=invalid
+    """
+    masked = features * mask          # [B, C, T]
+    summed = masked.sum(dim=-1)       # [B, C]
+    count = mask.sum(dim=-1).clamp_min(1e-8)  # [B, 1]
+    return summed / count             # [B, C]
+
+
+def masked_tcn_output(model_output, mask, receptive_field, predicted_frames):
+    """
+    features: [B, C, T]
+    tcn_mask: [B, 1, T]
+    receptive_field: integer for the TCN (how far back each frame depends on.)
+
+    returns: pooled features for last N frames: [B, C, N]
+    """
+    B, C, T = model_output.shape
+
+    out_indices = list(range(T-predicted_frames, T))
+    pooled = []
+
+    for t in out_indices:
+        # Valid region for this output timestep:
+        start = max(0, t - (receptive_field - 1))
+        end   = t + 1  # inclusive in slicing logic
+        
+        # Build mask selecting only the RF for this timestep
+        rf_mask = torch.zeros_like(mask)
+        rf_mask[:,:,start:end] = 1.0
+        
+        # Intersect with the propagated TCN mask
+        final_mask = rf_mask * mask
+        
+        pooled.append(
+            masked_global_average_pooling(model_output, final_mask)
+        )
+    
+    # Shape: list of [B, C] → [B, C, N]
+    return torch.stack(pooled, dim=-1)
+
+
+
 def pad_tailing(df, expected_sequence_length, index_cadence=1, dtype=np.float32):
     missing_rows = expected_sequence_length - df.shape[0]
     if expected_sequence_length < df.shape[0]:

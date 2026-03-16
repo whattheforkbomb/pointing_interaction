@@ -227,7 +227,8 @@ class TCNPointingRecognition(nn.Module):
             ("kernel_size", lambda hp: stats.randint(6, 24).rvs()),
             ("dilation_base", lambda hp: stats.randint(2, 4).rvs()),
             ("residual_blocks", lambda hp: False),
-            ("one_by_one_conv", lambda hp: False)
+            ("one_by_one_conv", lambda hp: False),
+            ("m_gap", lambda hp: True) # Masked Global Average Pooling
         ]
     
     def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
@@ -279,9 +280,11 @@ class TCNPointingRecognition(nn.Module):
         self.layers = []
         mid_layer = (self._depth-1) / 2
         layer_in = self._input_size
+        self.receptive_field = 1
         for i in range(self._depth):
             dilation_size = self._dilation_base ** i
             padding = (self._kernel_size-1) * dilation_size
+            self.receptive_field += padding
             layer_out = self._channel_base // int(np.abs(mid_layer - i)+1)# if i < depth else window_size
             print(f"Block-{i}, in_channels: {layer_in}, channel_base: {layer_out}, dilation: {dilation_size}, kernel: {self._kernel_size}, padding: {padding}")
             self.layers.append(TCNBlockLayer(layer_in, layer_out, self._kernel_size, stride=1, dilation=dilation_size,
