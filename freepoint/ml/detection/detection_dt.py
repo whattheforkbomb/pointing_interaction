@@ -49,19 +49,39 @@ def load_output_features(output_feature_list_paths, classification=False):
             print("Unable to locate output features file")
     return output_features
 
+HANDED_NUMERIC_PHASE_LABELS = [
+    "NULL",
+    "LEFT_START",
+    "LEFT_HOLD",
+    "RIGHT_START",
+    "RIGHT_HOLD"
+]
+
 def confusion_matrix(y_true, y_pred, classes):
     confusion_matrices = []
-    for i in y_true.shape[1]:
-        class_count = len(classes)
-        # cm = np.zeros((class_count, class_count))
-        # for j, k in ((j, k) for j in range(class_count) for k in range(class_count)):
-        #     c_true = classes[i][j]
-        #     c_pred = classes[i][k]
-        #     cm[j,k] = np.sum((y_true[:, i] == c_true) & (y_pred[:, i] == c_pred))
+    if len(y.shape) > 1:
+        for i in y_true.shape[1]:
+            class_count = len(classes)
+            # cm = np.zeros((class_count, class_count))
+            # for j, k in ((j, k) for j in range(class_count) for k in range(class_count)):
+            #     c_true = classes[i][j]
+            #     c_pred = classes[i][k]
+            #     cm[j,k] = np.sum((y_true[:, i] == c_true) & (y_pred[:, i] == c_pred))
 
+            conf_mat = ConfusionMatrixDisplay.from_predictions(
+                y_true[:, i], 
+                y_pred[:, i],
+                labels=[i for i in range(class_count)],
+                display_labels=classes,
+                values_format=".2f",
+                normalize="pred"
+            )
+            confusion_matrices.append(conf_mat)
+    else:
+        class_count = len(classes)
         conf_mat = ConfusionMatrixDisplay.from_predictions(
-            y_true[:, i], 
-            y_pred[:, i],
+            y_true, 
+            y_pred,
             labels=[i for i in range(class_count)],
             display_labels=classes,
             values_format=".2f",
@@ -288,14 +308,14 @@ train_indices, test_indices = next(dataset.train_test_split(0.8, [
 print("Fetching subsets")
 train_dataloader = DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices))
 train_subset_x = np.zeros((train_indices.shape[0], len(input_features) * window_size))
-train_subset_y = np.zeros((train_indices.shape[0], 2))
+train_subset_y = np.zeros(train_indices.shape[0])
 
 with Progress() as p_bar:
     c_task = p_bar.add_task(f"Building training input and output matrices: ", total=len(train_dataloader))
     for i, (x, y, size, meta) in enumerate(train_dataloader):
         # print(f"processing {i}, {x.shape}, {y.shape}")
         train_subset_x[i, :] = x.numpy()[0,...]
-        train_subset_y[i, :] = y.numpy()[0,...]
+        train_subset_y[i] = y.numpy()[0,...]
         p_bar.advance(c_task, 1)
 print(train_subset_x.shape, train_subset_y.shape)
     
@@ -308,14 +328,14 @@ del train_subset_y
 
 test_dataloader = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))
 test_subset_x = np.zeros((test_indices.shape[0], len(input_features) * window_size))
-test_subset_y = np.zeros((test_indices.shape[0], 2))
+test_subset_y = np.zeros(test_indices.shape[0])
 
 with Progress() as p_bar:
     c_task = p_bar.add_task(f"Building testing input and output matrices: ", total=len(train_dataloader))
     for i, (x, y, size, meta) in enumerate(test_dataloader):
         # print(f"processing {i}, {x.shape}, {y.shape}")
         test_subset_x[i, :] = x.numpy()[0,...]
-        test_subset_y[i, :] = y.numpy()[0,...]
+        test_subset_y[i] = y.numpy()[0,...]
         p_bar.advance(c_task, 1)
 
 print(test_subset_x.shape, test_subset_y.shape)
@@ -325,12 +345,12 @@ print(f"Model Accuracy = {score}")
 
 # y_true = np.zeroslike(test_subset_y)
 y_pred = ab_classifier_model.predict(test_subset_x)
-confusions = confusion_matrix(test_subset_y, y_pred, output_features)
-fig, axes = plt.subplots(ncols=2, nrows=1, figsize=(16,9))
-axis_labels = ["Left Hand", "Right Hand"]
+confusions = confusion_matrix(test_subset_y, y_pred, HANDED_NUMERIC_PHASE_LABELS)
+fig, axes = plt.subplots(ncols=1, nrows=1, figsize=(16,9))
+# axis_labels = ["Left Hand", "Right Hand"]
 for i, cm in enumerate(confusions):
     cm.plot(ax = axes[0, i])
-    axes[0, i].set_title(axis_labels[i])
+    # axes[0, i].set_title(axis_labels[i])
 
 fig.savefig(join(metrics_output_path, "ConfusionMatrix.png"))
 
