@@ -396,15 +396,20 @@ def halving_random_parameter_search(
 
         return budget
 
+    # sort functions for ordering the samples to reduce dataset reloading
+    def input_feature_sorting(samples: list, indices): # for lstms (don't use windows)
+        return sorted(indices, key=lambda x: samples[x]["input_features"], reverse=True)
+    def input_output_feature_sorting(samples: list, indices):# for tcns (require window input and output)
+        return sorted(indices, key=lambda x: (samples[x]["input_features"], samples[x]["window_size"], samples[x]["predicted_frames"]), reverse=True)
+
+    # def input_feature_sort(sample): 
+    #     return len(sample["input_features"])
+    # def input_output_feature_sort(sample): 
+    #     return (input_feature_sort(sample), sample["window_size"], sample["predicted_frames"])
+
     # TODO: potentially adjust budget to produce dataset size and epoch count pairs, rather than just halving the dataset size
     #   We can then limit to only 25% of data, but just increase epoch count after certain point, ensuring a minimum 5% dataset count.
     def sample_hyperparameters(halving_rounds):
-        # sort functions for ordering the samples to reduce dataset reloading
-        def input_feature_sort(sample): # for lstms (don't use windows)
-            return len(sample["input_features"])
-        def input_output_feature_sort(sample): # for tcns (require window input and output)
-            return (input_feature_sort(sample), sample["window_size"], sample["predicted_frames"])
-
         parameter_grid = model.get_hyperparameter_grid(input_feature_lists, expected_trial_length, sample_rate)
         
         if halving_rounds < 1:
@@ -427,9 +432,10 @@ def halving_random_parameter_search(
         
         # Calculate Budget
         budget = calculate_budget(len(samples))
+        indices = list(x for x in range(len(samples)))
 
-        # sample (params, loss), budget
-        return sorted(list(samples), key=input_output_feature_sort if "predicted_frames" in samples[0] else input_feature_sort, reverse=True), budget
+        # sample (params), indices, budget
+        return samples, indices, budget
     
     # for a given grid of samples, run leave n out cross validation for each sample
     def search_halving_grid(grid, sample_indices, halving_iteration, dataset_limit, epoch_count):
@@ -544,27 +550,30 @@ def halving_random_parameter_search(
             return hyperparams, model
         
     samples = None
+    sample_indices = None
     if isfile(hpg_path):
         with open(hpg_path, 'r') as hpg_file:
             print(f"Loading previous parameter samples from: {hpg_path}")
             samples = json.load(hpg_file)
+            sample_indices = list(x for x in range(len(samples)))
             budget = calculate_budget(len(samples))
     
     if samples is None:
         print(f"No previous samples found/loaded, generating parameter samples for {halving_rounds} halving rounds.")
-        samples, budget = sample_hyperparameters(halving_rounds)
+        samples, sample_indices, budget = sample_hyperparameters(halving_rounds)
         with open(hpg_path, 'w') as hpg_file:
             json.dump(samples, hpg_file, cls=json_serialize)
     
     print(f"Computed budget: {', '.join([f'{i+1}-{b}' for i, b in enumerate(budget)])}")
     
-    sample_indices = [i for i in range(len(samples))]
+    # sample_indices = [i for i in range(len(samples))]
     halving_losses = {k: np.zeros(len(budget)) + np.nan for k in sample_indices}
     skipped=True
     for idx, (dataset_size, epoch_count) in enumerate(budget):
         if len(sample_indices) < 2:
             print(f"Somehow ended-up with only one sample, skipping halving iteration {idx}")
             break
+        sample_indices = input_output_feature_sorting(samples, sample_indices) if "predicted_frames" in samples[0] else input_feature_sorting(samples, sample_indices)
         cv_losses, skipped = search_halving_grid(samples, sample_indices, idx, dataset_size, epoch_count)
         for k, cv in cv_losses:
             halving_losses[k][idx] = cv
