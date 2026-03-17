@@ -321,7 +321,7 @@ with Progress() as p_bar:
         if end > train_subset_y.shape[0]:
             end = train_subset_y.shape[0]
         train_subset_x[start:end, :] = x.numpy()[:,...]
-        train_subset_y[start:end] = y.numpy()
+        train_subset_y[start:end] = y.numpy().ravel()
         p_bar.advance(c_task, 1)
 print(train_subset_x.shape, train_subset_y.shape)
     
@@ -345,7 +345,7 @@ with Progress() as p_bar:
         if end > test_subset_y.shape[0]:
             end = test_subset_y.shape[0]
         test_subset_x[start:end, :] = x.numpy()[:,...]
-        test_subset_y[start:end] = y.numpy()
+        test_subset_y[start:end] = y.numpy().ravel()
         p_bar.advance(c_task, 1)
 
 print(test_subset_x.shape, test_subset_y.shape)
