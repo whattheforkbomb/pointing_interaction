@@ -209,14 +209,17 @@ class PointingDataset(Dataset):
                     return None, None, None, None
             
             # It's possible that we need to add more padding to the front if there weren't enough frames to fill the not_predicted frame range
-            first_frame_idx = window[0]
-            if first_frame_idx < 0:
-                sample_dataframe = pad_leading(sample_dataframe, trial_frame_count-first_frame_idx)
 
             self.loaded_data_frames[sample_key] = sample_dataframe
 
             if len(self.loaded_data_frames) > self.cache_limit:
                 self.loaded_data_frames.popitem(False)
+        
+        first_frame_idx = window[0]
+        if first_frame_idx < 0 and first_frame_idx not in sample_dataframe.index:
+            print(f"Performing leading padding: {window[(window[:]<0)]}")
+            sample_dataframe = pad_leading(sample_dataframe, trial_frame_count-first_frame_idx)
+            self.loaded_data_frames[sample_key] = sample_dataframe
 
         features, labels, seq_length = self.feature_extractor(sample_dataframe.loc[window, :], sample_key)
 
@@ -408,8 +411,9 @@ class PointingDatasetBuilder():
                         last_window_idx = last_gesture_frame+step_size-1
                         last_valid_frame = last_gesture_frame+step_size
                         first_window_idx = np.max((first_window_idx, 0))
-                        last_window_idx = np.min((last_window_idx, trial_frame_count-1))
-                        last_valid_frame = np.min((last_valid_frame, trial_frame_count))
+                        
+                    last_window_idx = np.min((last_window_idx, trial_frame_count-1))
+                    last_valid_frame = np.min((last_valid_frame, trial_frame_count))
 
 
                 case PointingDatasetBuilder.CONTAINS_GESTURE if window_size < 1:

@@ -269,6 +269,7 @@ training_data_dir = args.training_data_dir
 cache_limit = args.cache_limit
 resample = 5 # 20Hz
 window_size = 5
+predicted_frames = 1 # only want to label the last frame
 expected_sequence_length = 350
 
 trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, restrictions = None)
@@ -276,8 +277,8 @@ dataset_builder = PointingDatasetBuilder(
     training_data_dir, 
     data_cache,
     lambda df, trial_key, pfi: fill_nan(df, input_features, output_features, expected_sequence_length, None, phase_frame_indices=pfi),
-    lambda df, trial_key: get_features(df, input_features, output_features, None, window_size, resample), 
-    predicted_frames=1,
+    lambda df, trial_key: get_features(df, input_features, output_features, None, predicted_frames, resample), 
+    predicted_frames=predicted_frames,
     window_size=window_size, 
     cache_limit=cache_limit,
     frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
