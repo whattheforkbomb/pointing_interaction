@@ -33,9 +33,11 @@ def pad_leading(df, expected_sequence_length, dtype=np.float32, log=None):
     missing_rows = np.zeros((missing_rows, df.shape[1]), dtype=dtype)
     missing_rows = pd.DataFrame(missing_rows, columns=df.columns, index=missing_index)
     padded_df = pd.concat([missing_rows, df], axis=0)
+    # print(f"Performed leading padding: {padded_df.index[0:5]}, {new_first_idx}, {df.shape[0]}, {expected_sequence_length}, {padded_df.shape[0]}")
+    # print(f"Trying to get the frame: {new_first_idx} - {padded_df.loc[new_first_idx]}")
     if log is not None and log[0] is not None:
         with open(log[0], 'a') as log_file:
-            log_file.write(f"{log[1]} - Attempting to pad leading frames ({missing_rows.shape}, {missing_rows.dtypes}) as gesture close to trial start. {df.shape} -> {expected_sequence_length} -> {padded_df.shape} = {padded_df.index}\n")
+            log_file.write(f"{log[1]} - Attempting to pad leading frames ({missing_rows.shape}, {missing_rows.dtypes}) as gesture close to trial start. missing: {new_first_idx} | shapes: {df.shape} -> {expected_sequence_length} -> {padded_df.shape} = {padded_df.index}\n")
     return padded_df
 
 class PointingDataset(Dataset):
@@ -195,15 +197,22 @@ class PointingDataset(Dataset):
             sample_dataframe = self.loaded_data_frames[sample_key]
         else:
             sample_dataframe = pd.read_csv(file_path, index_col=0)
-            
+
             if self.gap_filling is not None:
+                trial_frame_count = annotations[PointingDatasetBuilder.FRAME_COUNT]
                 phase_frame_indices = {
                     PointingDatasetBuilder.FIRST_GESTURE_FRAME: annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME],
-                    PointingDatasetBuilder.FIRST_HOLD_FRAME: annotations[PointingDatasetBuilder.FIRST_HOLD_FRAME]
+                    PointingDatasetBuilder.FIRST_HOLD_FRAME: annotations[PointingDatasetBuilder.FIRST_HOLD_FRAME],
                 }
                 sample_dataframe, _ = self.gap_filling(sample_dataframe, sample_key, phase_frame_indices)
                 if sample_dataframe is None:
                     return None, None, None, None
+            
+            # It's possible that we need to add more padding to the front if there weren't enough frames to fill the not_predicted frame range
+            first_frame_idx = window[0]
+            if first_frame_idx < 0:
+                sample_dataframe = pad_leading(sample_dataframe, trial_frame_count-first_frame_idx)
+
             self.loaded_data_frames[sample_key] = sample_dataframe
 
             if len(self.loaded_data_frames) > self.cache_limit:
@@ -390,16 +399,25 @@ class PointingDatasetBuilder():
                 
                 # limit valid windows to those that have frame within the start and end of the gesture - ideal for recognition, as want to reduce null data from rest for short pointing or gesture frames.
                 case PointingDatasetBuilder.CONTAINS_GESTURE if window_size > 0:
-                    first_window_idx = first_pointing_frame-step_size if scaled_prediction_range < 1 else first_pointing_frame-not_predicted_frames
-                    last_window_idx = last_gesture_frame+step_size if scaled_prediction_range < 1 else last_gesture_frame+scaled_prediction_range
-                    last_valid_frame = last_gesture_frame+step_size if scaled_prediction_range < 1 else last_gesture_frame+scaled_prediction_range                       
+                    first_window_idx = first_pointing_frame-not_predicted_frames
+                    last_window_idx = last_gesture_frame+scaled_prediction_range
+                    last_valid_frame = last_gesture_frame+scaled_prediction_range
+                    
+                    if scaled_prediction_range < 1:
+                        first_window_idx = first_pointing_frame-step_size
+                        last_window_idx = last_gesture_frame+step_size-1
+                        last_valid_frame = last_gesture_frame+step_size
+                        first_window_idx = np.max((first_window_idx, 0))
+                        last_window_idx = np.min((last_window_idx, trial_frame_count-1))
+                        last_valid_frame = np.min((last_valid_frame, trial_frame_count))
+
 
                 case PointingDatasetBuilder.CONTAINS_GESTURE if window_size < 1:
                     # if there is no window size try to limit the range to have no more NULL frames than 2 x pointing frames
                     gesture_length = last_gesture_frame-first_pointing_frame
-                    first_window_idx = first_pointing_frame-gesture_length
-                    last_window_idx = last_gesture_frame+gesture_length-1
-                    last_valid_frame = last_gesture_frame+gesture_length
+                    first_window_idx = np.max((first_pointing_frame-gesture_length, 0))
+                    last_window_idx = np.min((last_gesture_frame+gesture_length-1, trial_frame_count-1))
+                    last_valid_frame = np.min((last_gesture_frame+gesture_length, trial_frame_count))
             
                 # limit valid windows to those that have frame within the start and end of the hold phase - for LSTM, as no labels for start frames
                 case PointingDatasetBuilder.HOLD_ONLY:
@@ -432,7 +450,8 @@ class PointingDatasetBuilder():
             # don't want to allow padding if those frames are also predicted, as don't want model to predict padded values.
             if first_window_idx < 0:
                 if not_predicted_frames > 0:
-                    df = pad_leading(df, trial_frame_count-first_window_idx, (log_file, trial_key))
+                    # print(first_window_idx, trial_frame_count-first_window_idx)
+                    df = pad_leading(df, trial_frame_count-first_window_idx, log=(log_file, trial_key))
                 else:
                     first_window_idx = 0
             
@@ -481,13 +500,15 @@ class PointingDatasetBuilder():
                     sw = sw[sw[:]<last_valid_frame]
                     # we may have dropped NaN frames (either throughout the trial or frames that could not be filled), in which case we need to remove any indices that have been dropped
                     valid_indices = np.isin(sw, df.index)
+                    # if first_window_idx < 0:
+                    #     print(valid_indices, sw[:]<last_valid_frame, sw.shape[0], sw, df.index)
                     sw = sw[valid_indices]
                     generated_windows = generated_windows + 1
                     if sw.shape[0] > 0:
                         if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
                             sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
                     else:
-                        warnings.append(f"{trial_key} - Failed to generate sliding window - sample: {j}, length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}")
+                        warnings.append(f"{trial_key} - Failed to generate sliding window - sample: {j}, length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}, last valid frame: {last_valid_frame}")
             
             if len(sliding_windows) < 1:
                 print(f"{trial_key} - No windows found - length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}")
