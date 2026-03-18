@@ -95,7 +95,9 @@ omitted_trials = {
     "WRONG_TARGET": [],
     "MULTIPLE_GESTURES": [],
     "WRONG_GESTURE": [],
-    "GESTURE_CLIPPED": []    
+    "BODY_TRACKING": [],
+    "GESTURE_CLIPPED": [],
+    "MISSING_LABELS": []
 }
 metadata_rows = []
 for participant_id, participant_metadata in study_manifest.items():
@@ -112,15 +114,27 @@ for participant_id, participant_metadata in study_manifest.items():
             if args.force or trial_key not in old_trials:
                 acc_req, focus_req = condition_key.split("_")
                 gesture_metadata = trial_metadata.get("GESTURE", None)
-                arm_pose = acc_req if acc_req in ["PROXIMAL", "HIPFIRE"] else "NA"
+                arm_pose = acc_req # if acc_req in ["PROXIMAL", "HIPFIRE"] else "NA"
                 hand = "NA"
                 is_dom_hand = False
-                target_key = trial_metadata["Target"]
-                # f"{self.y}{self.x}{self.sub_target_id%3}{self.sub_target_id//3}{self.sub_target_id}"
-                target_row = target_key[0]
-                target_col = target_key[1]
-                target_row_name = target_position_relabelling_dict[target_row][0]
-                target_col_name = target_position_relabelling_dict[target_col][1]
+
+                target_key = "NA"
+                target_row = "-1"
+                target_col = "-1"
+                target_row_name = "NA"
+                target_col_name = "NA"
+                subtarget_row = -1
+                subtarget_col = -1
+
+                if "TARGET" in trial_metadata:
+                    target_key = trial_metadata["Target"]
+                    # f"{self.y}{self.x}{self.sub_target_id%3}{self.sub_target_id//3}{self.sub_target_id}"
+                    target_row = target_key[0]
+                    target_col = target_key[1]
+                    target_row_name = target_position_relabelling_dict[target_row][0]
+                    target_col_name = target_position_relabelling_dict[target_col][1]
+                    subtarget_row = target_key[2]
+                    subtarget_col = target_key[3]
 
                 start = -1
                 gesture_duration = -1
@@ -132,19 +146,30 @@ for participant_id, participant_metadata in study_manifest.items():
                         for flag in flags.keys():
                             omitted_trials[flag].append(trial_key)
                         continue
-
+                    
+                    if "HAND" not in gesture_metadata:
+                        # print(participant_id, condition_key, trial_id, gesture_metadata)
+                        omitted_trials["MISSING_LABELS"].append(trial_key)
+                        continue
                     hand = gesture_metadata["HAND"]
-                    is_dom_hand = hand == participant_metadata["Dominant Hand"] or participant_metadata["Dominant Hand"] == "BOTH"
+                    
+                    is_dom_hand = ("Dominant Hand" in participant_metadata and (hand == participant_metadata["Dominant Hand"] or participant_metadata["Dominant Hand"] == "BOTH")) or hand == "BOTH"
                     
                     
-                    start_frames = gesture_metadata["START"] if len(gesture_metadata["START"]) == 2 else trial_metadata["ESTIMATED_GESTURE_WINDOWS"][hand]["START"]
-                    end_frames = gesture_metadata["END"] if len(gesture_metadata["END"]) == 2 else trial_metadata["ESTIMATED_GESTURE_WINDOWS"][hand]["END"]
+                    start_frames = gesture_metadata["START"] # if len(gesture_metadata["START"]) == 2 else trial_metadata["ESTIMATED_GESTURE_WINDOWS"][hand]["START"]
+                    end_frames = gesture_metadata["END"] # if len(gesture_metadata["END"]) == 2 else trial_metadata["ESTIMATED_GESTURE_WINDOWS"][hand]["END"]
 
-                    if len(start_frames) > 0 and len(end_frames) > 0:
+                    if len(start_frames) > 1 and len(end_frames) > 1:
                         start = start_frames[0] * 10
                         start_duration = (start_frames[1] * 10) - start
                         end = end_frames[1] * 10
                         end_duration = end - (end_frames[0] * 10)
+                        gesture_duration = end - start + 10 # fencepost problem, want to include both the first and last frames
+                    elif len(start_frames) == 1 and len(end_frames) == 1:
+                        start = start_frames[0] * 10
+                        start_duration = -10
+                        end = end_frames[0] * 10
+                        end_duration = -10
                         gesture_duration = end - start + 10 # fencepost problem, want to include both the first and last frames
                     else:
                         # print(gesture_metadata)
@@ -177,8 +202,8 @@ for participant_id, participant_metadata in study_manifest.items():
                         "TARGET_ROW_NAME": target_row_name,
                         "TARGET_COL_NAME": target_col_name,
                         "TARGET_NAME": f"{target_row_name}_{target_col_name}",
-                        "SUB_TARGET_ROW": target_key[2],
-                        "SUB_TARGET_COL": target_key[3]
+                        "SUB_TARGET_ROW": subtarget_row,
+                        "SUB_TARGET_COL": subtarget_col
                     }
                 )
 
@@ -194,3 +219,6 @@ print("Omitted Trials:")
 for flag in omitted_trials.keys():
     print(f"{flag} - {len(omitted_trials[flag])}")
     print(', '.join(omitted_trials[flag]))
+
+for flag in omitted_trials.keys():
+    print(f"{flag} - {len(omitted_trials[flag])}")

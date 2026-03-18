@@ -341,9 +341,9 @@ class TrialMetadata():
         if self.hand in ["LEFT", "RIGHT"] and mirror:
             self.hand = "LEFT" if self.hand == "RIGHT" else "RIGHT"
         self.non_pointing_hand = "LEFT" if metadata_row["HAND"] == "RIGHT" else ("RIGHT" if metadata_row["HAND"] == "LEFT" else "UNKNOWN")
-        self.side_key = ("l", "LH_L") if self.hand == "LEFT" else ("r", "RH_R")
+        self.side_key = ("l", "LH_L") if self.hand == "LEFT" or (self.hand == "BOTH" and not mirror) else ("r", "RH_R")
         # self.is_dominant_hand = metadata_row["IS_DOMINANT_HAND"]
-
+        self.is_pointing = self.pose in ["OUTSTRETCHED", "PROXIMAL", "HIPFIRE", "HIP-FIRE"]
         # target
         self.target = [
             metadata_row["TARGET_ROW"], 
@@ -353,7 +353,7 @@ class TrialMetadata():
         self.sub_target = [
             metadata_row["SUB_TARGET_ROW"],
             metadata_row["SUB_TARGET_COL"],
-            metadata_row["SUB_TARGET_ROW"] + (metadata_row["SUB_TARGET_COL"]*3)
+            metadata_row["SUB_TARGET_ROW"] + (metadata_row["SUB_TARGET_COL"]*3) if metadata_row["SUB_TARGET_ROW"] > -1 else -1
         ]
         self.active_target_str = "NA" if self.target[-1] == "NA" else f"({self.target[0]}{self.target[1]})[{self.sub_target[-1]}]"
 
@@ -368,9 +368,16 @@ class TrialMetadata():
         gesture_duration = int(metadata_row["GESTURE_MS"] / 10)
         gesture_start = int(metadata_row["INITIAL_BALLISTIC_MS"] / 10)
         gesture_end = int(metadata_row["TERMINAL_BALLISTIC_MS"] / 10)
-        self.pointing_start = [gesture_delay, gesture_delay + gesture_start]
-        self.pointing_end = [gesture_delay + gesture_duration - gesture_end, gesture_delay + gesture_duration]
-        self.pointing_hold = [self.pointing_start[1], self.pointing_end[0]]
+
+        if gesture_start < 0 or gesture_end < 0:
+            # not a pointing gesture, bad naming...
+            self.pointing_start = [gesture_delay]
+            self.pointing_end = [gesture_delay + gesture_duration]
+            self.pointing_hold = [gesture_delay, gesture_delay + gesture_duration]
+        else:
+            self.pointing_start = [gesture_delay, gesture_delay + gesture_start]
+            self.pointing_end = [gesture_delay + gesture_duration - gesture_end, gesture_delay + gesture_duration]
+            self.pointing_hold = [self.pointing_start[1], self.pointing_end[0]]
         if (self.pointing_hold[0] == self.pointing_hold[1]) and (self.pointing_hold[0] > 0 and self.pointing_hold[1] > 0):
             self.pointing_hold[1] = self.pointing_hold[1]+1
             self.pointing_end[0] = self.pointing_end[0]+1
@@ -385,7 +392,7 @@ class TrialMetadata():
             "First Hold Frame": self.pointing_hold[0],
             "Last Hold Frame": self.pointing_hold[1],
             "First Gesture Frame": self.pointing_start[0],
-            "Last Gesture Frame": self.pointing_end[1]
+            "Last Gesture Frame": self.pointing_end[-1]
         }
 
     def mirror(self):
@@ -406,9 +413,9 @@ class TrialMetadata():
         md_table.add_row("Target Name", self.target[-1])
         md_table.add_row("Sub Target", str(self.sub_target[-1]))
         md_table.add_section()
-        md_table.add_row("Gesture Start", f"{self.pointing_start[0]} - {self.pointing_start[1]}")
-        md_table.add_row("Gesture Hold", f"{self.pointing_hold[0]} - {self.pointing_hold[1]}")
-        md_table.add_row("Gesture End", f"{self.pointing_end[0]} - {self.pointing_end[1]}")
+        md_table.add_row("Gesture Start", f"{self.pointing_start[0]} - {self.pointing_start[-1]}")
+        md_table.add_row("Gesture Hold", f"{self.pointing_hold[0]} - {self.pointing_hold[-1]}")
+        md_table.add_row("Gesture End", f"{self.pointing_end[0]} - {self.pointing_end[-1]}")
         return md_table
 
 class TrialAugmenter():
@@ -464,7 +471,7 @@ class TrialAugmenter():
             try:
                 makedirs(augmented_dir)
             except Exception as ex:
-                console.print_exception(ex)
+                console.print_exception()
                 return False
 
         augmented_trial_path = join(
@@ -720,7 +727,8 @@ class TrialAugmenter():
                         normalised_point[:, 1] = 0 - normalised_point[:, 1]
                     features.append(pd.DataFrame(normalised_point, index=augmented_trial.index.copy(), columns=[f"{normalised_label} {axis}" for axis in output_labels]))
                 else:
-                    print(f"Unable to locate {pos_label} in trial data...")
+                    if metadata.is_pointing or  pos_label != "ACTIVE_LED":
+                        print(f"Unable to locate {pos_label} in trial data...")
                     features.append(pd.DataFrame(np.zeros((augmented_trial.shape[0], 3)) + np.nan, index=augmented_trial.index.copy(), columns=[f"{normalised_label} {axis}" for axis in output_labels]))
                 if f"{normalised_label} X" in augmented_trial:
                     augmented_trial.drop([f"{normalised_label} {a}" for a in output_labels], axis=1, inplace=True)
@@ -912,11 +920,11 @@ class TrialAugmenter():
     def ray_alignment(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         axis_labels = ["X", "Y", "Z"]
         joint_angle_labels = ["YAW", "PITCH", "VECTOR_COSINE"]
-        pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_hold[-1]))
         pointing_frame = augmented_trial.loc[pointing_region]
         features = [augmented_trial]
 
-        if pointing_frame.shape[0] < 1: # no pointing hand, no rays to calc
+        if pointing_frame.shape[0] < 1 or not metadata.is_pointing: # no pointing hand, no rays to calc
             return (augmented_trial, [])
 
         for label_0, label_1 in [
@@ -953,9 +961,9 @@ class TrialAugmenter():
         for behaviour_key, behaviour in [("GESTURE_ORIENTATION", metadata.orientation), ("ARM_POSE", metadata.pose), ("FINGER_INCORPORATION", metadata.finger), ("HAND", metadata.hand)]:
             if behaviour_key not in augmented_trial or force_augmentation:
                 behaviour_series = pd.Series(data=["NULL" for i in range(behaviour_df.shape[0])], index=behaviour_df.index.copy(), dtype=str)
-                gesture_start = metadata.pointing_hold[0] if len(metadata.pointing_hold) > 0 else metadata.gesture_start[0]
-                gesture_end = metadata.pointing_hold[1] if len(metadata.pointing_hold) > 1 else metadata.gesture_start[0]
-                behaviour_series[((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))] = behaviour
+                # gesture_start = metadata.pointing_hold[0] if len(metadata.pointing_hold) > 0 else metadata.gesture_start[0]
+                # gesture_end = metadata.pointing_hold[1] if len(metadata.pointing_hold) > 1 else metadata.gesture_end[0]
+                behaviour_series[((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[-1]))] = behaviour
                 behaviour_df[behaviour_key] = behaviour_series
                 if behaviour_key in augmented_trial:
                     augmented_trial.drop(behaviour_key, axis=1, inplace=True)
@@ -980,30 +988,31 @@ class TrialAugmenter():
         right_is_pointing_phase = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
         handed_is_pointing_phase = pd.Series(data=[0 for i in range(pointing_phase_df.shape[0])], index=pointing_phase_df.index.copy(), dtype=int)
         
-        for phase_key, phase_num, region in [("START_PHASE", 1, metadata.pointing_start), ("HOLD_PHASE", 2, metadata.pointing_hold), ("END_PHASE", 0, metadata.pointing_end)]:
-            pointing_phases[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_key
-            pointing_phases_numeric[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_num
-            match phase_key:
-                case "START_PHASE":
-                    is_start_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
-                    is_null_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
-                case "HOLD_PHASE":
-                    is_pointing_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
-                    is_null_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
-
-            if metadata.hand is not None:
-                is_right_hand = metadata.hand == "RIGHT"
-                handed_pointing_phases_numeric[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_num + 2 if is_right_hand and phase_num > 0 else phase_num
-                (right_pointing_phases_numeric if is_right_hand else left_pointing_phases_numeric)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_num
-                
+        if metadata.is_pointing:
+            for phase_key, phase_num, region in [("START_PHASE", 1, metadata.pointing_start), ("HOLD_PHASE", 2, metadata.pointing_hold), ("END_PHASE", 0, metadata.pointing_end)]:
+                pointing_phases[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_key
+                pointing_phases_numeric[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_num
                 match phase_key:
                     case "START_PHASE":
-                        (right_is_start_phase if is_right_hand else left_is_start_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
-                        (right_is_null_phase if is_right_hand else left_is_null_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
+                        is_start_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
+                        is_null_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
                     case "HOLD_PHASE":
-                        (right_is_pointing_phase if is_right_hand else left_is_pointing_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
-                        (right_is_null_phase if is_right_hand else left_is_null_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
-                        handed_is_pointing_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 2 if is_right_hand else 1
+                        is_pointing_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
+                        is_null_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
+
+                if metadata.hand is not None:
+                    is_right_hand = metadata.hand == "RIGHT"
+                    handed_pointing_phases_numeric[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_num + 2 if is_right_hand and phase_num > 0 else phase_num
+                    (right_pointing_phases_numeric if is_right_hand else left_pointing_phases_numeric)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = phase_num
+                    
+                    match phase_key:
+                        case "START_PHASE":
+                            (right_is_start_phase if is_right_hand else left_is_start_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
+                            (right_is_null_phase if is_right_hand else left_is_null_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
+                        case "HOLD_PHASE":
+                            (right_is_pointing_phase if is_right_hand else left_is_pointing_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 1
+                            (right_is_null_phase if is_right_hand else left_is_null_phase)[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 0
+                            handed_is_pointing_phase[((augmented_trial.index >= region[0]) & (augmented_trial.index < region[1]))] = 2 if is_right_hand else 1
 
         if "POINTING_PHASE" not in augmented_trial or force_augmentation:
             pointing_phase_df["POINTING_PHASE"] = pointing_phases
@@ -1040,7 +1049,7 @@ class TrialAugmenter():
         ray_origin = "HEAD"
         pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
         pointing_frame = augmented_trial.loc[pointing_region]
-        if pointing_frame.shape[0] < 0:
+        if pointing_frame.shape[0] < 0 or not metadata.is_pointing:
             # skip, as no HFRC, as no pointing
             return (augmented_trial, [])
         
@@ -1066,7 +1075,7 @@ class TrialAugmenter():
         ray_origin = "CYCLOPS"
         pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
         pointing_frame = augmented_trial.loc[pointing_region]
-        if pointing_frame.shape[0] < 0:
+        if pointing_frame.shape[0] < 0 or not metadata.is_pointing:
             # skip, as no HFRC, as no pointing
             return (augmented_trial, [])
         
@@ -1091,7 +1100,7 @@ class TrialAugmenter():
         ray_key = "IFRC"
         pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
         pointing_frame = augmented_trial.loc[pointing_region]
-        if pointing_frame.shape[0] < 0:
+        if pointing_frame.shape[0] < 0 or not metadata.is_pointing:
             # skip, as no HFRC, as no pointing
             return (augmented_trial, [])
         
@@ -1117,7 +1126,7 @@ class TrialAugmenter():
         ray_key = "FRC"
         pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
         pointing_frame = augmented_trial.loc[pointing_region]
-        if pointing_frame.shape[0] < 0:
+        if pointing_frame.shape[0] < 0 or not metadata.is_pointing:
             # skip, as no HFRC, as no pointing
             return (augmented_trial, [])
         
@@ -1145,7 +1154,7 @@ class TrialAugmenter():
         features = [augmented_trial]
         errors = []
         
-        if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+        if metadata.is_pointing and f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
             # get pointing region
             pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
             pointing_frame = augmented_trial.loc[pointing_region]
@@ -1171,7 +1180,7 @@ class TrialAugmenter():
         features = [augmented_trial]
         errors = []
         
-        if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
+        if metadata.is_pointing and f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
             # get pointing region
             pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
             pointing_frame = augmented_trial.loc[pointing_region]
@@ -1201,7 +1210,7 @@ class TrialAugmenter():
         features = [augmented_trial]
         errors = []
         
-        if f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:            
+        if metadata.is_pointing and f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:            
             # get ray
             ray = np.zeros((augmented_trial.shape[0], len(ray_labels)))
             ray.fill(np.nan)
@@ -1219,7 +1228,7 @@ class TrialAugmenter():
         ray_key = "OPTIMAL_FINGER"
         pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
         pointing_frame = augmented_trial.loc[pointing_region]
-        if pointing_frame.shape[0] < 0:
+        if pointing_frame.shape[0] < 0 or not metadata.is_pointing:
             # skip, as no HFRC, as no pointing
             return (augmented_trial, [])
         ray_origin = f"{metadata.hand}_INDEX_TIP"
@@ -1408,7 +1417,7 @@ class TrialAugmenter():
             return (augmented_trial, [err])
         
         active_target = (metadata.target[0], metadata.target[1])
-        if trial_targets_json["ACTIVE"] != metadata.active_target_str:
+        if "ACTIVE" in trial_targets_json and (trial_targets_json["ACTIVE"] != metadata.active_target_str and trial_targets_json["ACTIVE"] != "99999"):
             err = f"Trial metadata does not match target data ({trial_targets_json['ACTIVE']} != {metadata.active_target_str}): {metadata.participant} - {metadata.targets_fname}"
             # console.print(f"[red]{err}[/red]")
             return (augmented_trial, [err])
