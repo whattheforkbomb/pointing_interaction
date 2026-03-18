@@ -286,6 +286,7 @@ dataset_builder = PointingDatasetBuilder(
     flatten_sequences=True,
     trials=trials
 )
+collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_sequence_length//resample, window_size, predicted_frames, flattened=True)
 
 dataset = None
 print("Preparing Dataset")
@@ -308,7 +309,7 @@ train_indices, test_indices = next(dataset.train_test_split(0.8, [
 # Unable to pass generator, or partially train, must provide the full set of data...
 print("Fetching subsets")
 batch_size = 128
-train_dataloader = DataLoader(dataset, batch_size, sampler=SubsetRandomSampler(train_indices))
+train_dataloader = DataLoader(dataset, batch_size, sampler=SubsetRandomSampler(train_indices), collate_fn=collate_func)
 train_subset_x = np.zeros((train_indices.shape[0], len(input_features) * window_size))
 train_subset_y = np.zeros(train_indices.shape[0])
 
@@ -332,7 +333,7 @@ ab_classifier_model = ab_classifier_model.fit(train_subset_x, train_subset_y)
 del train_subset_x
 del train_subset_y
 
-test_dataloader = DataLoader(dataset, batch_size, sampler=SubsetRandomSampler(test_indices))
+test_dataloader = DataLoader(dataset, batch_size, sampler=SubsetRandomSampler(test_indices), collate_fn=collate_func)
 test_subset_x = np.zeros((test_indices.shape[0], len(input_features) * window_size))
 test_subset_y = np.zeros(test_indices.shape[0])
 

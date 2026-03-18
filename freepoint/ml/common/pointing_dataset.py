@@ -249,7 +249,7 @@ class PointingDataset(Dataset):
         # return (features, labels, seq_length)
 
     @staticmethod
-    def collate(data_tuple, expected_input_size, window_size=-1, predicted_size=-1):
+    def collate(data_tuple, expected_input_size, window_size=-1, predicted_size=-1, flattened=False):
         feature_tensors = []
         label_tensors = [] 
         seq_length_tensors = []
@@ -259,8 +259,8 @@ class PointingDataset(Dataset):
         expected_label_size = predicted_size if predicted_size > 0 else expected_input_size
 
         for f, l, s, a in data_tuple:
-            input_valid = f is not None and f.shape[0] == expected_input_size
-            output_valid = l is not None and l.shape[0] == expected_label_size
+            input_valid = f is not None and ((f.shape[0] == expected_input_size and not flattened) or (flattened and f.ndim == 1))
+            output_valid = l is not None and (l.shape[0] == expected_label_size)
             # print(input_valid, output_valid, f.shape[0], l.shape[0], expected_input_size, expected_label_size)
             if input_valid and output_valid:
                 feature_tensors.append(torch.tensor(f, dtype=torch.float32))
@@ -269,7 +269,7 @@ class PointingDataset(Dataset):
                 annotations.append(a)
             else:
                 dropped_samples.append(f"Invalid batch item found - input size: {f.shape} ((..., {expected_input_size}) expected), output size: {l.shape} ((..., {predicted_size}) expected) = input_valid: {input_valid}, output_valid: {output_valid} - {a}\n")
-        # print([x.shape for x in label_tensors])
+        print("\n".join(dropped_samples))
         return torch.stack(feature_tensors), torch.stack(label_tensors), torch.stack(seq_length_tensors), annotations, dropped_samples
 
 
@@ -411,7 +411,7 @@ class PointingDatasetBuilder():
                         last_window_idx = last_gesture_frame+step_size-1
                         last_valid_frame = last_gesture_frame+step_size
                         first_window_idx = np.max((first_window_idx, 0))
-                        
+
                     last_window_idx = np.min((last_window_idx, trial_frame_count-1))
                     last_valid_frame = np.min((last_valid_frame, trial_frame_count))
 
