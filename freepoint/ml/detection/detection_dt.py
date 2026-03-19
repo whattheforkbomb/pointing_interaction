@@ -315,7 +315,7 @@ train_subset_y = np.zeros(train_indices.shape[0])
 
 with Progress() as p_bar:
     c_task = p_bar.add_task(f"Building training input and output matrices: ", total=len(train_dataloader))
-    for i, (x, y, size, meta) in enumerate(train_dataloader):
+    for i, (x, y, size, meta, dropped) in enumerate(train_dataloader):
         print(f"processing {i}, {x.shape}, {y.shape}")
         start = batch_size*i
         end = start+batch_size
