@@ -107,9 +107,87 @@ class PointingDataset(Dataset):
         train_indices, validate_indices = next(self.stratified_ratio_dataset_split(validation_ratio, stratification_field_extractors, truncation=truncation, sample_indices=train_indices))
 
         return (train_indices, validate_indices, test_indices)
-    
+
+    '''
+        Leave N Out Cross Validation
+
+        For typical Leave One Out Cross Validation you need to provide some aspect of the data you wish to exclude from training, such as a participant, target, condition, etc... We are training a model on data across 3 different datasets. If we were to remove targets or participants alone, we could unbalance the data in the training and validation sets, but explicitly intending to do so, e.g. removing participants only from one study.
+        This function looks to allow for leave one/n out fold creation, but ensuring the same aspect/s is removed for each dataset (e.g. 1 participant from each dataset).
+    '''
+    def nested_lnocv_split_dataset(self, folds: int, nesting_extractor: Callable[[dict[str, Any]], str], lnocv_field_extractor: Callable[[dict[str, Any]], str], truncate: None|tuple[float, Callable[[dict[str, Any]], bool]] = None):
+        prng = np.random.RandomState(628318)
+
+        def generate_folds(samples: dict[str, dict[str, list[int]]], fields: dict[str, tuple[int, set[str]]]):
+            train_validate_folds = []
+
+            for fold_idx in range(folds):
+                fold_train = []
+                fold_validate = []
+                fold_validate_keys = set()
+                for k in samples.keys():
+                    fold_field_count, field_keys = fields[k]
+
+                    # for current fold, identify field keys we want in the validation set
+                    validation_field_keys = set()
+                    
+                    fold_field_key_indices = prng.choice(np.arange(len(field_keys)), np.min([fold_field_count, len(field_keys)]), replace=False).tolist()
+
+                    for idx in fold_field_key_indices:
+                        validation_field_keys.add(field_keys.pop(idx))
+                    
+                    validate_samples = []
+                    train_samples = []
+                    for field_key, indices in samples[k].items():
+                        if field_key in validation_field_keys:
+                            validate_samples.append(indices)
+                        else:
+                            train_samples.append(indices)
+                    validate_samples = np.concatenate(validate_samples)
+                    train_samples = np.concatenate(train_samples)
+
+                    fold_train.append(train_samples)
+                    fold_validate.append(validate_samples)
+
+                fold_train = np.concatenate(fold_train)
+                fold_validate = np.concatenate(fold_validate)
+                fold_validate_keys |= validation_field_keys
+
+                print(f"    | LNOCV sizes - Train: {fold_train.shape[0]}, Validate: {fold_validate.shape[0]} ({(fold_validate.shape[0] / (fold_train.shape[0] + fold_validate.shape[0]))*100:.2f}%)")
+                train_validate_folds.append((fold_train, validate_samples, fold_validate_keys))
+            return train_validate_folds
+
+        dataset_groups = {}
+        nested_fold_sizes = {}
+
+        # perform stratified truncation if required
+        sample_indices = None
+        if truncate is not None:
+            sample_indices, _ = next(self.stratified_ratio_dataset_split(truncate[0], truncate[1]))
+        else:
+            sample_indices = np.array(range(len(self.data)))
+
+        # go through the trials and place into the appropriate dataset group and nested within that the lnocv_field group
+        for sample_idx in sample_indices:
+            sample_annotations = self.data[sample_idx][-1]
+            nesting_field = nesting_extractor(sample_annotations)
+            field_key = lnocv_field_extractor(sample_annotations)
+
+            if nesting_field not in dataset_groups:
+                dataset_groups[nesting_field] = {}
+                nested_fold_sizes[nesting_field] = set()
+            
+            dataset_groups[nesting_field][field_key] = dataset_groups[nesting_field].get(field_key, []) + [sample_idx]
+            nested_fold_sizes[nesting_field].add(field_key)
+        
+        nested_fold_sizes = {
+            k: (len(v) // folds, list(v)) for k, v in nested_fold_sizes.items()
+        }
+
+        # once we have the groups, generate the folds, such that we have the same ratio of groups per dataset
+        train_validate_folds = generate_folds(dataset_groups, sample_indices, nested_fold_sizes)
+        return train_validate_folds
+
     # Leave N out cross validation
-    ''''''
     def lnocv_split_dataset(self, folds, lnocv_field_extractors, truncate=None):
         def get_leavepout_fields(sample):
             strat = []
@@ -331,7 +409,7 @@ class PointingDatasetBuilder():
         return trials if len(trials) > 0 else None
     
     @staticmethod
-    def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str, dict[str, int]], tuple[pd.DataFrame, dict[str, int]]] | None, feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, frame_restrictions=ANY_PHASE, progress=None, workers=16, log_file=None):
+    def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str, dict[str, int]], tuple[pd.DataFrame, dict[str, int]]] | None, allow_padded_trials: bool, feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, frame_restrictions=ANY_PHASE, progress=None, workers=16, log_file=None):
         
         step_size = -1 if window_size == -1 else (window_size*resample)
         scaled_prediction_range = predicted_frames*resample if predicted_frames > 0 else predicted_frames
@@ -453,7 +531,7 @@ class PointingDatasetBuilder():
             # If gesture starts near trial beginning, add padding (leading) to ensure can construct a window where the predict frames have valid indices
             # don't want to allow padding if those frames are also predicted, as don't want model to predict padded values.
             if first_window_idx < 0:
-                if not_predicted_frames > 0:
+                if not_predicted_frames > 0 and allow_padded_trials:
                     # print(first_window_idx, trial_frame_count-first_window_idx)
                     df = pad_leading(df, trial_frame_count-first_window_idx, log=(log_file, trial_key))
                 else:
@@ -593,7 +671,7 @@ class PointingDatasetBuilder():
                  gap_filling: Callable[[pd.DataFrame, str, dict[str,int]], tuple[pd.DataFrame|None, dict[str,int]]], 
                  feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], 
                  predicted_frames: int = -1, window_size = 50, cache_limit = 1024, 
-                 frame_restrictions=ANY_PHASE, sample_rate=1, limit=-1, flatten_sequences = False, 
+                 frame_restrictions=ANY_PHASE, sample_rate=1, limit=-1, flatten_sequences = False, allow_padded_trials = False,
                  restrictions: Callable[[str, dict[str, Any]], bool] | None = None, trials = None):
         super().__init__()
         self.feature_extractor = feature_extractor
@@ -606,11 +684,12 @@ class PointingDatasetBuilder():
         self.trials = trials if trials is not None else PointingDatasetBuilder.__fetchtrials__(data_directories, limit, restrictions)
         self.cache_limit = cache_limit
         self.cache = cache
+        self.allow_padded_trials = allow_padded_trials
         self.frame_restrictions = frame_restrictions
         self.flatten_sequences = flatten_sequences
     
     def build(self, progress_bar=None, workers=8, log_file=None):
-        self.windows = PointingDatasetBuilder.parallel_sliding_window_generation(self.trials.items(), self.window_size, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate, feature_extractor=self.feature_extractor, trial_cache=self.cache, cache_limit=self.cache_limit, frame_restrictions=self.frame_restrictions, progress=progress_bar, workers=workers, log_file=log_file)
+        self.windows = PointingDatasetBuilder.parallel_sliding_window_generation(self.trials.items(), self.window_size, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate, allow_padded_trials=self.allow_padded_trials, feature_extractor=self.feature_extractor, trial_cache=self.cache, cache_limit=self.cache_limit, frame_restrictions=self.frame_restrictions, progress=progress_bar, workers=workers, log_file=log_file)
         
         print(f"cache initialised: {len(self.cache)}")
         print(f"Generated {len(self.windows)} sliding windows for resample of {self.sample_rate}.")

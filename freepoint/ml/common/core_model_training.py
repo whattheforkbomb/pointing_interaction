@@ -417,7 +417,7 @@ def load_output_features(output_feature_list_paths, classification=False):
 def halving_random_parameter_search(
     model, training_data_dirs, input_feature_lists, output_features, expected_trial_length,
     sample_rate, checkpoint_dir, cache_limit, feature_extractor, frame_restrictions, report_func=(None, None),
-    trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, halving_factor=1.5, epsilon=5e-3, lr=2e-3
+    trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, halving_factor=1.5, allow_padded_trials=False, epsilon=5e-3, lr=2e-3
 ):
     model_tuning_dir = join(checkpoint_dir, "Tuning")
     if not isdir(model_tuning_dir):
@@ -529,6 +529,7 @@ def halving_random_parameter_search(
                     hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1),
                     cache_limit,
+                    allow_padded_trials=allow_padded_trials,
                     frame_restrictions=frame_restrictions(hp),
                     sample_rate=sample_rate,
                     trials=trials
@@ -542,10 +543,10 @@ def halving_random_parameter_search(
             previous_hp = {**hp}
 
             print(f"    | Splitting Dataset for Leave N Out Cross Validation.")
-            cv_folds = dataset.lnocv_split_dataset(
+            cv_folds = dataset.nested_lnocv_split_dataset(
                 3, 
-                [lambda a: a[PointingDatasetBuilder.CLUSTER]], 
-                # [lambda a: a[PointingDatasetBuilder.DATASET_ID], lambda a: a[PointingDatasetBuilder.PARTICIPANT]], 
+                lambda a: a[PointingDatasetBuilder.DATASET_ID],
+                lambda a: a[PointingDatasetBuilder.PARTICIPANT],
                 (dataset_limit, [lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1], lambda a: a[PointingDatasetBuilder.DATASET_ID]])
             )
 
