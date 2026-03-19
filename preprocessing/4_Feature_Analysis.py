@@ -30,7 +30,7 @@ AUGMENTED_TRIAL_DIR = "AUGMENTED"
 DATA_DIRS = [
     f"OldPointingData/{AUGMENTED_TRIAL_DIR}",
     f"NewPointingData/{AUGMENTED_TRIAL_DIR}",
-    # f"NonPointingData/{AUGMENTED_TRIAL_DIR}"
+    f"NonPointingData/{AUGMENTED_TRIAL_DIR}"
 ]
 RANDOM_SEED = 31415697
 
@@ -42,6 +42,7 @@ FIRST_GESTURE_FRAME = "First Gesture Frame"
 FIRST_HOLD_FRAME = "First Hold Frame"
 LAST_HOLD_FRAME = "Last Hold Frame"
 LAST_GESTURE_FRAME = "Last Gesture Frame"
+DATASET_ID = "DATASET_ID"
 
 console = Console()
 
@@ -56,21 +57,43 @@ class OnlineStats:
     Welford's online algorithm for mean and variance of fixed-length vectors.
     Maintains stats per group key.
     """
-    def __init__(self, n_points: int):
+    def __init__(self, n_points: int, trial_count: int):
         self.n_points = n_points
-        self.counts: dict[str, np.ndarray] = {}
-        self.means: dict[str, np.ndarray] = {}
-        self.M2s: dict[str, np.ndarray] = {}
+        self.trial_count = trial_count
+        self.counts: dict[str, np.ndarray|float] = {}
+        self.means: dict[str, np.ndarray|float] = {}
+        self.M2s: dict[str, np.ndarray|float] = {}
+        self.histograms: dict[str, np.ndarray] = {}
         self.max_length = 0
 
-    def update_batch(self, keys: list[str], trimmed_df: pd.DataFrame):
+    def update_batch(self, feature_keys: list[str], trimmed_df: pd.DataFrame, temporal_features: dict[str, int], trial_length: int, trial_idx: int):
         length = trimmed_df.shape[0]
 
-        for key in keys:
+        for key in feature_keys:
             if key in trimmed_df:
-                self.update(key, trimmed_df.loc[:,[key]].values.reshape(-1), length)
+                self.update_frame_feature(key, trimmed_df.loc[:,[key]].values.reshape(-1), length)
 
-    def update(self, key: str, vec: np.ndarray, length: int):
+        for temporal_key, temporal_val in temporal_features.items():
+            self.update_trial_feature(temporal_key, temporal_val, 1 if "DURATION" in temporal_key else trial_length, trial_idx)
+
+    # For features evaluated across the whole trial (e.g. durations, phase counts)
+    def update_trial_feature(self, key: str, stat: int, length: int, trial_idx: int):
+        if key not in self.counts:
+            self.counts[key] = 0.
+            self.means[key] = 0.
+            self.M2s[key] = 0.
+            self.histograms[key] = np.zeros(self.trial_count) + np.nan
+        # print(vec.shape, length, self.means[key].shape, self.means[key][:length].shape)
+        self.histograms[key][trial_idx] = stat
+
+        self.counts[key] += length
+        cnt = self.counts[key]
+        delta = stat - self.means[key]
+        self.means[key] += delta / cnt
+        self.M2s[key] += delta * (stat - self.means[key])
+
+    # For features evaluated for each frame of the gesture
+    def update_frame_feature(self, key: str, vec: np.ndarray, length: int):
         assert vec.shape[0] <= self.n_points, "Vector length mismatch."
         if key not in self.counts:
             self.counts[key] = np.zeros(self.n_points, dtype=np.float64)
@@ -78,23 +101,42 @@ class OnlineStats:
             self.M2s[key] = np.zeros(self.n_points, dtype=np.float64)
         # print(vec.shape, length, self.means[key].shape, self.means[key][:length].shape)
 
-        self.counts[key][:length] += 1
+        nan_vals = np.isnan(vec)
+        self.counts[key][:length][~nan_vals] += 1
         cnt = self.counts[key]
         self.means[key][:length][np.isnan(self.means[key][:length])] = 0
-        delta = vec - self.means[key][:length]
-        self.means[key][:length] += delta / cnt[:length]
-        self.M2s[key][:length] += delta * (vec - self.means[key][:length])
+        delta = vec[~nan_vals] - self.means[key][:length][~nan_vals]
+        self.means[key][:length][~nan_vals] += delta / cnt[:length][~nan_vals]
+        self.M2s[key][:length][~nan_vals] += delta * (vec[~nan_vals] - self.means[key][:length][~nan_vals])
 
-    def finalize(self, trim_length: int) -> pd.DataFrame:
+    def finalise(self, trim_length: int) -> pd.DataFrame:
         """
         Returns a tidy DataFrame with columns: group, t (0..100), mean, std
         """
         # t = np.linspace(0, 100, num=self.n_points)
         plot_index = np.arange(-10, trim_length + 10)
-        rows = {
+        frame_rows = {
             "index": plot_index
         }
-        for key in self.counts:
+        stats = {}
+        histograms = {}
+        bin_count = 20
+
+        def get_histogram(key):
+            h = self.histograms[key][~np.isnan(self.histograms[key])]
+            start = np.min(h)
+            end = np.max(h)
+            hist_bins = np.linspace(start, end, bin_count+1)
+            hist, _ = np.histogram(h, bins=hist_bins, range=(start, end))
+            hist_data_kwargs = {
+                "weights": [hist], 
+                "color": ["red"],
+                "label": key,
+                "bins": hist_bins
+            }
+            histograms[key] = hist_data_kwargs
+
+        def finalise_frame_stats(key):
             count = self.counts[key][:trim_length] - 1
             count[(count[:] < 1)] = np.nan
             # truncate to the max observed gesture length
@@ -103,11 +145,31 @@ class OnlineStats:
             std = np.zeros_like(plot_index) + np.nan
             std[10:-10] = np.sqrt(self.M2s[key][:trim_length] / count) # if cnt > 1 else np.zeros_like(mean)
             
-            rows[f"{key}_mean"] = mean
-            rows[f"{key}_stddev"] = std
-            # for tt, m, s in zip(plot_index, mean, std):
-            #     rows.append({"group": key, "t": tt, "mean": m, "std": s, "n": cnt})
-        return pd.DataFrame(rows)
+            frame_rows[f"{key}_mean"] = mean
+            frame_rows[f"{key}_stddev"] = std
+
+        def finalise_trial_stats(key):
+            count = self.counts[key] - 1
+            # truncate to the max observed gesture length
+            mean = self.means[key]
+            std = np.sqrt(self.M2s[key] / count)
+            
+            stats[key] = {
+                "mean": mean,
+                "standard deviation": std,
+                "count": np.sum(self.histograms[key][~np.isnan(self.histograms[key])])
+            }
+
+        for key in self.counts:
+            if "FRAMES" in key:
+                finalise_trial_stats(key)
+            elif "DURATION" in key:
+                finalise_trial_stats(key)
+                get_histogram(key)
+            else:
+                finalise_frame_stats(key)
+        
+        return pd.DataFrame(frame_rows), pd.DataFrame(stats), histograms
 
 def fetch_trials(data_dirs: list[str], limit: int = -1, restrictions: Callable[[str, dict[str, Any]], bool] | None = None) -> None|dict[str, tuple[str, dict[str,Any]]]:
     trials = {}
@@ -135,7 +197,7 @@ def fetch_trials(data_dirs: list[str], limit: int = -1, restrictions: Callable[[
         for trial_key in trial_files:
             include_trial = restrictions is None or restrictions(trial_key, data_annotations[trial_key])
             if include_trial:
-                trials[trial_key] = (join(data_dir, trial_key), data_annotations[trial_key] | {"CLUSTER": data_annotations[trial_key]["Target"][0:2], "PARTICIPANT": trial_key.split('_')[0], "DATASET_ID": dataset_id, "LEVEL_OF_FOCUS": "FOCUSED" if "FOCUSED" in trial_key else ("DISTRACTED" if "DISTRACTED" in trial_key else "NA")})
+                trials[trial_key] = (join(data_dir, trial_key), data_annotations[trial_key] | {"CLUSTER": data_annotations[trial_key]["Target"][0:2], "PARTICIPANT": trial_key.split('_')[0], DATASET_ID: dataset_id, "LEVEL_OF_FOCUS": "FOCUSED" if "FOCUSED" in trial_key else ("DISTRACTED" if "DISTRACTED" in trial_key else "NA")})
 
     return trials if len(trials) > 0 else None
 
@@ -157,45 +219,54 @@ def main(root_dir: Path, plot_dir: Path):
     data_dirs = [join(root_dir, d) for d in DATA_DIRS]
     # Fetch Trials and Annotations
     # We limit to right handed trials, as this will include mirrored left handed trials.
-    trials = fetch_trials(data_dirs, restrictions = lambda _, trial_annotations: trial_annotations["Gesture Hand"] == "RIGHT")
+    limit = -1
+    trials = fetch_trials(data_dirs, restrictions = lambda _, trial_annotations: trial_annotations["Gesture Hand"] == "RIGHT", limit=limit)
     if not trials:
         raise RuntimeError("No CSV files found in data directories.")
 
     # Random sample ~10% for plotting
     k = {
-        key: max(1, int(len(listdir(join(root_dir, key))) * 0.1))
+        key: int(limit * 0.1) if (limit > 0) else max(1, int(len(listdir(join(root_dir, key))) * 0.1))
         for key in DATA_DIRS
     }
     # print(k)
     plot_files = [
-        trial for key in DATA_DIRS for trial in random.sample([trial_key for trial_key, (_, ann) in trials.items() if f'{ann["DATASET_ID"]}/AUGMENTED' == key], k[key])
+        trial for key in DATA_DIRS for trial in random.sample([trial_key for trial_key, (_, ann) in trials.items() if f'{ann[DATASET_ID]}/AUGMENTED' == key], k[key])
     ]
 
     # Online stats per group
     # presume the max possible gesture length is 450 frames
     # Will want one of these for each 'group' we want to process
-    overall_stats = OnlineStats(450)
-    non_pointing_stats = OnlineStats(450)
-    hipfire_stats = OnlineStats(450)
-    outstretched_stats = OnlineStats(450)
-    proximal_stats = OnlineStats(450)
-    distracted_stats = OnlineStats(450)
-    focused_stats = OnlineStats(450)
+    frame_count = 450
+    trial_count = len(trials)
+    overall_stats = OnlineStats(frame_count, trial_count)
+    pointing_stats = OnlineStats(frame_count, trial_count)
+    non_pointing_stats = OnlineStats(frame_count, trial_count)
+    hipfire_stats = OnlineStats(frame_count, trial_count)
+    outstretched_stats = OnlineStats(frame_count, trial_count)
+    proximal_stats = OnlineStats(frame_count, trial_count)
+    distracted_stats = OnlineStats(frame_count, trial_count)
+    focused_stats = OnlineStats(frame_count, trial_count)
     # participant_stats = OnlineStats(450) # show plots for a single participant
     # target_stats = OnlineStats(450) # show plots for a single target
 
     # Collect plotting samples (only for the sampled files)
     plot_rows = []
 
-    feature_cols = ["RIGHT_ELBOW_FLEXION VECTOR_COSINE", "RIGHT_SHOULDER_FLEXION VECTOR_COSINE", "RIGHT_FOREARM_HEAD_ALIGNMENT VECTOR_COSINE", "RIGHT_FOREARM_HEAD_ALIGNMENT PITCH", "RIGHT_FOREARM_HEAD_ALIGNMENT YAW", "RIGHT_SHOULDER_TO_RIGHT_HAND DISTANCE", "HEAD_RIGHT_HAND DISTANCE", "RIGHT_INDEX_TIP_VELOCITY_MAGNITUDE", "RIGHT_HAND_VELOCITY_MAGNITUDE", "RIGHT_HAND_RIGHT_SHOULDER_FRONTAL DISTANCE", "RIGHT_HAND_TORSO_SAGITTAL DISTANCE", "RIGHT_HAND_TORSO_TRANSVERSE DISTANCE", "RIGHT_HAND_TORSO_FRONTAL DISTANCE", "HEAD YAW", "RIGHT_FINGER_FLEXION VECTOR_COSINE"]
+    feature_cols = [
+        "RIGHT_ELBOW_FLEXION VECTOR_COSINE", "RIGHT_SHOULDER_FLEXION VECTOR_COSINE", "RIGHT_FOREARM_HEAD_ALIGNMENT VECTOR_COSINE", "RIGHT_FOREARM_HEAD_ALIGNMENT PITCH", "RIGHT_FOREARM_HEAD_ALIGNMENT YAW", "RIGHT_SHOULDER_TO_RIGHT_HAND DISTANCE", "HEAD_RIGHT_HAND DISTANCE", "RIGHT_INDEX_TIP_VELOCITY_MAGNITUDE", "RIGHT_HAND_VELOCITY_MAGNITUDE", "RIGHT_HAND_RIGHT_SHOULDER_FRONTAL DISTANCE", "RIGHT_HAND_TORSO_SAGITTAL DISTANCE", "RIGHT_HAND_TORSO_TRANSVERSE DISTANCE", "RIGHT_HAND_TORSO_FRONTAL DISTANCE", "HEAD YAW", "RIGHT_FINGER_FLEXION VECTOR_COSINE"
+    ]
+    temporal_cols = [
+        "LEFT_IS_NULL_PHASE", "RIGHT_IS_NULL_PHASE", "RIGHT_IS_START_PHASE", "RIGHT_IS_POINTING_PHASE", "IS_NULL_PHASE", "IS_START_PHASE", "IS_POINTING_PHASE"
+    ]
 
-    max_trial_length = 0
+    max_gesture_length = 0
     with Progress() as t_bar: 
         t_task = t_bar.add_task(f"Calculating feature breakdowns", total=len(trials))
-        for trial_key, (path, annotations) in trials.items():
+        for trial_idx, (trial_key, (path, annotations)) in enumerate(trials.items()):
 
             try:
-                df = pd.read_csv(path, usecols=feature_cols)
+                df = pd.read_csv(path, usecols=feature_cols+temporal_cols)
             except Exception as e:
                 print(f"[ERROR] Failed to read {path}: {e}")
                 t_bar.advance(t_task, 1)
@@ -204,34 +275,55 @@ def main(root_dir: Path, plot_dir: Path):
             start_frame = annotations[FIRST_GESTURE_FRAME]
             last_frame = annotations[LAST_GESTURE_FRAME]
             trimmed_df = df.loc[start_frame:last_frame]
-            if max_trial_length < trimmed_df.shape[0]:
-                max_trial_length = trimmed_df.shape[0]
+            trial_length = df.shape[0]
+            if max_gesture_length < trimmed_df.shape[0]:
+                max_gesture_length = trimmed_df.shape[0]
+
+            gesture_duration_ms = (last_frame - start_frame) * 10
+
+            trial_temporal_stats = {
+                "LEFT NULL FRAMES": np.sum(df["LEFT_IS_NULL_PHASE"].values),
+                "RIGHT NULL FRAMES": np.sum(df["RIGHT_IS_NULL_PHASE"].values),
+                "RIGHT START FRAMES": np.sum(df["RIGHT_IS_START_PHASE"].values),
+                "RIGHT HOLD FRAMES": np.sum(df["RIGHT_IS_POINTING_PHASE"].values),
+                "NULL FRAMES": np.sum(df["IS_NULL_PHASE"].values),
+                "START FRAMES": np.sum(df["IS_START_PHASE"].values),
+                "HOLD FRAMES": np.sum(df["IS_POINTING_PHASE"].values),
+                "GESTURE DURATION (ms)": gesture_duration_ms
+            }
+
+            if "NonPointingData" != annotations[DATASET_ID]:
+                trial_temporal_stats["HOLD DURATION (ms)"] = (annotations[LAST_HOLD_FRAME] - annotations[FIRST_HOLD_FRAME]) * 10
+                trial_temporal_stats["START DURATION (ms)"] = (annotations[FIRST_HOLD_FRAME] - start_frame) * 10
 
             # Update streaming stats
-            overall_stats.update_batch(feature_cols, trimmed_df)
+            overall_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
 
             groups = {"Overall": "All Trials"}
 
             match annotations["Behaviour"][1]:
                 case "HIPFIRE" | "HIP-FIRE":
-                    hipfire_stats.update_batch(feature_cols, trimmed_df)
+                    hipfire_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
+                    pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
                     groups["Gesture Breakdown"] = "Hipfire"
                 case "PROXIMAL":
-                    proximal_stats.update_batch(feature_cols, trimmed_df)
+                    proximal_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
+                    pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
                     groups["Gesture Breakdown"] = "Proximal"
                 case "OUTSTRETCHED":
-                    outstretched_stats.update_batch(feature_cols, trimmed_df)
+                    outstretched_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
+                    pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
                     groups["Gesture Breakdown"] = "Outstretched"
                 case _:
-                    non_pointing_stats.update_batch(feature_cols, trimmed_df)
+                    non_pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
                     groups["Gesture Breakdown"] = "Non-Pointing"
 
             match annotations["LEVEL_OF_FOCUS"]:
                 case "FOCUSED":
-                    focused_stats.update_batch(feature_cols, trimmed_df)
+                    focused_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
                     groups["Level of Focus"] = "Focused"
                 case "DISTRACTED":
-                    distracted_stats.update_batch(feature_cols, trimmed_df)
+                    distracted_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
                     groups["Level of Focus"] = "Distracted"
                 case _:
                     pass
@@ -240,30 +332,60 @@ def main(root_dir: Path, plot_dir: Path):
             if trial_key in plot_files:
                 plot_rows.append((trimmed_df, groups))
 
-    # Finalize means/std
-    overall_mean_std = overall_stats.finalize(max_trial_length)
+    # Finalise means/std
+    overall_mean_std, overall_stats, overall_histograms = overall_stats.finalise(max_gesture_length)
     # print(overall_mean_std.shape, overall_mean_std.columns)
-    # non_pointing_mean_std = non_pointing_stats.finalize()
-    hipfire_mean_std = hipfire_stats.finalize(max_trial_length)
-    proximal_mean_std = proximal_stats.finalize(max_trial_length)
-    outstretched_mean_std = outstretched_stats.finalize(max_trial_length)
-    focused_mean_std = focused_stats.finalize(max_trial_length)
-    distracted_mean_std = distracted_stats.finalize(max_trial_length)
+    pointing_mean_std, pointing_stats, pointing_histograms = pointing_stats.finalise(max_gesture_length)
+    non_pointing_mean_std, non_pointing_stats, non_pointing_histograms = non_pointing_stats.finalise(max_gesture_length)
+    hipfire_mean_std, hipfire_stats, hipfire_histograms = hipfire_stats.finalise(max_gesture_length)
+    proximal_mean_std, proximal_stats, proximal_histograms = proximal_stats.finalise(max_gesture_length)
+    outstretched_mean_std, outstretched_stats, outstretched_histograms = outstretched_stats.finalise(max_gesture_length)
+    focused_mean_std, focused_stats, focused_histograms = focused_stats.finalise(max_gesture_length)
+    distracted_mean_std, distracted_stats, distracted_histograms = distracted_stats.finalise(max_gesture_length)
 
     # Assemble plotting data
     # plot_df = pd.concat(plot_rows, ignore_index=True) if plot_rows else pd.DataFrame(columns=["file", "group", "t", "y"])
+    # print(overall_stats)
 
+    for gk, stat_df, histograms in [
+        ("Overall", overall_stats, overall_histograms),
+        ("Pointing", pointing_stats, pointing_histograms), 
+        ("Non-Pointing", non_pointing_stats, non_pointing_histograms),
+        ("Outstretched", outstretched_stats, outstretched_histograms),
+        ("Hipfire", hipfire_stats, hipfire_histograms),
+        ("Proximal", proximal_stats, proximal_histograms),
+        ("Focused", focused_stats, focused_histograms),
+        ("Distracted", distracted_stats, distracted_histograms),
+    ]:
+        stat_df.to_csv(join(plot_dir, f"{gk}_stats.csv"))
+
+        n_col = len(histograms.keys())
+        fig, axes = plt.subplots(ncols=n_col, figsize=(6 * n_col, 4), squeeze=False)
+        for i, (f, hist_kwargs) in enumerate(histograms.items()):
+            axes[0, i].hist(hist_kwargs["bins"][:-1], hist_kwargs["bins"], histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=hist_kwargs['weights'], color = hist_kwargs['color'])
+            axes[0, i].set_xlabel("(ms)")
+            axes[0, i].set_ylabel(f)
+            fig.suptitle(f"{gk} Gesture Duration Histograms")
+
+
+        fig_name = f"{gk}_gesture_histograms.png"
+        fig.savefig(join(plot_dir, fig_name))
+        plt.close()
+    
     # Plot per group in subplots
 
     # How to group data to plot for comparison
     # (Name, {group_name: group_stats})
     groupings = [
         ( "Overall", { "All Trials": (overall_mean_std, "#4C78A8") } ),
-        ( "Gesture Breakdown", {
+        ( "Gesture Breakdown", { 
+            "Pointing": (pointing_mean_std, "#4C78A8"),
+            "Non-Pointing": (non_pointing_mean_std, "#A84C99")
+        }),
+        ( "Pointing Breakdown", {
             "Outstretched": (outstretched_mean_std, "#A3924D"),
             "Hipfire": (hipfire_mean_std, "#4CA869"),
-            "Proximal": (proximal_mean_std, "#4CA8A8"),
-            # "Non-Pointing": (non_pointing_mean_std, "#A84C99")
+            "Proximal": (proximal_mean_std, "#4CA8A8")
         }),
         ( "Level of Focus", {
             "Focused" : (focused_mean_std, "#A84C4C"),
@@ -307,7 +429,7 @@ def main(root_dir: Path, plot_dir: Path):
                             if group_name in annotation and g in annotation[group_name] and feature in trial:
                                 leading_padding = np.zeros(10) + np.nan
                                 data_frames = trial[feature].values.reshape(-1)
-                                # print(f"data found with {data_frames.shape} frames, with expected index with {index.shape[0]}, max trial length = {max_trial_length}")
+                                # print(f"data found with {data_frames.shape} frames, with expected index with {index.shape[0]}, max trial length = {max_gesture_length}")
                                 tailing_padding = np.zeros(mean.shape[0]-10-data_frames.shape[0]) + np.nan
                                 padded_data = np.concatenate([leading_padding, data_frames, tailing_padding])
                                 ax.plot(index, padded_data, color="#A8A8A8", alpha=0.05, linewidth=1, zorder=1.) #, label=f'{g} - 10%')
