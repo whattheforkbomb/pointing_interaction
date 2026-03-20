@@ -183,7 +183,9 @@ class PointingDataset(Dataset):
                     fold_field_key_indices = prng.choice(np.arange(len(field_keys)), np.min([fold_field_count, len(field_keys)]), replace=False).tolist()
 
                     for field_key_index in fold_field_key_indices:
-                        validation_field_keys.add(field_keys.pop(field_keys_list[field_key_index]))
+                        field_key = field_keys_list[field_key_index]
+                        field_keys.remove(field_key)
+                        validation_field_keys.add(field_key)
                     
                     validate_samples = []
                     train_samples = []
