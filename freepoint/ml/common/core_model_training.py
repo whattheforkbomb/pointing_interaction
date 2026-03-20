@@ -517,6 +517,7 @@ def halving_random_parameter_search(
             different_params = [k for k in dataset_parameter_keys if k not in previous_hp or hp[k] != previous_hp[k]]
             if len(different_params) > 0:
                 data_cache = OrderedDict()
+                dataset = None # clear reference to last dataset, as to drop the old trial cache
                 feature_extraction_error_path = f"{feature_processing_log_file}-{halving_iteration}-{hpg_idx}.tsv"
                 # to reduce logs, especially when the process is going to fail, clear the last set of logs that were written for the current halving iteration
                 if isfile(feature_extraction_error_path):
