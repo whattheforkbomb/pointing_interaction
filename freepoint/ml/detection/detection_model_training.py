@@ -482,6 +482,19 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     dataset_builder_logfile = join(checkpoint_dir, "dataset_builder_logs.tsv")
 
     trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, restrictions = None)
+    train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
+        trials, 0.2, 
+        lambda a: a[PointingDatasetBuilder.DATASET_ID],
+        lambda a: a[PointingDatasetBuilder.PARTICIPANT]
+    )
+    train_validate_trials = train_trials | validate_trials
+
+    print("Taking 20% of participants from each dataset:")
+    print("\n".join(excluded_trial_groups))
+    with open(dataset_builder_logfile, 'a') as dataset_builder_log:
+        dataset_builder_log.write("Taking 20% of participants from each dataset:")
+        dataset_builder_log.write("\n".join(excluded_trial_groups))
+
     # print(trials)
     model = None
     output_features = [x[0] for x in output_feature_list]
@@ -537,7 +550,13 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         lambda labels, predictions, sequence_lengths, annotations: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, confusion_matrix),
     )
     # Perform parameter tuning, or load last hyper_params.
-    hyperparams = halving_random_parameter_search(model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, checkpoint_dir, args.cache_limit, get_features, lambda hp: PointingDatasetBuilder.CONTAINS_GESTURE, report_func=report_func, trials=trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor, allow_padded_trials=args.padding_allowed)
+    hyperparams = halving_random_parameter_search(
+        model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, 
+        checkpoint_dir, args.cache_limit, get_features, lambda hp: PointingDatasetBuilder.CONTAINS_GESTURE, 
+        report_func=report_func, trials=train_validate_trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, 
+        max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor, 
+        allow_padded_trials=args.padding_allowed
+    )
     
     input_features = hyperparams.get("input_features", input_feature_lists[0])
     print(f"  | Using {len(input_features)} input features")
@@ -550,7 +569,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
     sample_rate = sample_rate if sample_rate else 1
     data_cache = OrderedDict()
-    dataset_builder = PointingDatasetBuilder(
+    train_dataset_builder = PointingDatasetBuilder(
         args.training_data_dir,
         data_cache,
         nan_strategy,
@@ -561,10 +580,26 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         allow_padded_trials=args.padding_allowed,
         frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
         sample_rate=sample_rate,
-        trials=trials
+        trials=train_trials
     )
     with Progress() as p_bar:
-        dataset = dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+        train_dataset = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+
+    validate_dataset_builder = PointingDatasetBuilder(
+        args.training_data_dir,
+        data_cache,
+        nan_strategy,
+        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate), hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
+        hyperparams.get("predicted_frames", -1), 
+        hyperparams.get("window_size", -1), 
+        args.cache_limit,
+        allow_padded_trials=args.padding_allowed,
+        frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+        sample_rate=sample_rate,
+        trials=validate_trials
+    )
+    with Progress() as p_bar:
+        validate_dataset = validate_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
 
     # nan_frame_count = 0
     # frame_count = 0
@@ -597,15 +632,10 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     # exit()
 
     # we want to ensure that data is stratified such that we have the same ratio of trials from each provided dataset within the subsets and the same ratio of behaviours.
-    train_indices, validation_indices, test_indices = dataset.train_validate_test_split(0.8, 0.8, [
-        lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
-        lambda a: a[PointingDatasetBuilder.DATASET_ID],
-    ])
 
     collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hyperparams.get("window_size", -1), hyperparams.get('predicted_frames', -1))
-    train_loader = DataLoader(dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
-    validation_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(validation_indices), collate_fn=collate_func)
-    test_loader = DataLoader(dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(test_indices), collate_fn=collate_func)
+    train_loader = DataLoader(train_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(train_dataset))), collate_fn=collate_func)
+    validation_loader = DataLoader(validate_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(validate_dataset))), collate_fn=collate_func)
 
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v if k != "input_features" else len(v)}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
@@ -626,6 +656,23 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")
 
+    test_dataset_builder = PointingDatasetBuilder(
+        args.training_data_dir,
+        data_cache,
+        nan_strategy,
+        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate), hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
+        hyperparams.get("predicted_frames", -1), 
+        hyperparams.get("window_size", -1), 
+        args.cache_limit,
+        allow_padded_trials=args.padding_allowed,
+        frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+        sample_rate=sample_rate,
+        trials=test_trials
+    )
+    test_dataset = None
+    with Progress() as p_bar:
+        test_dataset = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+    test_loader = DataLoader(test_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(test_dataset))), collate_fn=collate_func)
 
     model.eval()
     average_test_loss = 1_000_000

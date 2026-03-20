@@ -54,6 +54,55 @@ class PointingDataset(Dataset):
         self.cache_limit = cache_limit
         self.flatten_sequences = flatten_sequences
 
+    @staticmethod
+    def lno_test_train_trial_split(trials: dict, test_ratio: float, nesting_extractor: Callable[[dict[str, Any]], str], lnocv_field_extractor: Callable[[dict[str, Any]], str]):
+        random_state_seed = 628318
+        prng = np.random.RandomState(random_state_seed)
+        nests = {}
+
+        training_trials = {}
+        validate_trials = {}
+        test_trials = {}
+        # go through the trials and place into the appropriate dataset group and nested within that the lnocv_field group
+        for key, (fpath, annotations) in trials.items():
+            nesting_field = nesting_extractor(annotations)
+            field_key = lnocv_field_extractor(annotations)
+
+            if nesting_field not in nests:
+                nests[nesting_field] = set()
+            
+            nests[nesting_field].add(field_key)
+        
+        nested_trial_keys = [] # for logging
+
+        test_trial_keys = set()
+        validate_trial_keys = set()
+        for k in nests.keys():
+            k_options = list(nests[k])
+            k_count = len(k_options)
+            k_test_size = np.max((1, round(k_count * test_ratio)))
+            k_samples = prng.choice(np.arange(k_count), k_test_size*2)
+            
+            fields = [k_options[i] for i in k_samples]
+            test_fields = fields[:k_test_size]
+            validate_fields = fields[k_test_size:]
+            
+            test_trial_keys.update(test_fields)
+            validate_trial_keys.update(validate_fields)
+
+            nested_trial_keys.append(f"{k} | Train: (N={k_count-(k_test_size*2)}), Validate: (N={k_test_size} - {', '.join(validate_fields)}), Test: (N={k_test_size} - {', '.join(test_fields)})")
+        
+        for key, (fpath, annotations) in trials.items():
+            field_key = lnocv_field_extractor(annotations)
+            if field_key in test_trial_keys:
+                test_trials[key] = (fpath, annotations)
+            elif field_key in validate_trial_keys:
+                validate_trials[key] = (fpath, annotations)
+            else:
+                training_trials[key] = (fpath, annotations)
+
+        return training_trials, validate_trials, test_trials, nested_trial_keys
+
     def stratified_ratio_dataset_split(self, ratio, stratification_field_extractors, folds=1, truncation=None, sample_indices=None):
         def get_stratification_fields(sample):
             strat = []
@@ -126,14 +175,15 @@ class PointingDataset(Dataset):
                 fold_validate_keys = set()
                 for k in samples.keys():
                     fold_field_count, field_keys = fields[k]
+                    field_keys_list = list(field_keys)
 
                     # for current fold, identify field keys we want in the validation set
                     validation_field_keys = set()
                     
                     fold_field_key_indices = prng.choice(np.arange(len(field_keys)), np.min([fold_field_count, len(field_keys)]), replace=False).tolist()
 
-                    for idx in fold_field_key_indices:
-                        validation_field_keys.add(field_keys.pop(idx))
+                    for field_key_index in fold_field_key_indices:
+                        validation_field_keys.add(field_keys.pop(field_keys_list[field_key_index]))
                     
                     validate_samples = []
                     train_samples = []
@@ -184,7 +234,7 @@ class PointingDataset(Dataset):
         }
 
         # once we have the groups, generate the folds, such that we have the same ratio of groups per dataset
-        train_validate_folds = generate_folds(dataset_groups, sample_indices, nested_fold_sizes)
+        train_validate_folds = generate_folds(dataset_groups, nested_fold_sizes)
         return train_validate_folds
 
     # Leave N out cross validation
@@ -445,7 +495,7 @@ class PointingDatasetBuilder():
                     errors.append(f"Unable to locate trial: {trial_key}")
                     return (sliding_windows, removed_windows, trial_key, raw_df, errors, warnings)
 
-            # If we remove frames (dropping NaN frames), we'll need to adjust the frames used for our window selection
+            # If we remove frames (dropping NaN frames), we'll need to adjust the frames used for our window selection?
             phase_frame_indices = {
                 PointingDatasetBuilder.FIRST_GESTURE_FRAME: trial_annotations[PointingDatasetBuilder.FIRST_GESTURE_FRAME],
                 PointingDatasetBuilder.FIRST_HOLD_FRAME: trial_annotations[PointingDatasetBuilder.FIRST_HOLD_FRAME],
@@ -545,9 +595,16 @@ class PointingDatasetBuilder():
 
             # if we aren't generating windows or resampling, skip generating sliding windows
             if (window_size == -1 and resample == 1):
-                if feature_extractor(df[sample_range], trial_key)[0] is not None:
-                    sliding_windows = [(trial_key, trial_file, sample_range, trial_annotations)]
+                sw = sample_range[sample_range[:]<last_valid_frame]
+                valid_indices = np.isin(sw, df.index)
+                sw = sample_range[valid_indices]
+                if sw.shape[0] > 0:
+                    if feature_extractor(df.loc[sw, :], trial_key)[0] is not None:
+                        sliding_windows = [(trial_key, trial_file, sw, trial_annotations)]
+                    else:
+                        removed_windows = 1
                 else:
+                    warnings.append(f"{trial_key} - Failed to extract valid frames - length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}, last valid frame: {last_valid_frame}")
                     removed_windows = 1
                 
                 return (sliding_windows, removed_windows, trial_key, raw_df, errors, warnings)
