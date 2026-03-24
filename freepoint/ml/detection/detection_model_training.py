@@ -47,28 +47,28 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
     total_loss = None
     predicted_classes = []
     label_classes = []
-    if len(output_class_sizes) > 1:
+    # if len(output_class_sizes) > 1:
         # split_outputs = []
-        output_start = 0
-        for i, (class_size, _) in enumerate(output_class_sizes):
-            output_end = output_start+class_size
-            # print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes")
-            output_group = unpacked_predictions[..., output_start:output_end]
-            # print(f"Extracted class data: {output_group.shape}")
-            if class_size == 5:
-                print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes - Extracted class data: {output_group.shape} - unpacked_labels shape: {unpacked_labels[:, i].shape}")
-            if class_size == 1:
-                output_group = output_group.ravel() # remove output dim, as should only be 1D array
-            i_loss = loss_funcs[i](output_group, unpacked_labels[:, i].long()) # should already be a long, but being safe.
-            if total_loss is None:
-                total_loss = i_loss
-            else:
-                total_loss = i_loss 
-            output_start = output_end
-            
-            if reporting_func is not None:
-                predicted_classes.append(torch.argmax(output_group, dim=-1).to("cpu").numpy())
-                label_classes.append(unpacked_labels[:, i].to("cpu").numpy())
+    output_start = 0
+    for i, (class_size, _) in enumerate(output_class_sizes):
+        output_end = output_start+class_size
+        # print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes")
+        output_group = unpacked_predictions[..., output_start:output_end]
+        # print(f"Extracted class data: {output_group.shape}")
+        if class_size == 5:
+            print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes - Extracted class data: {output_group.shape} - unpacked_labels shape: {unpacked_labels[:, i].shape}")
+        if class_size == 1:
+            output_group = output_group.ravel() # remove output dim, as should only be 1D array
+        i_loss = loss_funcs[i](output_group, unpacked_labels[:, i].long()) # should already be a long, but being safe.
+        if total_loss is None:
+            total_loss = i_loss
+        else:
+            total_loss = i_loss 
+        output_start = output_end
+        
+        if reporting_func is not None:
+            predicted_classes.append(torch.argmax(output_group, dim=-1).to("cpu").numpy())
+            label_classes.append(unpacked_labels[:, i].to("cpu").numpy())
 
             # label_class = torch.argmax(output_group, dim=-1)
         #     print(f"Extracting label class via argmax: {label_class.shape}")
