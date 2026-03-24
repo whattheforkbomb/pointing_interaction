@@ -55,7 +55,8 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
             # print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes")
             output_group = unpacked_predictions[..., output_start:output_end]
             # print(f"Extracted class data: {output_group.shape}")
-
+            if class_size == 1 or class_size == 5:
+                print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes - Extracted class data: {output_group.shape} - unpacked_labels shape: {unpacked_labels[:, i].shape}")
             total_loss = total_loss + loss_funcs[i](output_group, unpacked_labels[:, i].long()) # should already be a long, but being safe.
             output_start = output_end
             
