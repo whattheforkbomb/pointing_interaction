@@ -68,13 +68,14 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         #     split_outputs.append(label_class)
         # unpacked_predictions = torch.stack(split_outputs, dim=1)
         # print(f"Re-stacked predictions: {unpacked_predictions.shape}")
-    else:
-        # unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
-        total_loss = loss_funcs[0](unpacked_predictions, unpacked_labels.long()) # should already be a long, but being safe.
+    # else:
+    #     # unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
+    #     print("Do we need to reshape the predictions and labels for BCE?", unpacked_predictions.shape, unpacked_labels.shape)
+    #     total_loss = loss_funcs[0](unpacked_predictions, unpacked_labels.long()) # should already be a long, but being safe.
 
-        if reporting_func is not None:
-            predicted_classes.append(torch.argmax(unpacked_predictions, dim=-1).to("cpu").numpy())
-            label_classes.append(unpacked_labels.to("cpu").numpy())
+    #     if reporting_func is not None:
+    #         predicted_classes.append(torch.argmax(unpacked_predictions, dim=-1).to("cpu").numpy())
+    #         label_classes.append(unpacked_labels.to("cpu").numpy())
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
@@ -259,7 +260,7 @@ class TCNPointingRecognition(nn.Module):
                         output_channels = 0
                         for class_count, class_weights in v:
                             output_channels = output_channels + class_count
-                            if class_count == 2:
+                            if class_count == 1:
                                 loss_funcs.append(torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
                             else:
                                 loss_funcs.append(torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
