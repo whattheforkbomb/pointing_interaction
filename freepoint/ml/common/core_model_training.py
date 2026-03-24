@@ -715,6 +715,10 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
             validation_logs = validation_logs.loc[:first_epoch_num, :]
             validation_logs.to_csv(validation_logs_pth, index=False, header=False)
 
+    # reset, as we only want to report the final validation
+    if report_func[0] is not None:
+        report_func[0](None, None)
+
     best_vloss = 1_000_000.
     last_vloss = []
     for epoch_number in range(first_epoch_num, epoch_count):
@@ -789,8 +793,5 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
             if loss_diff < epsilon:
                 print(f"    | Early Exit, None of the last {patience} runs have improved on the best loss by more than {epsilon} (Max: {max_loss:.4f}, Min: {min_loss:.4f}, Diff: {loss_diff}).")
                 break
-        # reset, as we only want to report the final validation
-        if report_func[0] is not None:
-            report_func[0](None, None)
 
     return best_vloss, checkpoint_dir

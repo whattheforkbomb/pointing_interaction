@@ -357,7 +357,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
     fig.suptitle("Phase Confusion Matrices")
     for i, (name, class_size, output_matrix, _) in enumerate(plots):
         match class_size:
-            case 2:
+            case 1:
                 class_labels = ["NULL", "POINTING"]
             case 3 if "POINTING_PHASE_NUMERIC" in name:
                 class_labels = ["NULL", "START", "HOLD"]
