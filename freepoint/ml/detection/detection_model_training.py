@@ -55,10 +55,10 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         # print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes")
         output_group = unpacked_predictions[..., output_start:output_end]
         # print(f"Extracted class data: {output_group.shape}")
-        if class_size == 5:
-            print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes - Extracted class data: {output_group.shape} - unpacked_labels shape: {unpacked_labels[:, i].shape}")
         if class_size == 1:
             output_group = output_group.ravel() # remove output dim, as should only be 1D array
+        # if class_size == 5:
+        #     print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes - Extracted class data: {output_group.shape} - unpacked_labels shape: {unpacked_labels[:, i].shape}")
         i_loss = loss_funcs[i](output_group, unpacked_labels[:, i].long()) # should already be a long, but being safe.
         if total_loss is None:
             total_loss = i_loss
@@ -374,7 +374,10 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                 class_labels = ["NULL", "LEFT_START", "LEFT_HOLD", "RIGHT_START", "RIGHT_HOLD"]
         for j, k in enumerate(output_matrix.keys()):
             if type(axes) is np.ndarray:
-                ax = axes[i, j]
+                if len(axes.shape) == 1:
+                    ax = axes[j]
+                else:
+                    ax = axes[i, j]
                 ax.set_title(k)
             else: 
                 ax = axes
@@ -391,7 +394,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                     labels=[i for i in range(len(class_labels))],
                     display_labels=class_labels,
                     values_format=".2f",
-                    normalize="pred"
+                    normalize="true"
                 )
             
                 conf_mat.plot(ax=ax)
