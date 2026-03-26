@@ -59,7 +59,7 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
             output_group = output_group.ravel() # remove output dim, as should only be 1D array
         # if class_size == 5:
         #     print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes - Extracted class data: {output_group.shape} - unpacked_labels shape: {unpacked_labels[:, i].shape}")
-        i_loss = loss_funcs[i](output_group, unpacked_labels[:, i].long()) # should already be a long, but being safe.
+        i_loss = loss_funcs[i](output_group, unpacked_labels[:, i] if class_size == 1 else unpacked_labels[:, i].long()) # should already be a long?
         if total_loss is None:
             total_loss = i_loss
         else:

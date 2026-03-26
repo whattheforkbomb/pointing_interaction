@@ -692,7 +692,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
                 if isdir(dirname(batch_err_log_path)):
                     input_path = join(dirname(batch_err_log_path), "nan_model_data.npz")
                     print(f"Saving model data to: {input_path}")
-                    np.savez(input_path, inputs=inputs.cpu(), predictions=predictions.cpu(), actual=labels.cpu())
+                    np.savez(input_path, inputs=inputs.detach().cpu(), predictions=predictions.detach().cpu(), actual=labels.detach().cpu())
 
             loss = model.calc_loss(predictions, labels, seq_lengths if model.packed else None, annotations, None)
             loss.backward()
