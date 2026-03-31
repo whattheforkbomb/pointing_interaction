@@ -10,6 +10,7 @@ import argparse
 import datetime
 from rich.progress import Progress
 from datetime import datetime
+import matplotlib.pyplot as plt
 # from torchsummary import summary
 
 ## Data
