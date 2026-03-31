@@ -154,9 +154,8 @@ class LSTMPointingPrediction(nn.Module):
                     p.data[self._hidden_size:2*self._hidden_size].fill_(1.0)
 
         self.fc = nn.Linear(self._fcn_width, self._output_channels, device=self.device)
-        nn.init.xavier_uniform_(self.fc.weight)
-        nn.init.zeros_(self.fc.bias)
-        # self.act = nn.Softsign()
+        nn.init.constant_(self.fc.bias, -1.) # set to low constant to reduce chance of creating inf predictions
+        nn.init.normal_(self.fc.weight, mean=0., std=0.02)
 
         if self._fcn_layers > 1:
             hidden_to_fcn = nn.Linear(self._hidden_size, self._fcn_width, device=self.device)
@@ -292,8 +291,8 @@ class TCNPointingPrediction(nn.Module):
         nn.init.xavier_uniform_(decoder1.weight)
         nn.init.zeros_(decoder1.bias)
         decoder2 = nn.Linear(layer_out, self._output_channels*self._predicted_frames, device=self.device)
-        nn.init.xavier_uniform_(decoder2.weight)
-        nn.init.zeros_(decoder2.bias)
+        nn.init.constant_(decoder2.bias, -1.) # set to low constant to reduce chance of creating inf predictions
+        nn.init.normal_(decoder2.weight, mean=0., std=0.02)
 
         self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels))) #, nn.Softsign())
         # self.network = nn.Sequential(*layers)
@@ -364,7 +363,7 @@ def build_target_crosshairs(labels, predictions, sequence_lengths, annotations, 
         target_crosshairs[target][0]["OVERALL"]["PITCH"].append(sequence_pitch_true - sequence_pitch_pred)
 
         if behaviour_grouping:
-            group = get_groups(annotation)
+            group = target_crosshairs[target][1](annotation)
             target_crosshairs[target][0][group]["YAW"].append(sequence_yaw_true - sequence_yaw_pred)
             target_crosshairs[target][0][group]["PITCH"].append(sequence_pitch_true - sequence_pitch_pred)
 

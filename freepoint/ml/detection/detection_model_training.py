@@ -362,6 +362,9 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                 output_matrix[k]["ACTUAL"] = []
                 output_matrix[k]["PREDICTION"] = []
         return
+    
+    if not isdir(plot_dir):
+        mkdir(plot_dir)
 
     overall_stats = ["Class,Behaviour,Precision,Recall,MacroF1-Score"]
     fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, _ in plots]), nrows=len(plots), figsize=(16,9), sharex=True, sharey=True)
@@ -401,8 +404,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                 prec, recall, fscore, _ = precision_recall_fscore_support(
                     output_matrix[k]["ACTUAL"], 
                     output_matrix[k]["PREDICTION"], 
-                    [i for i in range(len(class_labels))], 
-                    class_labels,
+                    labels=[i for i in range(len(class_labels))], 
                     average='macro'
                 )
                 overall_stats.append(f"{name},{k},{prec},{recall},{fscore}")
@@ -423,8 +425,6 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
     with open(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), 'w') as overall_err_stats_file:
         overall_err_stats_file.write("\n".join(overall_stats))
 
-    if not isdir(plot_dir):
-        mkdir(plot_dir)
     fig.savefig(join(plot_dir, f"{idx}-ConfusionMatrix.png"))
     plt.close(fig)
 

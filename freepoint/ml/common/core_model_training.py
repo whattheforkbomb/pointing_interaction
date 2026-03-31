@@ -23,6 +23,8 @@ from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 ### Model
 import torch
 import torch.nn as nn
+from torch.nn.utils import clip_grad_norm_
+# from torch.autograd import set_detect_anomaly
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 import torch.optim as optim
@@ -365,13 +367,15 @@ def negative_log_likelihood_loss(predictions, labels):
     
     # std.dev. for yaw and pitch
     # need to clone to avoid softplus interfering with backpropogation
-    std = predictions[..., 2:].clone() #[..., None]
-    # ensure we always obtain a positive value for the std
+    sigma = predictions[..., 2:].clone() #[..., None]
+    # ensure we always obtain a positive value for the std.dev
 
     # ensure std.dev is > 0
-    std = F.softplus(std) + 1e-5
+    sigma = F.softplus(sigma) + 1e-5
+    # ensure not 0 (or too close to 0)
+    sigma = torch.clamp(sigma, min=1e-6)
     
-    normals = torch.distributions.Normal(mean, std)
+    normals = torch.distributions.Normal(mean, sigma)
     return -normals.log_prob(labels).mean()
 
 def load_input_features(input_feature_list_paths, recurrent_model = False):
@@ -567,7 +571,7 @@ def halving_random_parameter_search(
                 cv_losses.append(v_loss)
 
                 if report_func[0] is not None:
-                    report_func[0](report_path, f"Halving-{halving_iteration}_LNOCVFold-{i}")
+                    report_func[0](report_path, f"LNOCVFold-{i}")
             avg_cv_loss = np.nanmean(cv_losses)
             hpg_logs.append([hpg_idx, avg_cv_loss])
             with open(halving_logs_path, 'a') as hpg_log_file:
@@ -700,6 +704,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
 
             loss = model.calc_loss(predictions, labels, seq_lengths if model.packed else None, annotations, None)
             loss.backward()
+            clip_grad_norm_(model.parameters(), max_norm=5.0)
             optimizer.step()
             running_loss += loss.item()
             losses.append(loss.item())
