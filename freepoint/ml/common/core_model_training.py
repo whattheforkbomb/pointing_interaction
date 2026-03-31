@@ -623,6 +623,7 @@ def halving_random_parameter_search(
             print(f"Somehow ended-up with only one sample, skipping halving iteration {idx}")
             break
         sample_indices = input_output_feature_sorting(samples, sample_indices) if "predicted_frames" in samples[0] else input_feature_sorting(samples, sample_indices)
+        print(f"Current Halving Samples: {sample_indices}")
         cv_losses, skipped = search_halving_grid(samples, sample_indices, idx, dataset_size, epoch_count)
         for k, cv in cv_losses:
             halving_losses[k][idx] = cv
@@ -630,7 +631,6 @@ def halving_random_parameter_search(
         cv_losses = sorted(cv_losses, key=lambda x: x[1])
         halfway_idx = len(cv_losses) // 2
         sample_indices = [int(k) for k, cvl in cv_losses[:halfway_idx]]
-        print(f"Next half: {sample_indices}")
 
     if not skipped:
         plot_halving_loss(len(budget), halving_losses, model_tuning_dir)

@@ -353,9 +353,9 @@ def build_target_crosshairs(labels, predictions, sequence_lengths, annotations, 
     for i, annotation in enumerate(annotations):
         target = annotation[PointingDatasetBuilder.TARGET_INFO][:2]
         sequence_end = int(sequence_lengths[i])
-        sequence_yaw_true = label_arr[sequence_start:sequence_end, 0]
+        sequence_yaw_true = labels[sequence_start:sequence_end, 0]
         sequence_yaw_pred = predictions[sequence_start:sequence_end, 0]
-        sequence_pitch_true = label_arr[sequence_start:sequence_end, 1]
+        sequence_pitch_true = labels[sequence_start:sequence_end, 1]
         sequence_pitch_pred = predictions[sequence_start:sequence_end, 1]
         sequence_start = sequence_start + sequence_end
 

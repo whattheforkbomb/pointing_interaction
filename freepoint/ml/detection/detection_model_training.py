@@ -10,7 +10,7 @@ import argparse
 import datetime
 from rich.progress import Progress
 from datetime import datetime
-from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
+from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, precision_recall_fscore_support
 import json
 import matplotlib.pyplot as plt
 # from torchsummary import summary
@@ -363,6 +363,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                 output_matrix[k]["PREDICTION"] = []
         return
 
+    overall_stats = ["Class,Behaviour,Precision,Recall,MacroF1-Score"]
     fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, _ in plots]), nrows=len(plots), figsize=(16,9), sharex=True, sharey=True)
     fig.suptitle("Phase Confusion Matrices")
     for i, (name, class_size, output_matrix, _) in enumerate(plots):
@@ -397,6 +398,14 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                     normalize="true"
                 )
                 conf_mat.plot(ax=ax)
+                prec, recall, fscore, _ = precision_recall_fscore_support(
+                    output_matrix[k]["ACTUAL"], 
+                    output_matrix[k]["PREDICTION"], 
+                    [i for i in range(len(class_labels))], 
+                    class_labels,
+                    average='macro'
+                )
+                overall_stats.append(f"{name},{k},{prec},{recall},{fscore}")
             else:
                 # plt.setp(ax, xlim=(0,1.), ylim=(0,1.))
                 # ax.set_aspect(aspect='equal', anchor='C', adjustable='box')
@@ -409,6 +418,10 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                 ax.get_yaxis().set_ticks([])
 
             ax.set_ylabel(f"{name} - {ax.get_ylabel()}")
+
+    # Log Stats
+    with open(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), 'w') as overall_err_stats_file:
+        overall_err_stats_file.write("\n".join(overall_stats))
 
     if not isdir(plot_dir):
         mkdir(plot_dir)
