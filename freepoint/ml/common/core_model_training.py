@@ -285,7 +285,7 @@ class TCNBlockLayer(nn.Module):
     out_channels: number channels to feed into next layer.
     kernel_size: size of convolution kernel ()
     '''
-    def __init__(self, in_channels, out_channels, kernel_size, stride, dilation, padding, dropout = 0.3, device='cpu'):
+    def __init__(self, in_channels, out_channels, kernel_size, stride, dilation, padding, dropout = 0.3, device='cuda'):
         super().__init__()
         self.dilation = dilation
         self.kernel_size = kernel_size
@@ -565,8 +565,9 @@ def halving_random_parameter_search(
                 # print(train_dataset.dataset[0])
                 v_loss, _ = train_model(model, (train_dataset, validate_dataset), optimiser, None, epoch_count, epsilon = epsilon, patience=3, report_func=report_func, batch_err_log_dir=batch_error_log_path)
                 cv_losses.append(v_loss)
-            if report_func[0] is not None:
-                report_func[0](report_path, halving_iteration)
+
+                if report_func[0] is not None:
+                    report_func[0](report_path, f"Halving-{halving_iteration}_LNOCVFold-{i}")
             avg_cv_loss = np.nanmean(cv_losses)
             hpg_logs.append([hpg_idx, avg_cv_loss])
             with open(halving_logs_path, 'a') as hpg_log_file:
@@ -687,12 +688,15 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
             # print(predictions.shape)
 
             # Compute the loss and its gradients
-            if torch.any(torch.isnan(predictions)).cpu().item() or torch.any(torch.isnan(labels)).cpu().item():
+            predictions_nan = torch.any(torch.isnan(predictions)).cpu().item()
+            labels_nan = torch.any(torch.isnan(labels)).cpu().item()
+            if predictions_nan or labels_nan:
+                inputs_nan = torch.any(torch.isnan(inputs)).cpu().item()
                 print("NaN values found in model output or labels...")
                 if isdir(dirname(batch_err_log_path)):
-                    input_path = join(dirname(batch_err_log_path), "nan_model_data.npz")
+                    input_path = join(dirname(batch_err_log_path), f"nan_data{'-predictions' if predictions_nan else ''}{'-actual' if labels_nan else ''}{'-inputs' if inputs_nan else ''}.npz")
                     print(f"Saving model data to: {input_path}")
-                    np.savez(input_path, inputs=inputs.detach().cpu(), predictions=predictions.detach().cpu(), actual=labels.detach().cpu())
+                    np.savez(input_path, inputs=inputs.detach().cpu().numpy(), predictions=predictions.detach().cpu().numpy(), actual=labels.detach().cpu().numpy())
 
             loss = model.calc_loss(predictions, labels, seq_lengths if model.packed else None, annotations, None)
             loss.backward()
@@ -722,10 +726,6 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
             validation_logs = validation_logs.loc[:first_epoch_num, :]
             validation_logs.to_csv(validation_logs_pth, index=False, header=False)
 
-    # reset, as we only want to report the final validation
-    if report_func[0] is not None:
-        report_func[0](None, None)
-
     best_vloss = 1_000_000.
     last_vloss = []
     for epoch_number in range(first_epoch_num, epoch_count):
@@ -738,11 +738,16 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
         if batch_err_log_dir is not None:
             train_batch_err_log_path = f"{batch_err_log_dir}train_batch_err.log"
             validation_batch_err_log_path = f"{batch_err_log_dir}validation_batch_err.log"
+        # reset, as we only want to report the final validation
         avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir, train_batch_err_log_path)
 
         # Set the model to evaluation mode, disabling dropout and using population statistics for batch normalization.
         model.eval()
         running_vloss = 0.0
+
+        # initialise the confusion matrices
+        if report_func[0] is not None:
+            report_func[0](None, None)
 
         # Disable gradient computation and reduce memory consumption.
         with torch.no_grad(), Progress() as p_bar:
@@ -778,6 +783,9 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
         # Track best performance, and save the model's state
         if avg_vloss < best_vloss:
             best_vloss = avg_vloss
+
+            if plot_dir is not None and report_func[0] is not None:
+                report_func[0](plot_dir, f"BestTrainingValidation")
 
             if checkpoint_dir is not None:
                 old_checkpoints = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]))

@@ -67,8 +67,11 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         output_start = output_end
         
         if reporting_func is not None:
-            predicted_classes.append(torch.argmax(output_group, dim=-1).to("cpu").numpy())
-            label_classes.append(unpacked_labels[:, i].to("cpu").numpy())
+            if len(output_group.shape) == 1: # binary cross entropy - no argmax, just pick between 1 and 0.?
+                predicted_classes.append(torch.round(torch.sigmoid(output_group)).cpu().numpy())
+            else:
+                predicted_classes.append(torch.argmax(output_group, dim=-1).cpu().numpy())
+            label_classes.append(unpacked_labels[:, i].cpu().numpy())
 
             # label_class = torch.argmax(output_group, dim=-1)
         #     print(f"Extracting label class via argmax: {label_class.shape}")
@@ -126,6 +129,7 @@ class LSTMPointingRecognition(nn.Module):
                     case "input_features":
                         self.__dict__["_input_size"] = len(v)
                     case "output_class_sizes":
+                 
                         # TODO: Double check the weights used
                         loss_funcs = []
                         output_channels = 0
@@ -350,7 +354,6 @@ def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotati
                 output_matrix[g]["ACTUAL"].extend(sequence_labels)
                 output_matrix[g]["PREDICTION"].extend(sequence_output)
 
-
 def plot_phase_confusion_matrix(plot_dir, idx, plots):
     # reset
     if plot_dir is None:
@@ -360,7 +363,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                 output_matrix[k]["PREDICTION"] = []
         return
 
-    fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, _ in plots]), nrows=len(plots), figsize=(16,9))
+    fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, _ in plots]), nrows=len(plots), figsize=(16,9), sharex=True, sharey=True)
     fig.suptitle("Phase Confusion Matrices")
     for i, (name, class_size, output_matrix, _) in enumerate(plots):
         match class_size:
@@ -383,11 +386,8 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                 ax = axes
                 ax.set_title("Overall")
 
-            ax.set_ylabel(name)
-
             predictions_present = len(output_matrix[k]["ACTUAL"]) > 0 and len(output_matrix[k]["PREDICTION"]) > 0
             if predictions_present:
-                # conf_mat = confusion_matrix(output_matrix[k]["ACTUAL"], output_matrix[k]["PREDICTION"])
                 conf_mat = ConfusionMatrixDisplay.from_predictions(
                     output_matrix[k]["ACTUAL"], 
                     output_matrix[k]["PREDICTION"],
@@ -396,14 +396,19 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                     values_format=".2f",
                     normalize="true"
                 )
-            
                 conf_mat.plot(ax=ax)
             else:
-                ax.text(0, 0, "N/A")
+                # plt.setp(ax, xlim=(0,1.), ylim=(0,1.))
+                # ax.set_aspect(aspect='equal', anchor='C', adjustable='box')
+                ax.text(0.5, 0.5, "N/A")
 
-            # reset for next usage
-            output_matrix[k]["ACTUAL"] = []
-            output_matrix[k]["PREDICTION"] = []
+                ax.set_xlabel("Predicted Label")
+                ax.set_ylabel("True Label")
+
+                ax.get_xaxis().set_ticks([])
+                ax.get_yaxis().set_ticks([])
+
+            ax.set_ylabel(f"{name} - {ax.get_ylabel()}")
 
     if not isdir(plot_dir):
         mkdir(plot_dir)
@@ -520,7 +525,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     
     def get_groups(a):
         groups = ["OVERALL"]
-        match a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]:
+        match a.get(PointingDatasetBuilder.BEHAVIOUR_INFO, [None, "NOT POINTING"])[1]:
             case "HIPFIRE" | "HIP-FIRE":
                 groups.append("HIPFIRE")
             case "PROXIMAL":
@@ -557,8 +562,8 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         confusion_matrix.append((of, of_size, cm, get_groups))
 
     report_func = (
-        lambda plot_dir, idx: plot_phase_confusion_matrix(plot_dir, idx, confusion_matrix),
-        lambda labels, predictions, sequence_lengths, annotations: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, confusion_matrix),
+        lambda plot_dir, idx, cm=confusion_matrix: plot_phase_confusion_matrix(plot_dir, idx, cm),
+        lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
     )
     # Perform parameter tuning, or load last hyper_params.
     hyperparams = halving_random_parameter_search(
@@ -662,7 +667,6 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     test_batch_err_log_path = f"{batch_err_log_path}test_batch_err.log"
     if not skip_training:
         _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, report_func=report_func, batch_err_log_dir=batch_err_log_path)
-        report_func[0](output_dir, "Training")
     else:
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")

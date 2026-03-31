@@ -66,7 +66,6 @@ import scipy.stats as stats
 #   LSTM: RNN, timeseries, variable length input, slower to train due to batching issues, can be bayesian
 #   TCN:  CNN, fixed window, lowest complexity, can be bayesian
 
-
 ### Models
 ## Can change to bayesian using:
 # 1:  Bayesian-torch (bayesian by backpropogation), just call function from lib to convert model to use distributions for weights and outputs
@@ -83,7 +82,7 @@ def common_calc_loss(loss_func, predictions, labels, sequence_lengths, annotatio
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
         unpacked_lengths = sequence_lengths.numpy() if sequence_lengths is not None else (np.zeros(len(annotations), dtype=int) + labels.shape[1])
-        reporting_func(unpacked_labels.to("cpu").numpy().tolist(), unpacked_predictions.to("cpu").numpy().tolist(), unpacked_lengths.tolist(), annotations)
+        reporting_func(unpacked_labels.cpu().numpy(), unpacked_predictions.cpu().numpy(), unpacked_lengths.tolist(), annotations)
 
     return loss
 
@@ -325,6 +324,168 @@ class TCNPointingPrediction(nn.Module):
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
 
+####  Data loading and reporting  ####
+# Initially just going to be average error to target position.
+
+# Row Column # double check rows
+TARGET_MAPPING = {
+    "00": "TARGET_TOP_LEFTMOST",
+    "10": "TARGET_MIDDLE_LEFTMOST",
+    "20": "TARGET_BOTTOM_LEFTMOST",
+    "01": "TARGET_TOP_LEFT",
+    "11": "TARGET_MIDDLE_LEFT",
+    "21": "TARGET_BOTTOM_LEFT",
+    "02": "TARGET_TOP_CENTRE",
+    "12": "TARGET_MIDDLE_CENTRE",
+    "22": "TARGET_BOTTOM_CENTRE",
+    "03": "TARGET_TOP_RIGHT",
+    "13": "TARGET_MIDDLE_RIGHT",
+    "23": "TARGET_BOTTOM_RIGHT",
+    "04": "TARGET_TOP_RIGHTMOST",
+    "14": "TARGET_MIDDLE_RIGHTMOST",
+    "24": "TARGET_BOTTOM_RIGHTMOST"
+}
+TARGETS = list(TARGET_MAPPING.keys())
+
+## Accuracy broken down by each target
+def build_target_crosshairs(labels, predictions, sequence_lengths, annotations, target_crosshairs, behaviour_grouping=False):
+    sequence_start = 0
+    for i, annotation in enumerate(annotations):
+        target = annotation[PointingDatasetBuilder.TARGET_INFO][:2]
+        sequence_end = int(sequence_lengths[i])
+        sequence_yaw_true = label_arr[sequence_start:sequence_end, 0]
+        sequence_yaw_pred = predictions[sequence_start:sequence_end, 0]
+        sequence_pitch_true = label_arr[sequence_start:sequence_end, 1]
+        sequence_pitch_pred = predictions[sequence_start:sequence_end, 1]
+        sequence_start = sequence_start + sequence_end
+
+        # add the errors
+        target_crosshairs[target]["OVERALL"]["YAW"].append(sequence_yaw_true - sequence_yaw_pred)
+        target_crosshairs[target]["OVERALL"]["PITCH"].append(sequence_pitch_true - sequence_pitch_pred)
+
+        if behaviour_grouping:
+            group = get_groups(annotation)
+            target_crosshairs[target][group]["YAW"].append(sequence_yaw_true - sequence_yaw_pred)
+            target_crosshairs[target][group]["PITCH"].append(sequence_pitch_true - sequence_pitch_pred)
+
+
+
+def plot_target_crosshairs(plot_dir, idx, plots):
+    if plot_dir is None:
+        for t, (crosshairs, _) in plots.items():
+            for k in crosshairs.keys():
+                crosshairs[k]["YAW"] = []
+                crosshairs[k]["PITCH"] = []
+        return
+    
+    if not isdir(plot_dir):
+        mkdir(plot_dir)
+    
+    behaviour_groupings = ["OVERALL", "HIPFIRE", "PROXIMAL", "OUTSTRETCHED"]
+
+    behaviour_colours = plt.get_cmap("gist_rainbow", len(behaviour_groupings))
+    behaviour_colours = {b: behaviour_colours(i) for i, b in enumerate(behaviour_groupings)}
+    
+    # Overall accuracy
+    fig, ax = plt.subplots(figsize=(9,9))
+    fig.suptitle("Average Model Accuracy")
+    yaw_err = {}
+    pitch_err = {}
+    for t in plots.keys():
+        for k in plots[t][0].keys():
+            plot_behaviour = len(plots[t][0][k]["YAW"]) > 0
+            plots[t][0][k]["YAW"] = np.concatenate(plots[t][0][k]["YAW"], axis=None)
+            plots[t][0][k]["PITCH"] = np.concatenate(plots[t][0][k]["PITCH"], axis=None)
+            if plot_behaviour:
+                yaw_err[k] = yaw_err.get(k, []) + [plots[t][0][k]["YAW"]]
+                pitch_err[k] = pitch_err.get(k, []) + [plots[t][0][k]["PITCH"]]
+    
+    overall_stats = ["Behaviour,Yaw Error Mean,Yaw Error Standard Deviation,Pitch Error Mean,Pitch Error Standard Deviation"]
+    for k in yaw_err.keys():
+        yaw_err = np.concatenate(yaw_err, axis=None)
+        pitch_err = np.concatenate(pitch_err, axis=None)
+        yaw_err_mean = np.nanmean(yaw_err)
+        pitch_err_mean = np.nanmean(pitch_err)
+        yaw_err_std = np.nanstd(yaw_err)
+        pitch_err_std = np.nanstd(pitch_err)
+        ax.errorbar(yaw_err_mean, pitch_err_mean, xerr=yaw_err_std, yerr=pitch_err_std, marker="^", capsize=3, label=k, color=behaviour_colours[k])
+        ax.plot([0, yaw_err_mean], [0, pitch_err_mean], linestyle='--', color=behaviour_colours[k])
+        overall_stats.append(f"{k},{yaw_err_mean:.4f},{yaw_err_std:.4f},{pitch_err_mean:.4f},{pitch_err_std:.4f}")
+    ax.set_xlabel("YAW (°)")
+    ax.set_ylabel("PITCH (°)")
+    
+    # Log Stats
+    with open(join(plot_dir, f"{idx}-OverallErrorStats.csv"), 'w') as overall_err_stats_file:
+        overall_err_stats_file.write("\n".join(overall_stats))
+
+    # setup clean legend
+    lines_labels = [ax.get_legend_handles_labels() for ax in fig.axes]
+    lines, labels = [sum(lol, []) for lol in zip(*lines_labels)]
+    legend_artists = []
+    legend_labels = []
+    for x in behaviour_groupings:
+        for handle, label in zip(lines, labels):
+            if label == x:
+                legend_artists.append(handle)
+                legend_labels.append(x)
+                break
+    fig.legend(legend_artists, legend_labels)
+
+    # Plot and Save
+    fig.savefig(join(plot_dir, f"{idx}-AccuracyCrosshairs.png"))
+    plt.close(fig)
+
+    # Accuracy By Target
+    target_stats = ["Target,Behaviour,Yaw Error Mean,Yaw Error Standard Deviation,Pitch Error Mean,Pitch Error Standard Deviation"]
+    fig, ax = plt.subplots(figsize=(15,9))
+    fig.suptitle("Average Model Accuracy")
+    target_yaws = []
+    for t in plots.keys():
+        target_pitch = (int(t[0]) * 25) - 25
+        target_yaw = (int(t[1]) * 35) - 70
+        ax.plot([target_yaw-2.5, target_yaw+2.5, target_yaw+2.5, target_yaw-2.5, target_yaw-2.5], [target_pitch-2.5, target_pitch-2.5, target_pitch+2.5, target_pitch+2.5, target_pitch-2.5], color="k")
+        for k in plots[t][0].keys():
+            plot_behaviour = len(plots[t][0][k]["YAW"]) > 0
+            if plot_behaviour:
+                yaw_err_mean = target_yaw + np.nanmean(plots[t][0][k]["YAW"])
+                pitch_err_mean = target_pitch + np.nanmean(plots[t][0][k]["PITCH"])
+                yaw_err_std = np.nanstd(plots[t][0][k]["YAW"])
+                pitch_err_std = np.nanstd(plots[t][0][k]["PITCH"])
+                ax.errorbar(yaw_err_mean, pitch_err_mean, xerr=yaw_err_std, yerr=pitch_err_std, marker="^", capsize=3, label=k, color=behaviour_colours[k])
+                ax.plot([target_yaw, yaw_err_mean], [target_pitch, pitch_err_mean], linestyle='--', color=behaviour_colours[k])
+                target_stats.append(f"{t},{k},{yaw_err_mean:.4f},{yaw_err_std:.4f},{pitch_err_mean:.4f},{pitch_err_std:.4f}")
+    ax.set_xlabel("YAW (°)")
+    ax.set_ylabel("PITCH (°)")
+    
+    # Log Stats
+    with open(join(plot_dir, f"{idx}-TargetErrorStats.csv"), 'w') as target_err_stats_file:
+        target_err_stats_file.write("\n".join(target_stats))
+
+    # setup clean legend
+    lines_labels = [ax.get_legend_handles_labels() for ax in fig.axes]
+    lines, labels = [sum(lol, []) for lol in zip(*lines_labels)]
+    legend_artists = []
+    legend_labels = []
+    for x in behaviour_groupings:
+        for handle, label in zip(lines, labels):
+            if label == x:
+                legend_artists.append(handle)
+                legend_labels.append(x)
+                break
+    fig.legend(legend_artists, legend_labels)
+
+    # Plot and Save
+    fig.savefig(join(plot_dir, f"{idx}-TargetAccuracyCrosshairs.png"))
+    plt.close(fig)
+
+# ## Accuracy broken down by behaviour
+# def build_target_crosshairs(labels, predictions, sequence_lengths, annotations, target_crosshairs):
+#     pass
+
+# def plot_target_crosshairs(plot_dir, idx, plots):
+#     pass
+
+
 # How to extract features and labels from the data
 def get_features(dataframe, in_features, out_features, expected_sequence_length, predicted_frames = -1, cadence=1, log=None):
     # shape_logs = []
@@ -439,7 +600,44 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         case "TCN":
             model = TCNPointingPrediction(output_distribution)
     
-    report_func = (None, None)
+    def get_groups(a):
+        match a.get(PointingDatasetBuilder.BEHAVIOUR_INFO, [None, None])[1]:
+            case "HIPFIRE" | "HIP-FIRE":
+                group = "HIPFIRE"
+            case "PROXIMAL":
+                group = "PROXIMAL"
+            case "OUTSTRETCHED":
+                group = "OUTSTRETCHED"
+            case _:
+                group = None
+        return group
+
+    target_crosshairs = {
+        t: ({
+            "OVERALL": {
+                "YAW": [],
+                "PITCH": []
+            },
+            "HIPFIRE": {
+                "YAW": [],
+                "PITCH": []
+            },
+            "PROXIMAL": {
+                "YAW": [],
+                "PITCH": []
+            },
+            "OUTSTRETCHED": {
+                "YAW": [],
+                "PITCH": []
+            }
+        }, get_groups) for t in TARGETS
+    }
+
+    report_func = (
+        lambda plot_dir, idx, tc=target_crosshairs: plot_target_crosshairs(plot_dir, idx, tc),
+        lambda labels, predictions, sequence_lengths, annotations, tc=target_crosshairs, bg=True: build_target_crosshairs(labels, predictions, sequence_lengths, annotations, target_crosshairs=tc, behaviour_grouping=bg),
+    )
+
     frame_restrictions = lambda hp: PointingDatasetBuilder.PREDICT_HOLD if hp.get("predicted_frames", -1) > 0 else PointingDatasetBuilder.HOLD_ONLY
     # Perform parameter tuning, or load last hyper_params.
     hyperparams = halving_random_parameter_search(
