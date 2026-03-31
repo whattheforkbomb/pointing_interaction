@@ -411,6 +411,7 @@ def plot_target_crosshairs(plot_dir, idx, plots):
         overall_stats.append(f"{k},{yaw_err_mean:.4f},{yaw_err_std:.4f},{pitch_err_mean:.4f},{pitch_err_std:.4f}")
     ax.set_xlabel("YAW (°)")
     ax.set_ylabel("PITCH (°)")
+    plt.setp(ax, xlim=(-90, 90), ylim=(-40, 40))
     
     # Log Stats
     with open(join(plot_dir, f"{idx}-OverallErrorStats.csv"), 'w') as overall_err_stats_file:
@@ -428,7 +429,6 @@ def plot_target_crosshairs(plot_dir, idx, plots):
                 legend_labels.append(x)
                 break
     fig.legend(legend_artists, legend_labels)
-
     # Plot and Save
     fig.savefig(join(plot_dir, f"{idx}-AccuracyCrosshairs.png"))
     plt.close(fig)
@@ -454,6 +454,7 @@ def plot_target_crosshairs(plot_dir, idx, plots):
                 target_stats.append(f"{t},{k},{yaw_err_mean:.4f},{yaw_err_std:.4f},{pitch_err_mean:.4f},{pitch_err_std:.4f}")
     ax.set_xlabel("YAW (°)")
     ax.set_ylabel("PITCH (°)")
+    plt.setp(ax, xlim=(-90, 90), ylim=(-40, 40))
     
     # Log Stats
     with open(join(plot_dir, f"{idx}-TargetErrorStats.csv"), 'w') as target_err_stats_file:

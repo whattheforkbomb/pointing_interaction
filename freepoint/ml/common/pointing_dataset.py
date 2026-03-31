@@ -399,7 +399,8 @@ class PointingDataset(Dataset):
                 annotations.append(a)
             else:
                 dropped_samples.append(f"Invalid batch item found - input size: {f.shape} ((..., {expected_input_size}) expected), output size: {l.shape} ((..., {predicted_size}) expected) = input_valid: {input_valid}, output_valid: {output_valid} - {a}\n")
-        print("\n".join(dropped_samples))
+        if len(dropped_samples) > 0:
+            print("\n".join(dropped_samples))
         return torch.stack(feature_tensors), torch.stack(label_tensors), torch.stack(seq_length_tensors), annotations, dropped_samples
 
 
