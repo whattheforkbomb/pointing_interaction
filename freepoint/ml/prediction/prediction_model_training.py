@@ -372,8 +372,8 @@ def plot_target_crosshairs(plot_dir, idx, plots):
     if plot_dir is None:
         for t, (crosshairs, _) in plots.items():
             for k in crosshairs.keys():
-                crosshairs[0][k]["YAW"] = []
-                crosshairs[0][k]["PITCH"] = []
+                crosshairs[k]["YAW"] = []
+                crosshairs[k]["PITCH"] = []
         return
     
     if not isdir(plot_dir):
