@@ -785,7 +785,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
             best_vloss = avg_vloss
 
             if plot_dir is not None and report_func[0] is not None:
-                report_func[0](plot_dir, f"BestTrainingValidation")
+                report_func[0](plot_dir, f"V{epoch_number}")
 
             if checkpoint_dir is not None:
                 old_checkpoints = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]))

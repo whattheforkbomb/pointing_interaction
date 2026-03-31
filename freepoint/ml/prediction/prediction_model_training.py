@@ -360,22 +360,20 @@ def build_target_crosshairs(labels, predictions, sequence_lengths, annotations, 
         sequence_start = sequence_start + sequence_end
 
         # add the errors
-        target_crosshairs[target]["OVERALL"]["YAW"].append(sequence_yaw_true - sequence_yaw_pred)
-        target_crosshairs[target]["OVERALL"]["PITCH"].append(sequence_pitch_true - sequence_pitch_pred)
+        target_crosshairs[target][0]["OVERALL"]["YAW"].append(sequence_yaw_true - sequence_yaw_pred)
+        target_crosshairs[target][0]["OVERALL"]["PITCH"].append(sequence_pitch_true - sequence_pitch_pred)
 
         if behaviour_grouping:
             group = get_groups(annotation)
-            target_crosshairs[target][group]["YAW"].append(sequence_yaw_true - sequence_yaw_pred)
-            target_crosshairs[target][group]["PITCH"].append(sequence_pitch_true - sequence_pitch_pred)
-
-
+            target_crosshairs[target][0][group]["YAW"].append(sequence_yaw_true - sequence_yaw_pred)
+            target_crosshairs[target][0][group]["PITCH"].append(sequence_pitch_true - sequence_pitch_pred)
 
 def plot_target_crosshairs(plot_dir, idx, plots):
     if plot_dir is None:
         for t, (crosshairs, _) in plots.items():
             for k in crosshairs.keys():
-                crosshairs[k]["YAW"] = []
-                crosshairs[k]["PITCH"] = []
+                crosshairs[0][k]["YAW"] = []
+                crosshairs[0][k]["PITCH"] = []
         return
     
     if not isdir(plot_dir):
