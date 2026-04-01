@@ -243,8 +243,6 @@ class PointingDataset(Dataset):
                 fold_validate = np.concatenate(fold_validate)
                 fold_validate_keys |= validation_field_keys
 
-*
-
                 fold_total = fold_train.shape[0]+fold_validate.shape[0]
                 print(f"    | LNOCV sizes - Train: {fold_train.shape[0]}, Validate: {fold_validate.shape[0]} ({(fold_validate.shape[0] / (fold_total))*100:.2f}%) - {fold_total} total trials with the fold (~{(fold_total/sample_indices.shape[0])*100:.2f}%)")
                 train_validate_folds.append((fold_train, fold_validate, fold_validate_keys))

@@ -413,7 +413,7 @@ def plot_target_crosshairs(plot_dir, idx, plots):
         else:
             yaw_err = np.array([])
             pitch_err = np.array([])
-        if yaw_err.shape[0] > 0
+        if yaw_err.shape[0] > 0:
             yaw_err_mean = np.nanmean(yaw_err)
             pitch_err_mean = np.nanmean(pitch_err)
             yaw_err_std = np.nanstd(yaw_err)
