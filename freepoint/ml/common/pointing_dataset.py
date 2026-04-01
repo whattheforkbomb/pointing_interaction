@@ -92,15 +92,26 @@ class PointingDataset(Dataset):
 
             nested_trial_keys.append(f"{k} | Train: (N={k_count-(k_test_size*2)}), Validate: (N={k_test_size} - {', '.join(validate_fields)}), Test: (N={k_test_size} - {', '.join(test_fields)})")
         
+        dataset_breakdown = {"TRAIN": {}, "VALIDATE": {}, "TEST": {}}
         for key, (fpath, annotations) in trials.items():
             field_key = lnocv_field_extractor(annotations)
+            nesting_field = nesting_extractor(annotations)
             if field_key in test_trial_keys:
                 test_trials[key] = (fpath, annotations)
+                if nesting_field not in dataset_breakdown["TEST"]:
+                    dataset_breakdown["TEST"][nesting_field] = 0
+                dataset_breakdown["TEST"][nesting_field] = dataset_breakdown["TEST"][nesting_field] + 1
             elif field_key in validate_trial_keys:
                 validate_trials[key] = (fpath, annotations)
+                if nesting_field not in dataset_breakdown["VALIDATE"]:
+                    dataset_breakdown["VALIDATE"][nesting_field] = 0
+                dataset_breakdown["VALIDATE"][nesting_field] = dataset_breakdown["VALIDATE"][nesting_field] + 1
             else:
                 training_trials[key] = (fpath, annotations)
-
+                if nesting_field not in dataset_breakdown["TRAIN"]:
+                    dataset_breakdown["TRAIN"][nesting_field] = 0
+                dataset_breakdown["TRAIN"][nesting_field] = dataset_breakdown["TRAIN"][nesting_field] + 1
+        nested_trial_keys.append(f"Breakdown - {dataset_breakdown}")
         return training_trials, validate_trials, test_trials, nested_trial_keys
 
     # def stratified_ratio_dataset_split(self, ratio, stratification_field_extractors, folds=1, truncation=None, sample_indices=None):
@@ -209,7 +220,7 @@ class PointingDataset(Dataset):
                             
                             # include the same percentage of trials for each behaviour in the samples used for the train-validate split
                             for sf, s_indices in stratification_groups.items():
-                                stratified_indices.extend(prng.choice(s_indices, np.max(1, int(len(s_indices)*stratification_ratio)), replace=False))
+                                stratified_indices.extend(prng.choice(s_indices, np.max((1, int(len(s_indices)*stratification_ratio))), replace=False))
 
                         if field_key in validation_field_keys:
                             validate_samples.append(stratified_indices)
@@ -438,7 +449,7 @@ class PointingDatasetBuilder():
                 raw_df = pd.read_csv(trial_file)
                 if raw_df is None:
                     errors.append(f"Unable to locate trial: {trial_key}")
-                    return (sliding_windows, 1, trial_key, raw_df, errors, warnings)
+                    return (sliding_windows, -1, trial_key, raw_df, errors, warnings)
 
             # If we remove frames (dropping NaN frames), we'll need to adjust the frames used for our window selection?
             phase_frame_indices = {
@@ -454,7 +465,7 @@ class PointingDatasetBuilder():
                 df, phase_frame_indices = gap_filling(raw_df, trial_key, phase_frame_indices)
                 if df is None:
                     errors.append(f"Failed to gap_fill {trial_key}")
-                    return (sliding_windows, 1, trial_key, raw_df, errors, warnings)
+                    return (sliding_windows, -1, trial_key, raw_df, errors, warnings)
             else:
                 df = raw_df
 
@@ -547,10 +558,10 @@ class PointingDatasetBuilder():
                     if feature_extractor(df.loc[sw, :], trial_key)[0] is not None:
                         sliding_windows = [(trial_key, trial_file, sw, trial_annotations)]
                     else:
-                        removed_windows = 1
+                        removed_windows = -1
                 else:
                     warnings.append(f"{trial_key} - Failed to extract valid frames - length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}, last valid frame: {last_valid_frame}")
-                    removed_windows = 1
+                    removed_windows = -1
                 
                 return (sliding_windows, removed_windows, trial_key, raw_df, errors, warnings)
 
@@ -598,6 +609,8 @@ class PointingDatasetBuilder():
                 print(f"{trial_key} - No windows found - length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}")
 
             removed_windows = generated_windows - len(sliding_windows)
+            if removed_windows == generated_windows:
+                removed_windows = -1
             # if ("20.csv" in trial_key):
             #     print(valid_windows)
             return (sliding_windows, removed_windows, trial_key, raw_df, errors, warnings)
@@ -605,8 +618,12 @@ class PointingDatasetBuilder():
         completion_queue = Queue()
         generated_windows = []
         removed_windows = 0
+        excluded_trials = 0
+        excluded_breakdown = {}
+        total_possible_trials = 0
         total_possible_windows = 0
         cache_provided = len(trial_cache) > 0
+        dataset_breakdown = {}
 
         # Process the DataFrame in parallel using 16 threads
         print(f"Scheduling {len(trials)} trials for window generation")
@@ -624,6 +641,11 @@ class PointingDatasetBuilder():
                 while not completion_queue.empty():
                     # print("queue is not empty")
                     windows, removed_count, trial_key, trial, errors, warnings = completion_queue.get()
+                    d_id = trial[1][1][PointingDatasetBuilder.DATASET_ID]
+                    p_id = trial[1][1][PointingDatasetBuilder.PARTICIPANT]
+                    b_id = trial[1][1][PointingDatasetBuilder.BEHAVIOUR_INFO][1]
+
+                    total_possible_trials = total_possible_trials + 1
                     # print(windows)
                     if windows is not None:
                         # print("not none")
@@ -636,15 +658,33 @@ class PointingDatasetBuilder():
                                     trial_cache[trial_key] = trial
                                     if cache_limit > 0 and len(trial_cache) > cache_limit:
                                         trial_cache.popitem(False)
+                            
+                            if d_id not in dataset_breakdown:
+                                dataset_breakdown[d_id] = {}
+                            if p_id not in dataset_breakdown[d_id]:
+                                dataset_breakdown[d_id][p_id] = {}
+                            if b_id not in dataset_breakdown[d_id][p_id]:
+                                dataset_breakdown[d_id][p_id][b_id] = 0
+                            dataset_breakdown[d_id][p_id][b_id] = dataset_breakdown[d_id][p_id][b_id] + 1
                         else:
                             err = f"Generated 0 windows for: {trial_key}"
                             # print(err)
                             errors = [err] + errors
+                            excluded_trials = excluded_trials + 1
+                            if d_id not in excluded_breakdown:
+                                excluded_breakdown[d_id] = {}
+                            if p_id not in excluded_breakdown[d_id]:
+                                excluded_breakdown[d_id][p_id] = {}
+                            if b_id not in excluded_breakdown[d_id][p_id]:
+                                excluded_breakdown[d_id][p_id][b_id] = 0
+                            excluded_breakdown[d_id][p_id][b_id] = excluded_breakdown[d_id][p_id][b_id] + 1
                     else:
                         err = f"Failed to retrieve windows for: {trial_key}"
                         # print(err)
                         errors = [err] + errors
-                    removed_windows += removed_count
+                    
+                    if removed_count > 0:
+                        removed_windows += removed_count
                     
                     if len(errors) > 0:
                         err_msg = "\n".join(errors)
@@ -666,8 +706,8 @@ class PointingDatasetBuilder():
                         progress.update(r_task, advance=1)
         total_possible_windows = len(generated_windows) + removed_windows
         if removed_windows > 0:
-            print(f"Have dropped {removed_windows} sliding windows from the possible {total_possible_windows} windows")
-        return generated_windows
+            print(f"Have dropped {removed_windows} sliding windows from the possible {total_possible_windows} windows, after excluding {excluded_trials} from a possible")
+        return generated_windows, dataset_breakdown, excluded_breakdown
 
     def __init__(self, data_directories: list[str], cache: OrderedDict, 
                  gap_filling: Callable[[pd.DataFrame, str, dict[str,int]], tuple[pd.DataFrame|None, dict[str,int]]], 
@@ -691,7 +731,7 @@ class PointingDatasetBuilder():
         self.flatten_sequences = flatten_sequences
     
     def build(self, progress_bar=None, workers=8, log_file=None):
-        self.windows = PointingDatasetBuilder.parallel_sliding_window_generation(self.trials.items(), self.window_size, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate, allow_padded_trials=self.allow_padded_trials, feature_extractor=self.feature_extractor, trial_cache=self.cache, cache_limit=self.cache_limit, frame_restrictions=self.frame_restrictions, progress=progress_bar, workers=workers, log_file=log_file)
+        self.windows, dataset_breakdown, excluded_breakdown = PointingDatasetBuilder.parallel_sliding_window_generation(self.trials.items(), self.window_size, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate, allow_padded_trials=self.allow_padded_trials, feature_extractor=self.feature_extractor, trial_cache=self.cache, cache_limit=self.cache_limit, frame_restrictions=self.frame_restrictions, progress=progress_bar, workers=workers, log_file=log_file)
         
         print(f"cache initialised: {len(self.cache)}")
         print(f"Generated {len(self.windows)} sliding windows for resample of {self.sample_rate}.")
@@ -702,4 +742,4 @@ class PointingDatasetBuilder():
         step_size = self.window_size * self.sample_rate if self.window_size > 0 else self.sample_rate
         print(f"First window frame count: {self.windows[0][2].shape}, step size = {step_size}\nFirst Window: {self.windows[0][2]}")
 
-        return PointingDataset(self.windows, self.gap_filling, self.feature_extractor, self.predicted_frames, self.cache_limit, loaded_data_frames=self.cache, flatten_sequences=self.flatten_sequences)
+        return PointingDataset(self.windows, self.gap_filling, self.feature_extractor, self.predicted_frames, self.cache_limit, loaded_data_frames=self.cache, flatten_sequences=self.flatten_sequences), dataset_breakdown, excluded_breakdown

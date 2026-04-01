@@ -137,12 +137,12 @@ train_dataset_builder = PointingDatasetBuilder(
     trials=train_trials
 )
 with Progress() as p_bar:
-    train_dataset = train_dataset_builder.build(progress_bar=p_bar, log_file="")
+    train_dataset, train_dataset_breakdown, train_excluded_breakdown = train_dataset_builder.build(progress_bar=p_bar, log_file="")
 
 full_len = len(train_dataset)
 print(f"\nLoaded Dataset Trials: {full_len}")
 
-print('\n###############################\n')
+
 dataset_truncation = 0.1
 expected_trimmed_dataset_len = int(full_len * dataset_truncation)
 
@@ -151,43 +151,49 @@ lnocv_extractor = lambda a: a[PointingDatasetBuilder.PARTICIPANT]
 behaviour_extractor = lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
 
 dataset_breakdown = {}
-
 behaviour_df = []
 
-with Progress() as p_bar:
-    task = p_bar.add_task(f"Breaking down behaviours in training subset", total=full_len)
-    for idx in range(full_len):
-        f, l, s, annotations = train_dataset[idx]
-        d_id = nesting_extractor(annotations)
-        p_id = lnocv_extractor(annotations)
-        b_id = lnocv_extractor(annotations)
+# with Progress() as p_bar:
+#     task = p_bar.add_task(f"Breaking down behaviours in training subset", total=full_len)
+#     for idx in range(full_len):
+#         f, l, s, annotations = train_dataset[idx]
+#         d_id = nesting_extractor(annotations)
+#         p_id = lnocv_extractor(annotations)
+#         b_id = behaviour_extractor(annotations)
 
-        if d_id not in dataset_breakdown:
-            dataset_breakdown[d_id] = {}
+#         if d_id not in dataset_breakdown:
+#             dataset_breakdown[d_id] = {}
 
-        if p_id not in dataset_breakdown[d_id]:
-            dataset_breakdown[d_id][p_id] = {}
+#         if p_id not in dataset_breakdown[d_id]:
+#             dataset_breakdown[d_id][p_id] = {}
 
-        if b_id not in dataset_breakdown[d_id][p_id]:
-            dataset_breakdown[d_id][p_id][p_id] = 1
-        else:
-            dataset_breakdown[d_id][p_id][p_id] = 1 + dataset_breakdown[d_id][p_id][p_id]
-        behaviour_df.append([idx, d_id, p_id, b_id])
-        p_bar.update(task, advance=1)
+#         if b_id not in dataset_breakdown[d_id][p_id]:
+#             dataset_breakdown[d_id][p_id][b_id] = 1
+#         else:
+#             dataset_breakdown[d_id][p_id][b_id] = 1 + dataset_breakdown[d_id][p_id][b_id]
+
+#         behaviour_df.append([idx, d_id, p_id, b_id])
+#         p_bar.update(task, advance=1)
     
 behaviour_df = pd.DataFrame(behaviour_df, columns = ['idx', 'database_id', 'participant_id', 'behaviour'])
 
-dataset_breakdown_ppstr = json.dumps(dataset_breakdown, indent=1)
+dataset_breakdown_ppstr = json.dumps(train_dataset_breakdown, indent=1)
+dataset_excluded_breakdown_ppstr = json.dumps(train_excluded_breakdown, indent=1)
 print(f"\nDataset breakdown:\n{dataset_breakdown_ppstr}")
+print(f"\nExcluded breakdown:\n{dataset_excluded_breakdown_ppstr}")
+print(f"\nDataset breakdown:\n{train_dataset_breakdown}")
+print(f"\nExcluded breakdown:\n{train_excluded_breakdown}")
+
+print('\n###############################\n')
 
 # get LNOCV folds
 cv_folds = train_dataset.nested_lnocv_split_dataset(
     3, 
-    lambda a: nesting_extractor,
-    lambda a: lnocv_extractor,
-    (dataset_truncation, [behaviour_extractor])
+    nesting_extractor,
+    lnocv_extractor,
+    (dataset_truncation, behaviour_extractor)
 )
-print("\nTrials for each fold:")
+print("Trials for each fold:")
 for idx, (train, test, fields) in enumerate(cv_folds):
     train_len = len(train)
     test_len = len(test)

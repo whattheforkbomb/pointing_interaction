@@ -542,7 +542,7 @@ def halving_random_parameter_search(
                 print(f"    | Building Dataset with new parameters.")
                 
                 with Progress() as p_bar:
-                    dataset = dataset_builder.build(progress_bar=p_bar, log_file=f"{dataset_builder_log_file}-{halving_iteration}-{hpg_idx}.tsv")
+                    dataset, dataset_breakdown, excluded_breakdown = dataset_builder.build(progress_bar=p_bar, log_file=f"{dataset_builder_log_file}-{halving_iteration}-{hpg_idx}.tsv")
             else:
                 print(f"    | Reusing dataset as no relevant parameters adjusted.")
             previous_hp = {**hp}
@@ -552,7 +552,7 @@ def halving_random_parameter_search(
                 3, 
                 lambda a: a[PointingDatasetBuilder.DATASET_ID],
                 lambda a: a[PointingDatasetBuilder.PARTICIPANT],
-                (dataset_limit, [lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]])
+                (dataset_limit, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1])
             )
 
             cv_losses = []

@@ -683,7 +683,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         trials=train_trials
     )
     with Progress() as p_bar:
-        train_dataset = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+        train_dataset, train_dataset_breakdown, train_excluded_breakdown = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
 
     validate_dataset_builder = PointingDatasetBuilder(
         args.training_data_dir,
@@ -699,7 +699,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         trials=validate_trials
     )
     with Progress() as p_bar:
-        validate_dataset = validate_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+        validate_dataset, validate_dataset_breakdown, validate_excluded_breakdown = validate_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
 
     # nan_frame_count = 0
     # frame_count = 0
@@ -774,7 +774,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
     )
     test_dataset = None
     with Progress() as p_bar:
-        test_dataset = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+        test_dataset, test_dataset_breakdown, test_excluded_breakdown = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
     test_loader = DataLoader(test_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(test_dataset))), collate_fn=collate_func)
 
     model.eval()
