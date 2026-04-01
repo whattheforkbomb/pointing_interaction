@@ -552,7 +552,7 @@ def halving_random_parameter_search(
                 3, 
                 lambda a: a[PointingDatasetBuilder.DATASET_ID],
                 lambda a: a[PointingDatasetBuilder.PARTICIPANT],
-                (dataset_limit, [lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1], lambda a: a[PointingDatasetBuilder.DATASET_ID]])
+                (dataset_limit, [lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]])
             )
 
             cv_losses = []

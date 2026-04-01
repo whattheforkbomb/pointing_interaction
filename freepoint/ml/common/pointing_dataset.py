@@ -78,7 +78,7 @@ class PointingDataset(Dataset):
         test_trial_keys = set()
         validate_trial_keys = set()
         for k in nests.keys():
-            k_options = list(nests[k])
+            k_options = sorted(list(nests[k])) # order for reproducability
             k_count = len(k_options)
             k_test_size = np.max((1, round(k_count * test_ratio)))
             k_samples = prng.choice(np.arange(k_count), k_test_size*2)
@@ -103,59 +103,59 @@ class PointingDataset(Dataset):
 
         return training_trials, validate_trials, test_trials, nested_trial_keys
 
-    def stratified_ratio_dataset_split(self, ratio, stratification_field_extractors, folds=1, truncation=None, sample_indices=None):
-        def get_stratification_fields(sample):
-            strat = []
-            for sfe in stratification_field_extractors:
-                strat.append(sfe(sample))
-            return "_".join(strat)
+    # def stratified_ratio_dataset_split(self, ratio, stratification_field_extractors, folds=1, truncation=None, sample_indices=None):
+    #     def get_stratification_fields(sample):
+    #         strat = []
+    #         for sfe in stratification_field_extractors:
+    #             strat.append(sfe(sample))
+    #         return "_".join(strat)
         
-        def map_fields(mapping, train_test_indices):
-            for train_indices, test_indices in train_test_indices:
-                yield mapping[train_indices],  mapping[test_indices]
+    #     def map_fields(mapping, train_test_indices):
+    #         for train_indices, test_indices in train_test_indices:
+    #             yield mapping[train_indices],  mapping[test_indices]
 
-        def truncate_data(prng: np.random.RandomState, data_indices):
-            dataset_size = data_indices.shape[0]
-            truncated_indices = np.zeros_like(data_indices, dtype=np.bool)
-            for sample_idx in range(data_indices.shape[0]):
-                truncated_indices[sample_idx] = truncation[1](self.data[sample_idx][-1])
+    #     def truncate_data(prng: np.random.RandomState, data_indices):
+    #         dataset_size = data_indices.shape[0]
+    #         truncated_indices = np.zeros_like(data_indices, dtype=np.bool)
+    #         for sample_idx in range(data_indices.shape[0]):
+    #             truncated_indices[sample_idx] = truncation[1](self.data[sample_idx][-1])
             
-            truncated_size = np.sum(truncated_indices)
-            expected_truncated_size = int(dataset_size * truncation[0])
-            if truncated_size < expected_truncated_size:
-                additional_samples = prng.choice(data_indices[~truncated_indices], expected_truncated_size - truncated_size, replace=False)
-                for idx in additional_samples:
-                    truncated_indices[idx] = True
-                truncated_size = np.sum(truncated_indices)
-                print(f"    | Dataset truncated to {truncated_size} ({(truncated_size/dataset_size)*100:.2f}%) samples.")
-            else:
-                print(f"    | Minimum required samples ({truncated_size}) exceeds expected truncated sample count ({expected_truncated_size}), skipping additional truncation...")
+    #         truncated_size = np.sum(truncated_indices)
+    #         expected_truncated_size = int(dataset_size * truncation[0])
+    #         if truncated_size < expected_truncated_size:
+    #             additional_samples = prng.choice(data_indices[~truncated_indices], expected_truncated_size - truncated_size, replace=False)
+    #             for idx in additional_samples:
+    #                 truncated_indices[idx] = True
+    #             truncated_size = np.sum(truncated_indices)
+    #             print(f"    | Dataset truncated to {truncated_size} ({(truncated_size/dataset_size)*100:.2f}%) samples.")
+    #         else:
+    #             print(f"    | Minimum required samples ({truncated_size}) exceeds expected truncated sample count ({expected_truncated_size}), skipping additional truncation...")
 
-            return data_indices[truncated_indices]
+    #         return data_indices[truncated_indices]
         
-        random_state_seed = 628318
-        prng = np.random.RandomState(random_state_seed)
-        if sample_indices is None:
-            sample_indices = np.arange(len(self.data))
-        if truncation is not None:
-            sample_indices = truncate_data(prng, sample_indices)
-        stratified_train_validation_split = StratifiedShuffleSplit(folds, train_size=ratio, random_state=random_state_seed)
-        train_test_generator = map_fields(sample_indices, stratified_train_validation_split.split(sample_indices, np.array([get_stratification_fields(self.data[i][-1]) for i in sample_indices])))
+    #     random_state_seed = 628318
+    #     prng = np.random.RandomState(random_state_seed)
+    #     if sample_indices is None:
+    #         sample_indices = np.arange(len(self.data))
+    #     if truncation is not None:
+    #         sample_indices = truncate_data(prng, sample_indices)
+    #     stratified_train_validation_split = StratifiedShuffleSplit(folds, train_size=ratio, random_state=random_state_seed)
+    #     train_test_generator = map_fields(sample_indices, stratified_train_validation_split.split(sample_indices, np.array([get_stratification_fields(self.data[i][-1]) for i in sample_indices])))
 
-        return train_test_generator
+    #     return train_test_generator
 
-    # want to split data to ensure equal ratio of given class between train and test sets.
-    def train_test_split(self, train_ratio, stratification_field_extractors, folds=1, truncation=None):
-        train_test_generator = self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, folds=folds, truncation=truncation)
+    # # want to split data to ensure equal ratio of given class between train and test sets.
+    # def train_test_split(self, train_ratio, stratification_field_extractors, folds=1, truncation=None):
+    #     train_test_generator = self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, folds=folds, truncation=truncation)
 
-        return train_test_generator
+    #     return train_test_generator
 
-    def train_validate_test_split(self, train_ratio, validation_ratio, stratification_field_extractors, folds=1, truncation=None):
-        train_indices, test_indices = next(self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, truncation=truncation))
+    # def train_validate_test_split(self, train_ratio, validation_ratio, stratification_field_extractors, folds=1, truncation=None):
+    #     train_indices, test_indices = next(self.stratified_ratio_dataset_split(train_ratio, stratification_field_extractors, truncation=truncation))
 
-        train_indices, validate_indices = next(self.stratified_ratio_dataset_split(validation_ratio, stratification_field_extractors, truncation=truncation, sample_indices=train_indices))
+    #     train_indices, validate_indices = next(self.stratified_ratio_dataset_split(validation_ratio, stratification_field_extractors, truncation=truncation, sample_indices=train_indices))
 
-        return (train_indices, validate_indices, test_indices)
+    #     return (train_indices, validate_indices, test_indices)
 
     '''
         Leave N Out Cross Validation
@@ -210,13 +210,9 @@ class PointingDataset(Dataset):
 
         dataset_groups = {}
         nested_fold_sizes = {}
+        sample_indices = np.array(range(len(self.data)))
 
-        # perform stratified truncation if required
-        sample_indices = None
-        if truncate is not None:
-            sample_indices, _ = next(self.stratified_ratio_dataset_split(truncate[0], truncate[1]))
-        else:
-            sample_indices = np.array(range(len(self.data)))
+        
 
         # go through the trials and place into the appropriate dataset group and nested within that the lnocv_field group
         for sample_idx in sample_indices:
@@ -237,79 +233,6 @@ class PointingDataset(Dataset):
 
         # once we have the groups, generate the folds, such that we have the same ratio of groups per dataset
         train_validate_folds = generate_folds(dataset_groups, nested_fold_sizes)
-        return train_validate_folds
-
-    # Leave N out cross validation
-    def lnocv_split_dataset(self, folds, lnocv_field_extractors, truncate=None):
-        def get_leavepout_fields(sample):
-            strat = []
-            for lfe in lnocv_field_extractors:
-                strat.append(lfe(sample))
-            return (strat, "_".join(strat))
-        
-        # go through all the samples, 
-        # actively retain any samples that match the provided truncate pattern, if provided
-        # track which groups samples belong to.
-        def group_samples():
-            grouped_samples = {}
-            fields = []
-            
-            sample_indices = None
-            if truncate is not None:
-                sample_indices, _ = next(self.stratified_ratio_dataset_split(truncate[0], truncate[1]))
-            else:
-                sample_indices = np.array(range(len(self.data)))
-
-            for sample_idx in sample_indices:
-                field_keys, merged_field = get_leavepout_fields(self.data[sample_idx][-1])
-
-                grouped_samples[merged_field] = grouped_samples.get(merged_field, []) + [sample_idx]
-
-                for i, field in enumerate(field_keys):
-                    if len(fields) < i+1:
-                        fields.append([])
-                    if field not in fields[i]:
-                        fields[i].append(field)
-            fields = [(len(f) // folds, f) for f in fields]
-
-            return grouped_samples, sample_indices, fields
-        
-        def generate_folds(samples, sample_indices, fields):
-            prng = np.random.RandomState(628318)
-            train_validate_folds = []
-            remaining_fields = [(subset_count, [f for f in group]) for subset_count, group in fields] # Deep copy
-            for fold_idx in range(folds):
-                # for current fold, identify field keys we want in the validation set
-                merged_validation_field_keys = set()
-                validation_field_keys = []
-                for field_idx in range(len(remaining_fields)):
-                    fold_field_count, field_keys = remaining_fields[field_idx]
-                    fold_field_key_indices = prng.choice(np.arange(len(field_keys)), np.min([fold_field_count, len(field_keys)]), replace=False).tolist()
-                    prefixes = [] if field_idx == 0 else [v for _, v in fields[:field_idx]]
-                    suffixes = [v for _, v in fields[field_idx+1:]] if field_idx < len(fields)-1 else []
-
-                    for key_idx, field_key_index in enumerate(fold_field_key_indices):
-                        field_key = remaining_fields[field_idx][1].pop(field_key_index-key_idx)
-                        merged_validation_field_keys = merged_validation_field_keys | set(["_".join(g) for g in itertools.product(*prefixes, [field_key], *suffixes)])                        
-                        if len(validation_field_keys) < field_idx+1:
-                            validation_field_keys.append(set([field_key]))
-                        else:
-                            validation_field_keys[field_idx].add(field_key)
-
-                validate_samples = [indices for k, indices in samples.items() if k in merged_validation_field_keys]  
-                validate_samples = np.concatenate(validate_samples)
-                train_samples = sample_indices[~np.isin(sample_indices, validate_samples)]
-                train_validate_folds.append((train_samples.copy(), validate_samples.copy(), validation_field_keys))
-                print(f"    | LNOCV sizes - Train: {train_samples.shape[0]}, Validate: {validate_samples.shape[0]} ({(validate_samples.shape[0] / sample_indices.shape[0])*100:.2f}%)")
-
-            return train_validate_folds
-
-        # sort the samples into groups, with some early truncation of samples if required.
-        grouped_samples, sample_indices, fields = group_samples()
-        print(f"    | Getting LNOCV Folds: {fields}")
-        # group the samples into folds.
-        train_validate_folds = generate_folds(grouped_samples, sample_indices, fields)
-        
         return train_validate_folds
 
     def __len__(self):
@@ -469,7 +392,7 @@ class PointingDatasetBuilder():
         not_predicted_frames = step_size - scaled_prediction_range if step_size > 1 and predicted_frames > 0 else -1
         window_msg = f"Generating windows using frames limited to: {frame_restrictions} - step_size: {step_size}, scaled_prediction_range: {scaled_prediction_range}, not_predicted: {not_predicted_frames}"
         print(window_msg)
-        if log_file is not None:
+        if log_file is not None and len(log_file) > 0:
             with open(log_file, 'a') as lf:
                 lf.write(f"{window_msg}\n")
 
@@ -496,7 +419,7 @@ class PointingDatasetBuilder():
                 raw_df = pd.read_csv(trial_file)
                 if raw_df is None:
                     errors.append(f"Unable to locate trial: {trial_key}")
-                    return (sliding_windows, removed_windows, trial_key, raw_df, errors, warnings)
+                    return (sliding_windows, 1, trial_key, raw_df, errors, warnings)
 
             # If we remove frames (dropping NaN frames), we'll need to adjust the frames used for our window selection?
             phase_frame_indices = {
@@ -512,7 +435,7 @@ class PointingDatasetBuilder():
                 df, phase_frame_indices = gap_filling(raw_df, trial_key, phase_frame_indices)
                 if df is None:
                     errors.append(f"Failed to gap_fill {trial_key}")
-                    return (sliding_windows, removed_windows, trial_key, raw_df, errors, warnings)
+                    return (sliding_windows, 1, trial_key, raw_df, errors, warnings)
             else:
                 df = raw_df
 
@@ -586,7 +509,7 @@ class PointingDatasetBuilder():
             if first_window_idx < 0:
                 if not_predicted_frames > 0 and allow_padded_trials:
                     # print(first_window_idx, trial_frame_count-first_window_idx)
-                    df = pad_leading(df, trial_frame_count-first_window_idx, log=(log_file, trial_key))
+                    df = pad_leading(df, trial_frame_count-first_window_idx, log=(None if log_file is not None and len(log_file) > 0 else log_file, trial_key))
                 else:
                     first_window_idx = 0
             
@@ -706,18 +629,18 @@ class PointingDatasetBuilder():
                     
                     if len(errors) > 0:
                         err_msg = "\n".join(errors)
-                        if log_file is not None:
+                        if log_file is not None and len(log_file) > 0:
                             with open(log_file, 'a') as lf:
                                 lf.write(f"{err_msg}\n")
-                        else:
+                        elif log_file is None:
                             print(f'Errors: {err_msg}')
 
                     if len(warnings) > 0:
                         err_msg = "\n".join(warnings)
-                        if log_file is not None:
+                        if log_file is not None and len(log_file) > 0:
                             with open(log_file, 'a') as lf:
                                 lf.write(f"{err_msg}\n")
-                        else:
+                        elif log_file is None:
                             print(f'Warnings: {err_msg}')
                                 
                     if progress is not None:
