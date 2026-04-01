@@ -174,12 +174,20 @@ class PointingDataset(Dataset):
         For typical Leave One Out Cross Validation you need to provide some aspect of the data you wish to exclude from training, such as a participant, target, condition, etc... We are training a model on data across 3 different datasets. If we were to remove targets or participants alone, we could unbalance the data in the training and validation sets, but explicitly intending to do so, e.g. removing participants only from one study.
         This function looks to allow for leave one/n out fold creation, but ensuring the same aspect/s is removed for each dataset (e.g. 1 participant from each dataset).
     '''
-    def nested_lnocv_split_dataset(self, folds: int, nesting_extractor: Callable[[dict[str, Any]], str], lnocv_field_extractor: Callable[[dict[str, Any]], str], stratify: None|tuple[float, Callable[dict[str, Any], str]] = None):
+    def nested_lnocv_split_dataset(self, folds: int, nesting_extractor: Callable[[dict[str, Any]], str], lnocv_field_extractor: Callable[[dict[str, Any]], str], stratified_truncation: None|tuple[float, Callable[dict[str, Any], str]] = None):
         prng = np.random.RandomState(628318)
         sprng = np.random.RandomState(314159)
 
+        dataset_groups = {}
+        nested_fold_sizes = {}
+        sample_indices = np.array(range(len(self.data)))
+
         def generate_folds(samples: dict[str, dict[str, list[int]]], fields: dict[str, tuple[int, set[str]]]):
             train_validate_folds = []
+
+            if stratified_truncation is not None:
+                stratification_ratio, stratification_field_extractor = stratified_truncation
+                print(f"    | Will perform Stratified Truncation ({stratification_ratio*100:.2f}%), retaining ~{int(sample_indices.shape[0]*stratification_ratio)}  per fold")
 
             for fold_idx in range(folds):
                 fold_train = []
@@ -206,8 +214,7 @@ class PointingDataset(Dataset):
 
                         # We want to maintain the ratio of behaviours if we want to reduce the dataset size
                         # Ideally this would be done before generating the windows, but due to windows being dropped for invalid data, we want to perform this after the window generation to ensure a balanced stratification.
-                        if stratify is not None:
-                            stratification_ratio, stratification_field_extractor = stratify
+                        if stratified_truncation is not None:
                             stratification_groups = {}
                             stratified_indices = []
 
@@ -236,13 +243,12 @@ class PointingDataset(Dataset):
                 fold_validate = np.concatenate(fold_validate)
                 fold_validate_keys |= validation_field_keys
 
-                print(f"    | LNOCV sizes - Train: {fold_train.shape[0]}, Validate: {fold_validate.shape[0]} ({(fold_validate.shape[0] / (fold_train.shape[0] + fold_validate.shape[0]))*100:.2f}%)")
+*
+
+                fold_total = fold_train.shape[0]+fold_validate.shape[0]
+                print(f"    | LNOCV sizes - Train: {fold_train.shape[0]}, Validate: {fold_validate.shape[0]} ({(fold_validate.shape[0] / (fold_total))*100:.2f}%) - {fold_total} total trials with the fold (~{(fold_total/sample_indices.shape[0])*100:.2f}%)")
                 train_validate_folds.append((fold_train, validate_samples, fold_validate_keys))
             return train_validate_folds
-
-        dataset_groups = {}
-        nested_fold_sizes = {}
-        sample_indices = np.array(range(len(self.data)))
 
         # go through the trials and place into the appropriate dataset group and nested within that the lnocv_field group
         for sample_idx in sample_indices:
@@ -428,8 +434,8 @@ class PointingDatasetBuilder():
 
         def load_trial(trial, cache, cache_provided, completion_queue, step_size, scaled_prediction_range, not_predicted_frames):
             try:
-                windows, removed_count, trial_key, trial, errors, warnings = get_sliding_window_indices(trial, cache, cache_provided, step_size, scaled_prediction_range, not_predicted_frames)
-                completion_queue.put((windows, removed_count, trial_key, trial, errors, warnings))
+                windows, removed_count, trial_key, trial_df, errors, warnings = get_sliding_window_indices(trial, cache, cache_provided, step_size, scaled_prediction_range, not_predicted_frames)
+                completion_queue.put((windows, removed_count, trial, trial_df, errors, warnings))
             except Exception as e:
                 completion_queue.put((None, 0, trial, None, [f"Error fetching windows for trial {trial[0]}: {str(traceback.format_exception(e))}"], []))
 
@@ -640,10 +646,11 @@ class PointingDatasetBuilder():
                 # print("Processing Future")
                 while not completion_queue.empty():
                     # print("queue is not empty")
-                    windows, removed_count, trial_key, trial, errors, warnings = completion_queue.get()
-                    d_id = trial[1][1][PointingDatasetBuilder.DATASET_ID]
-                    p_id = trial[1][1][PointingDatasetBuilder.PARTICIPANT]
-                    b_id = trial[1][1][PointingDatasetBuilder.BEHAVIOUR_INFO][1]
+                    windows, removed_count, trial, trial_df, errors, warnings = completion_queue.get()
+                    trial_key, (trial_path, trial_annotations) = trial
+                    d_id = trial_annotations[PointingDatasetBuilder.DATASET_ID]
+                    p_id = trial_annotations[PointingDatasetBuilder.PARTICIPANT]
+                    b_id = trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
 
                     total_possible_trials = total_possible_trials + 1
                     # print(windows)
@@ -705,8 +712,10 @@ class PointingDatasetBuilder():
                     if progress is not None:
                         progress.update(r_task, advance=1)
         total_possible_windows = len(generated_windows) + removed_windows
+        if excluded_trials > 0:
+            print(f"Have excluded {excluded_trials} trials from the provided {total_possible_trials}")
         if removed_windows > 0:
-            print(f"Have dropped {removed_windows} sliding windows from the possible {total_possible_windows} windows, after excluding {excluded_trials} from a possible")
+            print(f"Have dropped {removed_windows} sliding windows from the possible {total_possible_windows} windows")
         return generated_windows, dataset_breakdown, excluded_breakdown
 
     def __init__(self, data_directories: list[str], cache: OrderedDict, 

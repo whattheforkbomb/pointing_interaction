@@ -114,7 +114,7 @@ print(f"Training trials, after Participant Exclusion: {len(train_trials)}, Trial
 
 print('\n###############################\n')
 
-input_feature_lists = load_input_features(["D:/RECOGNITION_FEATURES/fingerless-input.txt"], True)
+input_feature_lists = load_input_features(["D:/RECOGNITION_FEATURES/fingerless_noCyclops-input"], True)
 input_features = input_feature_lists[0]
 output_feature_list = load_output_features("D:/RECOGNITION_FEATURES/2HandedPointing-output.txt", classification=True)
 output_features = [x[0] for x in output_feature_list]
@@ -175,14 +175,12 @@ behaviour_df = []
 #         behaviour_df.append([idx, d_id, p_id, b_id])
 #         p_bar.update(task, advance=1)
     
-behaviour_df = pd.DataFrame(behaviour_df, columns = ['idx', 'database_id', 'participant_id', 'behaviour'])
+# behaviour_df = pd.DataFrame(behaviour_df, columns = ['index', 'database_id', 'participant_id', 'behaviour'])
 
 dataset_breakdown_ppstr = json.dumps(train_dataset_breakdown, indent=1)
-dataset_excluded_breakdown_ppstr = json.dumps(train_excluded_breakdown, indent=1)
 print(f"\nDataset breakdown:\n{dataset_breakdown_ppstr}")
+dataset_excluded_breakdown_ppstr = json.dumps(train_excluded_breakdown, indent=1)
 print(f"\nExcluded breakdown:\n{dataset_excluded_breakdown_ppstr}")
-print(f"\nDataset breakdown:\n{train_dataset_breakdown}")
-print(f"\nExcluded breakdown:\n{train_excluded_breakdown}")
 
 print('\n###############################\n')
 
@@ -201,10 +199,10 @@ for idx, (train, test, fields) in enumerate(cv_folds):
     print(f"Fold {idx} has {train_len} ({(train_len/full_len)*100:.2f}%) training samples and {test_len} ({(test_len/full_len)*100:.2f}%) testing samples")
     print(f"Expect fold to sum to {expected_trimmed_dataset_len} ({(expected_trimmed_dataset_len/full_len)*100:.2f}%) - actually {fold_len} ({(fold_len/full_len)*100:.2f}%)\n")
     print(f"Validation derived from: {fields}")
-    training_behaviours = behaviour_df.loc[train, :].groupby(['behaviour']).size()
-    testing_behaviours = behaviour_df.loc[test, :].groupby(['behaviour']).size()
-    print(f"\nFold behaviour breakdown:\n")
-    print(f"Training\n{training_behaviours}")
-    print(f"Testing\n{testing_behaviours}")
+    # training_behaviours = behaviour_df.loc[train, :].groupby(['behaviour']).size()
+    # testing_behaviours = behaviour_df.loc[test, :].groupby(['behaviour']).size()
+    # print(f"\nFold behaviour breakdown:\n")
+    # print(f"Training\n{training_behaviours}")
+    # print(f"Testing\n{testing_behaviours}")
 
     print('\n###############################\n')
