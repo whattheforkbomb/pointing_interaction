@@ -4,7 +4,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 import random
 from os.path import isfile, isdir, join, dirname
-from os import listdir
+from os import listdir, mkdir
 from typing import Any, Callable
 
 # Data
@@ -17,6 +17,7 @@ from itertools import groupby
 
 # Plotting
 import matplotlib.pyplot as plt
+import matplotlib as mpl
 
 # Logging
 from rich.console import Console
@@ -66,12 +67,17 @@ class OnlineStats:
         self.histograms: dict[str, np.ndarray] = {}
         self.max_length = 0
 
-    def update_batch(self, feature_keys: list[str], trimmed_df: pd.DataFrame, temporal_features: dict[str, int], trial_length: int, trial_idx: int):
+    def update_batch(self, feature_keys: list[str], trimmed_df: pd.DataFrame, temporal_features: dict[str, int], trial_length: int, trial_idx: int, hold_phase: np.ndarray):
         length = trimmed_df.shape[0]
 
         for key in feature_keys:
             if key in trimmed_df:
-                self.update_frame_feature(key, trimmed_df.loc[:,[key]].values.reshape(-1), length)
+                if "OPTIMAL" in key or "FRC" in key:
+                    hold_df = trimmed_df.loc[hold_phase,[key]].values.reshape(-1)
+                    if not np.all(np.isnan(hold_df)):
+                        self.update_frame_feature(key, hold_df, hold_df.shape[0])
+                else:
+                    self.update_frame_feature(key, trimmed_df.loc[:,[key]].values.reshape(-1), length)
 
         for temporal_key, temporal_val in temporal_features.items():
             self.update_trial_feature(temporal_key, temporal_val, 1 if "DURATION" in temporal_key else trial_length, trial_idx)
@@ -109,14 +115,16 @@ class OnlineStats:
         self.means[key][:length][~nan_vals] += delta / cnt[:length][~nan_vals]
         self.M2s[key][:length][~nan_vals] += delta * (vec[~nan_vals] - self.means[key][:length][~nan_vals])
 
-    def finalise(self, trim_length: int) -> pd.DataFrame:
+    def finalise(self, trim_gesture_length: int, trim_hold_length: int) -> pd.DataFrame:
         """
         Returns a tidy DataFrame with columns: group, t (0..100), mean, std
         """
         # t = np.linspace(0, 100, num=self.n_points)
-        plot_index = np.arange(-10, trim_length + 10)
-        frame_rows = {
-            "index": plot_index
+        gesture_frame_rows = {
+            'index': np.arange(-10, trim_gesture_length + 10)
+        }
+        hold_frame_rows = {
+            'index': np.arange(-10, trim_hold_length + 10)
         }
         stats = {}
         histograms = {}
@@ -130,19 +138,18 @@ class OnlineStats:
             hist, _ = np.histogram(h, bins=hist_bins, range=(start, end))
             hist_data_kwargs = {
                 "weights": [hist], 
-                "color": ["red"],
                 "label": key,
                 "bins": hist_bins
             }
             histograms[key] = hist_data_kwargs
 
-        def finalise_frame_stats(key):
+        def finalise_frame_stats(key, trim_length, frame_rows):
             count = self.counts[key][:trim_length] - 1
             count[(count[:] < 1)] = np.nan
             # truncate to the max observed gesture length
-            mean = np.zeros_like(plot_index) + np.nan
+            mean = np.zeros(trim_length+20) + np.nan
             mean[10:-10] = self.means[key][:trim_length]
-            std = np.zeros_like(plot_index) + np.nan
+            std = np.zeros(trim_length+20) + np.nan
             std[10:-10] = np.sqrt(self.M2s[key][:trim_length] / count) # if cnt > 1 else np.zeros_like(mean)
             
             frame_rows[f"{key}_mean"] = mean
@@ -161,15 +168,18 @@ class OnlineStats:
             }
 
         for key in self.counts:
+            hold_frames = "OPTIMAL" in key or "FRC" in key
             if "FRAMES" in key:
                 finalise_trial_stats(key)
             elif "DURATION" in key:
                 finalise_trial_stats(key)
                 get_histogram(key)
+            elif hold_frames:
+                finalise_frame_stats(key, trim_hold_length, hold_frame_rows)
             else:
-                finalise_frame_stats(key)
+                finalise_frame_stats(key, trim_gesture_length, gesture_frame_rows)
         
-        return pd.DataFrame(frame_rows), pd.DataFrame(stats), histograms
+        return pd.DataFrame(gesture_frame_rows), pd.DataFrame(hold_frame_rows), pd.DataFrame(stats), histograms
 
 def fetch_trials(data_dirs: list[str], limit: int = -1, restrictions: Callable[[str, dict[str, Any]], bool] | None = None) -> None|dict[str, tuple[str, dict[str,Any]]]:
     trials = {}
@@ -253,22 +263,31 @@ def main(root_dir: Path, plot_dir: Path):
     # Collect plotting samples (only for the sampled files)
     plot_rows = []
 
-    feature_cols = [
+    feature_gesture_cols = [
         "RIGHT_ELBOW_FLEXION VECTOR_COSINE", "RIGHT_SHOULDER_FLEXION VECTOR_COSINE", "RIGHT_FOREARM_HEAD_ALIGNMENT VECTOR_COSINE",
         "RIGHT_FOREARM_HEAD_ALIGNMENT PITCH", "RIGHT_FOREARM_HEAD_ALIGNMENT YAW", "RIGHT_SHOULDER_TO_RIGHT_HAND DISTANCE",
         "HEAD_RIGHT_HAND DISTANCE", "RIGHT_INDEX_TIP_VELOCITY_MAGNITUDE", "RIGHT_HAND_VELOCITY_MAGNITUDE", "RIGHT_HAND_RIGHT_SHOULDER_FRONTAL DISTANCE",
         "RIGHT_HAND_TORSO_SAGITTAL DISTANCE", "RIGHT_HAND_TORSO_TRANSVERSE DISTANCE", "RIGHT_HAND_TORSO_FRONTAL DISTANCE",
-        "HEAD YAW", "RIGHT_FINGER_FLEXION VECTOR_COSINE", "OPTIMAL_HEAD YAW", "OPTIMAL_HEAD PITCH"
+        "HEAD YAW", "RIGHT_FINGER_FLEXION VECTOR_COSINE"
+    ]
+    hold_feature_cols = [
+        "OPTIMAL_HEAD YAW", "OPTIMAL_HEAD PITCH", "HFRC ERROR_YAW", "HFRC ERROR_PITCH", "IFRC ERROR_YAW", "IFRC ERROR_PITCH"
     ]
     temporal_cols = [
         "LEFT_IS_NULL_PHASE", "RIGHT_IS_NULL_PHASE", "RIGHT_IS_START_PHASE", "RIGHT_IS_POINTING_PHASE", "IS_NULL_PHASE", "IS_START_PHASE", "IS_POINTING_PHASE"
     ]
 
     max_gesture_length = 0
+    max_hold_length = 0
     with Progress() as t_bar: 
         t_task = t_bar.add_task(f"Calculating feature breakdowns", total=len(trials))
         for trial_idx, (trial_key, (path, annotations)) in enumerate(trials.items()):
-
+            
+            if "Non" not in annotations[DATASET_ID]:
+                feature_cols = feature_gesture_cols + hold_feature_cols
+            else:
+                feature_cols = feature_gesture_cols
+                
             try:
                 df = pd.read_csv(path, usecols=feature_cols+temporal_cols)
             except Exception as e:
@@ -284,7 +303,6 @@ def main(root_dir: Path, plot_dir: Path):
                 max_gesture_length = trimmed_df.shape[0]
 
             gesture_duration_ms = (last_frame - start_frame) * 10
-
             trial_temporal_stats = {
                 "LEFT NULL FRAMES": np.sum(df["LEFT_IS_NULL_PHASE"].values),
                 "RIGHT NULL FRAMES": np.sum(df["RIGHT_IS_NULL_PHASE"].values),
@@ -295,39 +313,43 @@ def main(root_dir: Path, plot_dir: Path):
                 "HOLD FRAMES": np.sum(df["IS_POINTING_PHASE"].values),
                 "GESTURE DURATION (ms)": gesture_duration_ms
             }
+            hold_phase_index = df.loc[start_frame:last_frame, "IS_POINTING_PHASE"].values>0
+
+            if max_hold_length < trial_temporal_stats["HOLD FRAMES"]:
+                max_hold_length = trial_temporal_stats["HOLD FRAMES"]
 
             if "NonPointingData" != annotations[DATASET_ID]:
                 trial_temporal_stats["HOLD DURATION (ms)"] = (annotations[LAST_HOLD_FRAME] - annotations[FIRST_HOLD_FRAME]) * 10
                 trial_temporal_stats["START DURATION (ms)"] = (annotations[FIRST_HOLD_FRAME] - start_frame) * 10
 
             # Update streaming stats
-            overall_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
+            overall_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
 
             groups = {"Overall": "All Trials"}
 
             match annotations["Behaviour"][1]:
                 case "HIPFIRE" | "HIP-FIRE":
-                    hipfire_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
-                    pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
+                    hipfire_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
+                    pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
                     groups["Gesture Breakdown"] = "Hipfire"
                 case "PROXIMAL":
-                    proximal_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
-                    pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
+                    proximal_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
+                    pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
                     groups["Gesture Breakdown"] = "Proximal"
                 case "OUTSTRETCHED":
-                    outstretched_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
-                    pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
+                    outstretched_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
+                    pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
                     groups["Gesture Breakdown"] = "Outstretched"
                 case _:
-                    non_pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
+                    non_pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
                     groups["Gesture Breakdown"] = "Non-Pointing"
 
             match annotations["LEVEL_OF_FOCUS"]:
                 case "FOCUSED":
-                    focused_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
+                    focused_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
                     groups["Level of Focus"] = "Focused"
                 case "DISTRACTED":
-                    distracted_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx)
+                    distracted_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
                     groups["Level of Focus"] = "Distracted"
                 case _:
                     pass
@@ -337,15 +359,14 @@ def main(root_dir: Path, plot_dir: Path):
                 plot_rows.append((trimmed_df, groups))
 
     # Finalise means/std
-    overall_mean_std, overall_stats, overall_histograms = overall_stats.finalise(max_gesture_length)
-    # print(overall_mean_std.shape, overall_mean_std.columns)
-    pointing_mean_std, pointing_stats, pointing_histograms = pointing_stats.finalise(max_gesture_length)
-    non_pointing_mean_std, non_pointing_stats, non_pointing_histograms = non_pointing_stats.finalise(max_gesture_length)
-    hipfire_mean_std, hipfire_stats, hipfire_histograms = hipfire_stats.finalise(max_gesture_length)
-    proximal_mean_std, proximal_stats, proximal_histograms = proximal_stats.finalise(max_gesture_length)
-    outstretched_mean_std, outstretched_stats, outstretched_histograms = outstretched_stats.finalise(max_gesture_length)
-    focused_mean_std, focused_stats, focused_histograms = focused_stats.finalise(max_gesture_length)
-    distracted_mean_std, distracted_stats, distracted_histograms = distracted_stats.finalise(max_gesture_length)
+    overall_gesture_mean_std, overall_hold_mean_std, overall_stats, overall_histograms = overall_stats.finalise(max_gesture_length, max_hold_length)
+    pointing_gesture_mean_std, pointing_hold_mean_std, pointing_stats, pointing_histograms = pointing_stats.finalise(max_gesture_length, max_hold_length)
+    non_pointing_gesture_mean_std, non_pointing_hold_mean_std, non_pointing_stats, non_pointing_histograms = non_pointing_stats.finalise(max_gesture_length, max_hold_length)
+    hipfire_gesture_mean_std, hipfire_hold_mean_std, hipfire_stats, hipfire_histograms = hipfire_stats.finalise(max_gesture_length, max_hold_length)
+    proximal_gesture_mean_std, proximal_hold_mean_std, proximal_stats, proximal_histograms = proximal_stats.finalise(max_gesture_length, max_hold_length)
+    outstretched_gesture_mean_std, outstretched_hold_mean_std, outstretched_stats, outstretched_histograms = outstretched_stats.finalise(max_gesture_length, max_hold_length)
+    focused_gesture_mean_std, focused_hold_mean_std, focused_stats, focused_histograms = focused_stats.finalise(max_gesture_length, max_hold_length)
+    distracted_gesture_mean_std, distracted_hold_mean_std, distracted_stats, distracted_histograms = distracted_stats.finalise(max_gesture_length, max_hold_length)
 
     # Assemble plotting data
     # plot_df = pd.concat(plot_rows, ignore_index=True) if plot_rows else pd.DataFrame(columns=["file", "group", "t", "y"])
@@ -366,7 +387,7 @@ def main(root_dir: Path, plot_dir: Path):
         n_col = len(histograms.keys())
         fig, axes = plt.subplots(ncols=n_col, figsize=(6 * n_col, 4), squeeze=False)
         for i, (f, hist_kwargs) in enumerate(histograms.items()):
-            axes[0, i].hist(hist_kwargs["bins"][:-1], hist_kwargs["bins"], histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=hist_kwargs['weights'], color = hist_kwargs['color'])
+            axes[0, i].hist(hist_kwargs["bins"][:-1], hist_kwargs["bins"], histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=hist_kwargs['weights'], color="#415E85")
             axes[0, i].set_xlabel("(ms)")
             axes[0, i].set_ylabel(f)
             fig.suptitle(f"{gk} Gesture Duration Histograms")
@@ -380,114 +401,121 @@ def main(root_dir: Path, plot_dir: Path):
 
     # How to group data to plot for comparison
     # (Name, {group_name: group_stats})
-    groupings = [
-        ( "Overall", { "All Trials": (overall_mean_std, "#4C78A8") } ),
-        ( "Gesture Breakdown", { 
-            "Pointing": (pointing_mean_std, "#4C78A8"),
-            "Non-Pointing": (non_pointing_mean_std, "#A84C99")
-        }),
-        ( "Pointing Breakdown", {
-            "Outstretched": (outstretched_mean_std, "#A3924D"),
-            "Hipfire": (hipfire_mean_std, "#4CA869"),
-            "Proximal": (proximal_mean_std, "#4CA8A8")
-        }),
-        ( "Level of Focus", {
-            "Focused" : (focused_mean_std, "#A84C4C"),
-            "Distracted" : (distracted_mean_std, "#2C3697")
-        })
-    ]
+    for plot_name, overall_mean_std, pointing_mean_std, non_pointing_mean_std, outstretched_mean_std, hipfire_mean_std, proximal_mean_std, focused_mean_std, distracted_mean_std in [
+        ("Gesture", overall_gesture_mean_std, pointing_gesture_mean_std, non_pointing_gesture_mean_std, outstretched_gesture_mean_std, hipfire_gesture_mean_std, proximal_gesture_mean_std, focused_gesture_mean_std, distracted_gesture_mean_std),
+        ("Hold", overall_hold_mean_std, pointing_hold_mean_std, non_pointing_hold_mean_std, outstretched_hold_mean_std, hipfire_hold_mean_std, proximal_hold_mean_std, focused_hold_mean_std, distracted_hold_mean_std)
+    ]:
+        groupings = [
+            ( "Overall", { "All Trials": (overall_mean_std, "#4C78A8") } ),
+            ( "Gesture Breakdown", { 
+                "Pointing": (pointing_mean_std, "#4C78A8"),
+                "Non-Pointing": (non_pointing_mean_std, "#A84C99")
+            }),
+            ( "Pointing Breakdown", {
+                "Outstretched": (outstretched_mean_std, "#A3924D"),
+                "Hipfire": (hipfire_mean_std, "#4CA869"),
+                "Proximal": (proximal_mean_std, "#4CA8A8")
+            }),
+            ( "Level of Focus", {
+                "Focused" : (focused_mean_std, "#A84C4C"),
+                "Distracted" : (distracted_mean_std, "#2C3697")
+            })
+        ]
 
-    for feature in feature_cols:
-        n_groups = max(1, len(groupings))
-        ncols = n_groups
-        # nrows = int(np.ceil(n_groups / ncols))
+        for feature in feature_cols:
+            n_groups = max(1, len(groupings))
+            ncols = n_groups
+            # nrows = int(np.ceil(n_groups / ncols))
 
-        for with_full_plots in [True, False]:
-            fig, axes = plt.subplots(ncols=ncols, figsize=(6 * ncols, 4), squeeze=False, sharex=True, sharey=True)
-            for i, (group_name, group_stats) in enumerate(groupings):
-                ax = axes[0, i]
+            for with_full_plots in [True, False]:
+                fig, axes = plt.subplots(ncols=ncols, figsize=(6 * ncols, 4), squeeze=False, sharex=True, sharey=True)
+                for i, (group_name, group_stats) in enumerate(groupings):
+                    ax = axes[0, i]
 
-                for g, (stats, colour) in group_stats.items():
+                    for g, (stats, colour) in group_stats.items():
 
-                    # Overlay sampled trials (light)
+                        # Overlay sampled trials (light)
 
-                    index = stats[f"index"]
-                    mean_name = f"{feature}_mean"
-                    mean = None
-                    std_name = f"{feature}_stddev"
-                    std = None
-                    if mean_name in stats:
-                        mean = stats[mean_name]
-                    else:
-                        print(f"Unable to locate mean for {feature} in {g} for {group_name}")
-                    if std_name in stats:
-                        std = stats[std_name]
-                    else:
-                        print(f"Unable to locate standard deviation for {feature} in {g} for {group_name}")
+                        index = stats[f"index"]
+                        mean_name = f"{feature}_mean"
+                        mean = None
+                        std_name = f"{feature}_stddev"
+                        std = None
+                        if mean_name in stats:
+                            mean = stats[mean_name]
+                        else:
+                            print(f"Unable to locate mean for {feature} in {g} for {group_name}")
+                        if std_name in stats:
+                            std = stats[std_name]
+                        else:
+                            print(f"Unable to locate standard deviation for {feature} in {g} for {group_name}")
+                        
+                        if mean is None or std is None:
+                            continue
+
+                        if with_full_plots and plot_rows:
+                            for trial, annotation in plot_rows:
+                                if group_name in annotation and g in annotation[group_name] and feature in trial:
+                                    leading_padding = np.zeros(10) + np.nan
+                                    data_frames = trial[feature].values.reshape(-1)
+                                    # print(f"data found with {data_frames.shape} frames, with expected index with {index.shape[0]}, max trial length = {max_gesture_length}")
+                                    tailing_padding = np.zeros(mean.shape[0]-10-data_frames.shape[0]) + np.nan
+                                    padded_data = np.concatenate([leading_padding, data_frames, tailing_padding])
+                                    ax.plot(index, padded_data, color="#A8A8A8", alpha=0.05, linewidth=1, zorder=1.) #, label=f'{g} - 10%')
+
+                        # Mean ± SD ribbon
+                        ax.plot(index, mean, color=colour, linewidth=2, label=f"{g} - Mean", zorder=3.)
+                        ax.fill_between(index, mean - std, mean + std, color=colour, alpha=0.25, label=f"{g} - ±1 SD", zorder=2.)
+
+                    # # Event marker at 0% only if you used event-aligned window normalization
+                    # if USE_EVENT_WINDOW:
+                    #     ax.axvline(x=100.0 * PRE_FRAMES / (PRE_FRAMES + POST_FRAMES), color="k", linestyle="--", alpha=0.5)
+
+                    box = ax.get_position()
+                    ax.set_position([box.x0, box.y0, box.width, box.height * 0.9])
                     
-                    if mean is None or std is None:
-                        continue
+                    ax.set_title(f"{group_name}", loc="left") # (n={int(len(trials))})", loc="left")
+                    
+                    legend_rows = len(group_stats)
+                    raw_handles, raw_labels = ax.get_legend_handles_labels()
+                    # print(raw_labels)
+                    group_indices = [i for i in range(legend_rows*2)]
+                    group_indices = groupby(group_indices, lambda x: raw_labels[x].split(" - ")[0])
+                    
+                    handles = [None for _ in range(legend_rows*2)]
+                    labels = [None for _ in range(legend_rows*2)]
+                    for row, (g, indices) in enumerate(group_indices):
+                    #     i = list(indices)
+                    #     print(g, i)
+                        mean, sd = tuple(indices)
+                        # sd = i[1]
+                        handles[row] = raw_handles[mean]
+                        labels[row] = raw_labels[mean]
+                        handles[row+legend_rows] = raw_handles[sd]
+                        labels[row+legend_rows] = "±1 SD"
+                    # handles, labels = ax.get_legend_handles_labels()
 
-                    if with_full_plots and plot_rows:
-                        for trial, annotation in plot_rows:
-                            if group_name in annotation and g in annotation[group_name] and feature in trial:
-                                leading_padding = np.zeros(10) + np.nan
-                                data_frames = trial[feature].values.reshape(-1)
-                                # print(f"data found with {data_frames.shape} frames, with expected index with {index.shape[0]}, max trial length = {max_gesture_length}")
-                                tailing_padding = np.zeros(mean.shape[0]-10-data_frames.shape[0]) + np.nan
-                                padded_data = np.concatenate([leading_padding, data_frames, tailing_padding])
-                                ax.plot(index, padded_data, color="#A8A8A8", alpha=0.05, linewidth=1, zorder=1.) #, label=f'{g} - 10%')
+                    ax.legend(handles, labels, loc="center left", bbox_to_anchor=(0.4, 1.05), ncol=2)
+                    ax.set_xlabel("Time (10ms increments)")
 
-                    # Mean ± SD ribbon
-                    ax.plot(index, mean, color=colour, linewidth=2, label=f"{g} - Mean", zorder=3.)
-                    ax.fill_between(index, mean - std, mean + std, color=colour, alpha=0.25, label=f"{g} - ±1 SD", zorder=2.)
+                    if i == 0:
+                        ax.set_ylabel(feature)
+                    if "MAGNITUDE" in feature:
+                        ax.set_ylim(top=5.)
+                    ax.grid(True, alpha=0.2)
 
-                # # Event marker at 0% only if you used event-aligned window normalization
-                # if USE_EVENT_WINDOW:
-                #     ax.axvline(x=100.0 * PRE_FRAMES / (PRE_FRAMES + POST_FRAMES), color="k", linestyle="--", alpha=0.5)
+                # Hide unused subplots
+                # for j in range(i + 1, nrows * ncols):
+                #     r, c = divmod(j, ncols)
+                #     fig.delaxes(axes[r][c])
 
-                box = ax.get_position()
-                ax.set_position([box.x0, box.y0, box.width, box.height * 0.9])
-                
-                ax.set_title(f"{group_name}", loc="left") # (n={int(len(trials))})", loc="left")
-                
-                legend_rows = len(group_stats)
-                raw_handles, raw_labels = ax.get_legend_handles_labels()
-                # print(raw_labels)
-                group_indices = [i for i in range(legend_rows*2)]
-                group_indices = groupby(group_indices, lambda x: raw_labels[x].split(" - ")[0])
-                
-                handles = [None for _ in range(legend_rows*2)]
-                labels = [None for _ in range(legend_rows*2)]
-                for row, (g, indices) in enumerate(group_indices):
-                #     i = list(indices)
-                #     print(g, i)
-                    mean, sd = tuple(indices)
-                    # sd = i[1]
-                    handles[row] = raw_handles[mean]
-                    labels[row] = raw_labels[mean]
-                    handles[row+legend_rows] = raw_handles[sd]
-                    labels[row+legend_rows] = "±1 SD"
-                # handles, labels = ax.get_legend_handles_labels()
-
-                ax.legend(handles, labels, loc="center left", bbox_to_anchor=(0.4, 1.05), ncol=2)
-                ax.set_xlabel("Time (10ms increments)")
-
-                if i == 0:
-                    ax.set_ylabel(feature)
-                if "MAGNITUDE" in feature:
-                    ax.set_ylim(top=5.)
-                ax.grid(True, alpha=0.2)
-
-            # Hide unused subplots
-            # for j in range(i + 1, nrows * ncols):
-            #     r, c = divmod(j, ncols)
-            #     fig.delaxes(axes[r][c])
-
-            # fig.tight_layout()
-            fig_name = f"{feature}_profile_with_raw_plots.png" if with_full_plots else f"{feature}_profile.png"
-            fig.savefig(join(plot_dir, fig_name))
-            plt.close()
+                # fig.tight_layout()
+                figure_dir = join(plot_dir, plot_name)
+                if not isdir(figure_dir):
+                    mkdir(figure_dir)
+                fig_name = f"{feature}_profile_with_raw_plots.png" if with_full_plots else f"{feature}_profile.png"
+                fig.savefig(join(figure_dir, fig_name))
+                plt.close()
         # (Optional) Save results
         # mean_std.to_csv("mean_std_by_group.csv", index=False)
         # plot_df.to_csv("sampled_trials_plot_data.csv", index=False)
