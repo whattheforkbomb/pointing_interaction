@@ -163,8 +163,9 @@ class PointingDataset(Dataset):
         For typical Leave One Out Cross Validation you need to provide some aspect of the data you wish to exclude from training, such as a participant, target, condition, etc... We are training a model on data across 3 different datasets. If we were to remove targets or participants alone, we could unbalance the data in the training and validation sets, but explicitly intending to do so, e.g. removing participants only from one study.
         This function looks to allow for leave one/n out fold creation, but ensuring the same aspect/s is removed for each dataset (e.g. 1 participant from each dataset).
     '''
-    def nested_lnocv_split_dataset(self, folds: int, nesting_extractor: Callable[[dict[str, Any]], str], lnocv_field_extractor: Callable[[dict[str, Any]], str], truncate: None|tuple[float, Callable[[dict[str, Any]], bool]] = None):
+    def nested_lnocv_split_dataset(self, folds: int, nesting_extractor: Callable[[dict[str, Any]], str], lnocv_field_extractor: Callable[[dict[str, Any]], str], stratify: None|tuple[float, Callable[dict[str, Any], str]] = None):
         prng = np.random.RandomState(628318)
+        sprng = np.random.RandomState(314159)
 
         def generate_folds(samples: dict[str, dict[str, list[int]]], fields: dict[str, tuple[int, set[str]]]):
             train_validate_folds = []
@@ -190,10 +191,30 @@ class PointingDataset(Dataset):
                     validate_samples = []
                     train_samples = []
                     for field_key, indices in samples[k].items():
+                        stratified_indices = indices
+
+                        # We want to maintain the ratio of behaviours if we want to reduce the dataset size
+                        # Ideally this would be done before generating the windows, but due to windows being dropped for invalid data, we want to perform this after the window generation to ensure a balanced stratification.
+                        if stratify is not None:
+                            stratification_ratio, stratification_field_extractor = stratify
+                            stratification_groups = {}
+                            stratified_indices = []
+
+                            # Determine the behaviours for the given trials
+                            for s_idx in indices:
+                                s_group = stratification_field_extractor(self.data[s_idx][-1])
+                                if s_group not in stratification_groups:
+                                    stratification_groups[s_group] = []
+                                stratification_groups[s_group].append(s_idx)
+                            
+                            # include the same percentage of trials for each behaviour in the samples used for the train-validate split
+                            for sf, s_indices in stratification_groups.items():
+                                stratified_indices.extend(prng.choice(s_indices, np.max(1, int(len(s_indices)*stratification_ratio)), replace=False))
+
                         if field_key in validation_field_keys:
-                            validate_samples.append(indices)
+                            validate_samples.append(stratified_indices)
                         else:
-                            train_samples.append(indices)
+                            train_samples.append(stratified_indices)
                     validate_samples = np.concatenate(validate_samples)
                     train_samples = np.concatenate(train_samples)
 
@@ -212,8 +233,6 @@ class PointingDataset(Dataset):
         nested_fold_sizes = {}
         sample_indices = np.array(range(len(self.data)))
 
-        
-
         # go through the trials and place into the appropriate dataset group and nested within that the lnocv_field group
         for sample_idx in sample_indices:
             sample_annotations = self.data[sample_idx][-1]
@@ -228,7 +247,7 @@ class PointingDataset(Dataset):
             nested_fold_sizes[nesting_field].add(field_key)
         
         nested_fold_sizes = {
-            k: (len(v) // folds, list(v)) for k, v in nested_fold_sizes.items()
+            k: (len(v) // folds, sorted(list(v))) for k, v in nested_fold_sizes.items()
         }
 
         # once we have the groups, generate the folds, such that we have the same ratio of groups per dataset
