@@ -392,23 +392,35 @@ def plot_target_crosshairs(plot_dir, idx, plots):
     for t in plots.keys():
         for k in plots[t][0].keys():
             plot_behaviour = len(plots[t][0][k]["YAW"]) > 0
-            plots[t][0][k]["YAW"] = np.concatenate(plots[t][0][k]["YAW"], axis=None)
-            plots[t][0][k]["PITCH"] = np.concatenate(plots[t][0][k]["PITCH"], axis=None)
+            if len(plots[t][0][k]["YAW"]) > 1:
+                plots[t][0][k]["YAW"] = np.concatenate(plots[t][0][k]["YAW"], axis=None)
+                plots[t][0][k]["PITCH"] = np.concatenate(plots[t][0][k]["PITCH"], axis=None)
+            elif plot_behaviour:
+                plots[t][0][k]["YAW"] = plots[t][0][k]["YAW"][0]
+                plots[t][0][k]["PITCH"] = plots[t][0][k]["PITCH"][0]
             if plot_behaviour:
                 yaw_err[k] = yaw_err.get(k, []) + [plots[t][0][k]["YAW"]]
                 pitch_err[k] = pitch_err.get(k, []) + [plots[t][0][k]["PITCH"]]
     
     overall_stats = ["Behaviour,Yaw Error Mean,Yaw Error Standard Deviation,Pitch Error Mean,Pitch Error Standard Deviation"]
     for k in yaw_err.keys():
-        yaw_err = np.concatenate(yaw_err, axis=None)
-        pitch_err = np.concatenate(pitch_err, axis=None)
-        yaw_err_mean = np.nanmean(yaw_err)
-        pitch_err_mean = np.nanmean(pitch_err)
-        yaw_err_std = np.nanstd(yaw_err)
-        pitch_err_std = np.nanstd(pitch_err)
-        ax.errorbar(yaw_err_mean, pitch_err_mean, xerr=yaw_err_std, yerr=pitch_err_std, marker="^", capsize=3, label=k, color=behaviour_colours[k])
-        ax.plot([0, yaw_err_mean], [0, pitch_err_mean], linestyle='--', color=behaviour_colours[k])
-        overall_stats.append(f"{k},{yaw_err_mean:.4f},{yaw_err_std:.4f},{pitch_err_mean:.4f},{pitch_err_std:.4f}")
+        if len(yaw_err[k]) > 1:
+            yaw_err = np.concatenate(yaw_err, axis=None)
+            pitch_err = np.concatenate(pitch_err, axis=None)
+        elif len(yaw_err[k]) > 0:
+            yaw_err = yaw_err[0]
+            pitch_err = pitch_err[0]
+        else:
+            yaw_err = np.array([])
+            pitch_err = np.array([])
+        if yaw_err.shape[0] > 0
+            yaw_err_mean = np.nanmean(yaw_err)
+            pitch_err_mean = np.nanmean(pitch_err)
+            yaw_err_std = np.nanstd(yaw_err)
+            pitch_err_std = np.nanstd(pitch_err)
+            ax.errorbar(yaw_err_mean, pitch_err_mean, xerr=yaw_err_std, yerr=pitch_err_std, marker="^", capsize=3, label=k, color=behaviour_colours[k])
+            ax.plot([0, yaw_err_mean], [0, pitch_err_mean], linestyle='--', color=behaviour_colours[k])
+            overall_stats.append(f"{k},{yaw_err_mean:.4f},{yaw_err_std:.4f},{pitch_err_mean:.4f},{pitch_err_std:.4f}")
     ax.set_xlabel("YAW (°)")
     ax.set_ylabel("PITCH (°)")
     plt.setp(ax, xlim=(-90, 90), ylim=(-40, 40))
@@ -574,8 +586,8 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         output_feature_class_sizes = list(output_feature_class_sizes)
 
     trials = PointingDatasetBuilder.__fetchtrials__(
-        args.training_data_dir, restrictions = lambda _, 
-        trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT"
+        args.training_data_dir, 
+        restrictions = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT"
     )
     train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
         trials, 0.2, 
