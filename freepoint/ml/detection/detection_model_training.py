@@ -13,6 +13,7 @@ from datetime import datetime
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, precision_recall_fscore_support
 import json
 import matplotlib.pyplot as plt
+import matplotlib as mpl
 # from torchsummary import summary
 
 ## Data
@@ -366,6 +367,8 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
     if not isdir(plot_dir):
         mkdir(plot_dir)
 
+    cmap = 'bone'
+    norm = mpl.colors.Normalize(vmin=0, vmax=1.)
     overall_stats = ["Class,Behaviour,Precision,Recall,MacroF1-Score"]
     fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, _ in plots]), nrows=len(plots), figsize=(16,9), sharex=True, sharey=True)
     fig.suptitle("Phase Confusion Matrices")
@@ -398,7 +401,10 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                     labels=[i for i in range(len(class_labels))],
                     display_labels=class_labels,
                     values_format=".2f",
-                    normalize="true"
+                    normalize="true",
+                    cmap=cmap,
+                    colorbar=False,
+                    im_kw={'norm': norm}
                 )
                 conf_mat.plot(ax=ax)
                 prec, recall, fscore, _ = precision_recall_fscore_support(
@@ -414,12 +420,17 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                 ax.text(0.5, 0.5, "N/A")
 
                 ax.set_xlabel("Predicted Label")
-                ax.set_ylabel("True Label")
+                # ax.set_ylabel("True Label")
 
                 ax.get_xaxis().set_ticks([])
                 ax.get_yaxis().set_ticks([])
 
-            ax.set_ylabel(f"{name} - {ax.get_ylabel()}")
+            if j == 0:
+                ax.set_ylabel(f"{name} - {ax.get_ylabel()}")
+            ax.get_images()[0].set_clim(0, 1)
+
+    if im is not None:
+        fig.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, cax=None, orientation='vertical', location='right', fraction=.1)
 
     # Log Stats
     with open(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), 'w') as overall_err_stats_file:

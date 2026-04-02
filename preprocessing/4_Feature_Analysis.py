@@ -287,7 +287,7 @@ def main(root_dir: Path, plot_dir: Path):
                 feature_cols = feature_gesture_cols + hold_feature_cols
             else:
                 feature_cols = feature_gesture_cols
-                
+
             try:
                 df = pd.read_csv(path, usecols=feature_cols+temporal_cols)
             except Exception as e:
@@ -432,6 +432,7 @@ def main(root_dir: Path, plot_dir: Path):
                 for i, (group_name, group_stats) in enumerate(groupings):
                     ax = axes[0, i]
 
+                    failed_to_load = 0
                     for g, (stats, colour) in group_stats.items():
 
                         # Overlay sampled trials (light)
@@ -451,6 +452,8 @@ def main(root_dir: Path, plot_dir: Path):
                             print(f"Unable to locate standard deviation for {feature} in {g} for {group_name}")
                         
                         if mean is None or std is None:
+                            failed_to_load = failed_to_load + 1
+                            ax.text(0.5, 0.5, "MISSING DATA...", color='r')
                             continue
 
                         if with_full_plots and plot_rows:
@@ -476,7 +479,7 @@ def main(root_dir: Path, plot_dir: Path):
                     
                     ax.set_title(f"{group_name}", loc="left") # (n={int(len(trials))})", loc="left")
                     
-                    legend_rows = len(group_stats)
+                    legend_rows = len(group_stats)-failed_to_load
                     raw_handles, raw_labels = ax.get_legend_handles_labels()
                     # print(raw_labels)
                     group_indices = [i for i in range(legend_rows*2)]
