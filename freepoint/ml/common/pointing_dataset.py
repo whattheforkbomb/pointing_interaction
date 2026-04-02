@@ -435,7 +435,7 @@ class PointingDatasetBuilder():
                 windows, removed_count, trial_key, trial_df, errors, warnings = get_sliding_window_indices(trial, cache, cache_provided, step_size, scaled_prediction_range, not_predicted_frames)
                 completion_queue.put((windows, removed_count, trial, trial_df, errors, warnings))
             except Exception as e:
-                completion_queue.put((None, 0, trial, None, [f"Error fetching windows for trial {trial[0]}: {str(traceback.format_exception(e))}"], []))
+                completion_queue.put((None, -1, trial, None, [f"Error fetching windows for trial {trial[0]}: {str(traceback.format_exception(e))}"], []))
 
         def get_sliding_window_indices(trial, cache, cache_provided, step_size, scaled_prediction_range, not_predicted_frames):
             trial_key, (trial_file, trial_annotations) = trial
@@ -659,8 +659,8 @@ class PointingDatasetBuilder():
                             generated_windows.extend(windows)
                             if trial_key not in trial_cache:
                                 # print("adding to cache")
-                                if trial is not None:
-                                    trial_cache[trial_key] = trial
+                                if trial_df is not None:
+                                    trial_cache[trial_key] = trial_df
                                     if cache_limit > 0 and len(trial_cache) > cache_limit:
                                         trial_cache.popitem(False)
                             
