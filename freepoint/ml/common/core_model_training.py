@@ -692,15 +692,15 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
             # print(predictions.shape)
 
             # Compute the loss and its gradients
-            predictions_nan = torch.any(torch.isnan(predictions)).cpu().item()
-            labels_nan = torch.any(torch.isnan(labels)).cpu().item()
-            if predictions_nan or labels_nan:
-                inputs_nan = torch.any(torch.isnan(inputs)).cpu().item()
-                print("NaN values found in model output or labels...")
-                if isdir(dirname(batch_err_log_path)):
-                    input_path = join(dirname(batch_err_log_path), f"nan_data{'-predictions' if predictions_nan else ''}{'-actual' if labels_nan else ''}{'-inputs' if inputs_nan else ''}.npz")
-                    print(f"Saving model data to: {input_path}")
-                    np.savez(input_path, inputs=inputs.detach().cpu().numpy(), predictions=predictions.detach().cpu().numpy(), actual=labels.detach().cpu().numpy())
+            # predictions_nan = torch.any(torch.isnan(predictions)).cpu().item()
+            # labels_nan = torch.any(torch.isnan(labels)).cpu().item()
+            # if predictions_nan or labels_nan:
+            #     inputs_nan = torch.any(torch.isnan(inputs)).cpu().item()
+            #     print("NaN values found in model output or labels...")
+            #     if isdir(dirname(batch_err_log_path)):
+            #         input_path = join(dirname(batch_err_log_path), f"nan_data{'-predictions' if predictions_nan else ''}{'-actual' if labels_nan else ''}{'-inputs' if inputs_nan else ''}.npz")
+            #         print(f"Saving model data to: {input_path}")
+            #         np.savez(input_path, inputs=inputs.detach().cpu().numpy(), predictions=predictions.detach().cpu().numpy(), actual=labels.detach().cpu().numpy())
 
             loss = model.calc_loss(predictions, labels, seq_lengths if model.packed else None, annotations, None)
             loss.backward()
