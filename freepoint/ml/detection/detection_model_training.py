@@ -404,9 +404,9 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                     normalize="true",
                     colorbar=False,
                     cmap=cmap,
-                    im_kw={'vmin': 0., 'vmax': 1., 'cmap': cmap, 'norm': norm}
+                    im_kw={'cmap': cmap, 'norm': norm}
                 )
-                conf_mat.plot(ax=ax, colorbar=False, cmap=cmap, im_kw={'vmin': 0., 'vmax': 1., 'cmap': cmap, 'norm': norm})
+                conf_mat.plot(ax=ax, colorbar=False, cmap=cmap, im_kw={'cmap': cmap, 'norm': norm})
                 prec, recall, fscore, _ = precision_recall_fscore_support(
                     output_matrix[k]["ACTUAL"], 
                     output_matrix[k]["PREDICTION"], 

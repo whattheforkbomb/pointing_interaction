@@ -356,7 +356,7 @@ def main(root_dir: Path, plot_dir: Path):
             t_bar.advance(t_task, 1)
             # Keep this whole trial only if sampled for plotting
             if trial_key in plot_files:
-                plot_rows.append((trimmed_df, groups))
+                plot_rows.append((trimmed_df, hold_phase_index if "Non" not in annotations[DATASET_ID] else None, groups))
 
     # Finalise means/std
     overall_gesture_mean_std, overall_hold_mean_std, overall_stats, overall_histograms = overall_stats.finalise(max_gesture_length, max_hold_length)
@@ -403,7 +403,7 @@ def main(root_dir: Path, plot_dir: Path):
     # (Name, {group_name: group_stats})
     for plot_name, feature_cols, overall_mean_std, pointing_mean_std, non_pointing_mean_std, outstretched_mean_std, hipfire_mean_std, proximal_mean_std, focused_mean_std, distracted_mean_std in [
         ("Gesture", feature_gesture_cols, overall_gesture_mean_std, pointing_gesture_mean_std, non_pointing_gesture_mean_std, outstretched_gesture_mean_std, hipfire_gesture_mean_std, proximal_gesture_mean_std, focused_gesture_mean_std, distracted_gesture_mean_std),
-        ("Hold", feature_hold_cols, overall_hold_mean_std, pointing_hold_mean_std, non_pointing_hold_mean_std, outstretched_hold_mean_std, hipfire_hold_mean_std, proximal_hold_mean_std, focused_hold_mean_std, distracted_hold_mean_std)
+        ("Hold", hold_feature_cols, overall_hold_mean_std, pointing_hold_mean_std, non_pointing_hold_mean_std, outstretched_hold_mean_std, hipfire_hold_mean_std, proximal_hold_mean_std, focused_hold_mean_std, distracted_hold_mean_std)
     ]:
         groupings = [
             ( "Overall", { "All Trials": (overall_mean_std, "#4C78A8") } ),
@@ -457,14 +457,20 @@ def main(root_dir: Path, plot_dir: Path):
                             continue
 
                         if with_full_plots and plot_rows:
-                            for trial, annotation in plot_rows:
+                            for trial, hold_phase_indices, annotation in plot_rows:
                                 if group_name in annotation and g in annotation[group_name] and feature in trial:
-                                    leading_padding = np.zeros(10) + np.nan
-                                    data_frames = trial[feature].values.reshape(-1)
-                                    # print(f"data found with {data_frames.shape} frames, with expected index with {index.shape[0]}, max trial length = {max_gesture_length}")
-                                    tailing_padding = np.zeros(mean.shape[0]-10-data_frames.shape[0]) + np.nan
-                                    padded_data = np.concatenate([leading_padding, data_frames, tailing_padding])
-                                    ax.plot(index, padded_data, color="#A8A8A8", alpha=0.05, linewidth=1, zorder=1.) #, label=f'{g} - 10%')
+                                    if hold_phase_index is not None:
+                                        data_frames = trial.loc[hold_phase_indices, feature].values.reshape(-1)
+                                    else:
+                                        data_frames = trial[feature].values.reshape(-1)
+                                    
+                                    if mean.shape[0] >= data_frames.shape[0]:
+                                        leading_padding = np.zeros(10) + np.nan
+                                        # data_frames = trimmed_df[feature].values.reshape(-1)
+                                        # print(f"data found with {data_frames.shape} frames, with expected index with {index.shape[0]}, max trial length = {max_gesture_length}")
+                                        tailing_padding = np.zeros(mean.shape[0]-10-data_frames.shape[0]) + np.nan
+                                        padded_data = np.concatenate([leading_padding, data_frames, tailing_padding])
+                                        ax.plot(index, padded_data, color="#A8A8A8", alpha=0.05, linewidth=1, zorder=1.) #, label=f'{g} - 10%')
 
                         # Mean ± SD ribbon
                         ax.plot(index, mean, color=colour, linewidth=2, label=f"{g} - Mean", zorder=3.)
