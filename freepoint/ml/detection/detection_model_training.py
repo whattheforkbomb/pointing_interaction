@@ -368,7 +368,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
         mkdir(plot_dir)
 
     cmap = 'bone'
-    norm = mpl.colors.Normalize(vmin=0, vmax=1.)
+    norm = mpl.colors.Normalize(vmin=0., vmax=1.)
     overall_stats = ["Class,Behaviour,Precision,Recall,MacroF1-Score"]
     fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, _ in plots]), nrows=len(plots), figsize=(16,9), sharex=True, sharey=True)
     fig.suptitle("Phase Confusion Matrices")
@@ -402,11 +402,11 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                     display_labels=class_labels,
                     values_format=".2f",
                     normalize="true",
-                    cmap=cmap,
                     colorbar=False,
-                    im_kw={'norm': norm}
+                    cmap=cmap,
+                    im_kw={'vmin': 0., 'vmax': 1., 'cmap': cmap, 'norm': norm}
                 )
-                conf_mat.plot(ax=ax)
+                conf_mat.plot(ax=ax, colorbar=False, cmap=cmap, im_kw={'vmin': 0., 'vmax': 1., 'cmap': cmap, 'norm': norm})
                 prec, recall, fscore, _ = precision_recall_fscore_support(
                     output_matrix[k]["ACTUAL"], 
                     output_matrix[k]["PREDICTION"], 
@@ -427,10 +427,9 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
 
             if j == 0:
                 ax.set_ylabel(f"{name} - {ax.get_ylabel()}")
-            ax.get_images()[0].set_clim(0, 1)
+            # ax.get_images()[0].set_clim(0, 1)
 
-    if im is not None:
-        fig.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, cax=None, orientation='vertical', location='right', fraction=.1)
+    fig.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, cax=None, orientation='vertical', location='right', fraction=.1)
 
     # Log Stats
     with open(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), 'w') as overall_err_stats_file:
