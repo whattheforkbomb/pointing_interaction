@@ -297,7 +297,7 @@ def main(root_dir: Path, plot_dir: Path):
 
             start_frame = annotations[FIRST_GESTURE_FRAME]
             last_frame = annotations[LAST_GESTURE_FRAME]
-            trimmed_df = df.loc[start_frame:last_frame]
+            trimmed_df = df.loc[start_frame:last_frame, :]
             trial_length = df.shape[0]
             if max_gesture_length < trimmed_df.shape[0]:
                 max_gesture_length = trimmed_df.shape[0]
@@ -313,12 +313,12 @@ def main(root_dir: Path, plot_dir: Path):
                 "HOLD FRAMES": np.sum(df["IS_POINTING_PHASE"].values),
                 "GESTURE DURATION (ms)": gesture_duration_ms
             }
-            hold_phase_index = df.loc[start_frame:last_frame, "IS_POINTING_PHASE"].values>0
+            hold_phase_index = (trimmed_df["IS_POINTING_PHASE"].values)>0
 
-            if max_hold_length < trial_temporal_stats["HOLD FRAMES"]:
-                max_hold_length = trial_temporal_stats["HOLD FRAMES"]
 
-            if "NonPointingData" != annotations[DATASET_ID]:
+            if "Non" not in annotations[DATASET_ID]:
+                if max_hold_length < trial_temporal_stats["HOLD FRAMES"]:
+                    max_hold_length = trial_temporal_stats["HOLD FRAMES"]
                 trial_temporal_stats["HOLD DURATION (ms)"] = (annotations[LAST_HOLD_FRAME] - annotations[FIRST_HOLD_FRAME]) * 10
                 trial_temporal_stats["START DURATION (ms)"] = (annotations[FIRST_HOLD_FRAME] - start_frame) * 10
 
@@ -401,9 +401,9 @@ def main(root_dir: Path, plot_dir: Path):
 
     # How to group data to plot for comparison
     # (Name, {group_name: group_stats})
-    for plot_name, overall_mean_std, pointing_mean_std, non_pointing_mean_std, outstretched_mean_std, hipfire_mean_std, proximal_mean_std, focused_mean_std, distracted_mean_std in [
-        ("Gesture", overall_gesture_mean_std, pointing_gesture_mean_std, non_pointing_gesture_mean_std, outstretched_gesture_mean_std, hipfire_gesture_mean_std, proximal_gesture_mean_std, focused_gesture_mean_std, distracted_gesture_mean_std),
-        ("Hold", overall_hold_mean_std, pointing_hold_mean_std, non_pointing_hold_mean_std, outstretched_hold_mean_std, hipfire_hold_mean_std, proximal_hold_mean_std, focused_hold_mean_std, distracted_hold_mean_std)
+    for plot_name, feature_cols, overall_mean_std, pointing_mean_std, non_pointing_mean_std, outstretched_mean_std, hipfire_mean_std, proximal_mean_std, focused_mean_std, distracted_mean_std in [
+        ("Gesture", feature_gesture_cols, overall_gesture_mean_std, pointing_gesture_mean_std, non_pointing_gesture_mean_std, outstretched_gesture_mean_std, hipfire_gesture_mean_std, proximal_gesture_mean_std, focused_gesture_mean_std, distracted_gesture_mean_std),
+        ("Hold", feature_hold_cols, overall_hold_mean_std, pointing_hold_mean_std, non_pointing_hold_mean_std, outstretched_hold_mean_std, hipfire_hold_mean_std, proximal_hold_mean_std, focused_hold_mean_std, distracted_hold_mean_std)
     ]:
         groupings = [
             ( "Overall", { "All Trials": (overall_mean_std, "#4C78A8") } ),
