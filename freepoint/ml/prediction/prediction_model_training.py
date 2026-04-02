@@ -405,19 +405,19 @@ def plot_target_crosshairs(plot_dir, idx, plots):
     overall_stats = ["Behaviour,Yaw Error Mean,Yaw Error Standard Deviation,Pitch Error Mean,Pitch Error Standard Deviation"]
     for k in yaw_err.keys():
         if len(yaw_err[k]) > 1:
-            yaw_err = np.concatenate(yaw_err, axis=None)
-            pitch_err = np.concatenate(pitch_err, axis=None)
+            yaw_err[k] = np.concatenate(yaw_err[k], axis=None)
+            pitch_err[k] = np.concatenate(pitch_err[k], axis=None)
         elif len(yaw_err[k]) > 0:
-            yaw_err = yaw_err[0]
-            pitch_err = pitch_err[0]
+            yaw_err[k] = yaw_err[k][0]
+            pitch_err[k] = pitch_err[k][0]
         else:
-            yaw_err = np.array([])
-            pitch_err = np.array([])
-        if yaw_err.shape[0] > 0:
-            yaw_err_mean = np.nanmean(yaw_err)
-            pitch_err_mean = np.nanmean(pitch_err)
-            yaw_err_std = np.nanstd(yaw_err)
-            pitch_err_std = np.nanstd(pitch_err)
+            yaw_err[k] = np.array([])
+            pitch_err[k] = np.array([])
+        if yaw_err[k].shape[0] > 0:
+            yaw_err_mean = np.nanmean(yaw_err[k])
+            pitch_err_mean = np.nanmean(pitch_err[k])
+            yaw_err_std = np.nanstd(yaw_err[k])
+            pitch_err_std = np.nanstd(pitch_err[k])
             ax.errorbar(yaw_err_mean, pitch_err_mean, xerr=yaw_err_std, yerr=pitch_err_std, marker="^", capsize=3, label=k, color=behaviour_colours[k])
             ax.plot([0, yaw_err_mean], [0, pitch_err_mean], linestyle='--', color=behaviour_colours[k])
             overall_stats.append(f"{k},{yaw_err_mean:.4f},{yaw_err_std:.4f},{pitch_err_mean:.4f},{pitch_err_std:.4f}")
