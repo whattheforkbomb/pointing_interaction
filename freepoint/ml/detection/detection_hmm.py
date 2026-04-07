@@ -3,6 +3,7 @@ from os.path import isfile, realpath, dirname
 script_root = dirname(dirname(dirname(realpath(__file__))))
 sys.path.insert(1, script_root)
 
+from argparse import ArgumentParser
 from datetime import datetime
 import traceback
 from collections import OrderedDict
@@ -11,6 +12,9 @@ import pandas as pd
 from rich.progress import Progress
 from hmmlearn.hmm import GaussianHMM
 from torch.utils.data import DataLoader, SubsetRandomSampler
+from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, precision_recall_fscore_support
+import matplotlib.pyplot as plt
+import matplotlib as mpl
 
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 from ml.common.core_model_training import load_input_features, pad_tailing, fill_nan
@@ -97,8 +101,9 @@ def normalize_rows(mat, eps=1e-12):
     mat[mat < eps] = 0.0
     row_sums = mat.sum(axis=1, keepdims=True)
     mat = mat / np.clip(row_sums, eps, None)
-    return mat
+    return 
 
+# How to extract features and labels from the data
 def get_features(dataframe, in_features, out_features, expected_sequence_length, predicted_frames = -1, cadence=1, log=None):
     # shape_logs = []
     # # filtered_dataframe = dataframe
@@ -110,7 +115,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     if expected_sequence_length is not None:
         filtered_dataframe = dataframe.loc[~dataframe[in_features].isnull().any(axis=1), :]
         # if filtered_dataframe.shape[0] != dataframe.shape[0]:
-            # save_logs(log, "WARNING", f"Dropped {dataframe.shape[0] - filtered_dataframe.shape[0]} NaN frames.")
+        #     save_logs(log, "WARNING", f"Dropped {dataframe.shape[0] - filtered_dataframe.shape[0]} NaN frames.")
 
         sequence_length = filtered_dataframe.shape[0]
     else:
@@ -271,7 +276,7 @@ def save_model(output_path, initial_distribution, normalised_transition_matrix, 
 
 
 ## Model Training
-def estimate_supervised_hmm_params(data_loader,
+def estimate_supervised_hmm_params(data_loader, class_weights,
                                    state_count, feature_count, transition_matrix, 
                                    covariance_type='diag',
                                    laplace=1.0, eps=1e-6):
@@ -291,32 +296,38 @@ def estimate_supervised_hmm_params(data_loader,
     
     with Progress() as t_bar: 
         t_task = t_bar.add_task(f"Processing Transitions in Data", total=len(data_loader))
-        for X, y, size, metadata in data_loader:
+        for X, y, size, metadata, dropped in data_loader:
             samples = X.to("cpu").numpy()[0, ...] # remove batch dimension
             labels = y.to("cpu").int().numpy()[0, ...] # remove batch and output dim (as only returning one value)
             # print(samples)
             # print(labels)
             # print(f"data shapes: {samples.shape}, {labels.shape}")
             assert samples.shape[0] == labels.shape[0]
-            start_counts[labels[0]] += 1
+
+            ## Tracking which classes from which sequences start (prob)
+            start_counts[labels[0]] += class_weights[labels[0]]
+
             # transitions
+            ## 
             for t in range(len(labels) - 1):
                 i, j = labels[t], labels[t+1]
-                transitions_count[i, j] += 1
+                transitions_count[i, j] += class_weights[i]
+
             # emissions
             for k in range(state_count):
+                w = class_weights[k]
                 mask = (labels[:, 0] == k)
                 # print(f"Mask: {mask}")
                 if mask.any():
                     Xk = samples[mask, :]
                     # print(f"Xk: {Xk.shape}\nsums: {sums.shape}")
                     # print(f"Xk sum: {Xk.sum(axis=0).shape}")
-                    counts[k] += Xk.shape[0]
-                    sums[k]   = sums[k] + Xk.sum(axis=0)
+                    counts[k] += w*Xk.shape[0]
+                    sums[k]   = sums[k] + (w*Xk.sum(axis=0))
                     if covariance_type == 'full':
-                        sumsq[k] += np.einsum('ti,tj->ij', Xk, Xk)
+                        sumsq[k] += w*np.einsum('ti,tj->ij', Xk, Xk)
                     else:
-                        sumsq[k] += (Xk**2).sum(axis=0)
+                        sumsq[k] += w*(Xk**2).sum(axis=0)
             t_bar.advance(t_task)
     
     print("Computing transitions")
@@ -380,34 +391,160 @@ def viterbi_decode(model, X):
     logprob, states = model.decode(X, algorithm='viterbi')
     return logprob, states
 
+def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, confusion_matrix):
+    for i, (_, _, output_matrix, get_groups) in enumerate(confusion_matrix):
+        sequence_start = 0
+        for j, annotation in enumerate(annotations):
+            groups = get_groups(annotation)
+            sequence_end = int(sequence_lengths[j])
+            sequence_labels = labels[i][sequence_start:sequence_end]
+            sequence_output = predictions[i][sequence_start:sequence_end]
+            sequence_start = sequence_start + sequence_end
+            for g in groups:
+                output_matrix[g]["ACTUAL"].extend(sequence_labels)
+                output_matrix[g]["PREDICTION"].extend(sequence_output)
+
+def plot_phase_confusion_matrix(plot_dir, idx, plots):
+    # reset
+    if plot_dir is None:
+        for name, class_size, output_matrix, _ in plots:
+            for k in output_matrix.keys():
+                output_matrix[k]["ACTUAL"] = []
+                output_matrix[k]["PREDICTION"] = []
+        return
+    
+    if not isdir(plot_dir):
+        mkdir(plot_dir)
+
+    cmap = 'bone'
+    norm = mpl.colors.Normalize(vmin=0., vmax=1.)
+    overall_stats = ["Class,Behaviour,Precision,Recall,MacroF1-Score"]
+    fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, _ in plots]), nrows=len(plots), figsize=(16,9), sharex=True, sharey=True)
+    fig.suptitle("Phase Confusion Matrices")
+    for i, (name, class_size, output_matrix, _) in enumerate(plots):
+        match class_size:
+            case 1:
+                class_labels = ["NULL", "POINTING"]
+            case 3 if "POINTING_PHASE_NUMERIC" in name:
+                class_labels = ["NULL", "START", "HOLD"]
+            case 3 if not "POINTING_PHASE_NUMERIC" in name:
+                class_labels = ["NULL", "LEFT_POINTING", "RIGHT_POINTING"]
+            case 5:
+                class_labels = ["NULL", "LEFT_START", "LEFT_HOLD", "RIGHT_START", "RIGHT_HOLD"]
+        for j, k in enumerate(output_matrix.keys()):
+            if type(axes) is np.ndarray:
+                if len(axes.shape) == 1:
+                    ax = axes[j]
+                else:
+                    ax = axes[i, j]
+                ax.set_title(k)
+            else: 
+                ax = axes
+                ax.set_title("Overall")
+
+            predictions_present = len(output_matrix[k]["ACTUAL"]) > 0 and len(output_matrix[k]["PREDICTION"]) > 0
+            if predictions_present:
+                conf_mat = ConfusionMatrixDisplay.from_predictions(
+                    output_matrix[k]["ACTUAL"], 
+                    output_matrix[k]["PREDICTION"],
+                    labels=[i for i in range(len(class_labels))],
+                    display_labels=class_labels,
+                    values_format=".2f",
+                    normalize="true",
+                    colorbar=False,
+                    cmap=cmap,
+                    im_kw={'cmap': cmap, 'norm': norm}
+                )
+                conf_mat.plot(ax=ax, colorbar=False, cmap=cmap, im_kw={'cmap': cmap, 'norm': norm})
+                prec, recall, fscore, _ = precision_recall_fscore_support(
+                    output_matrix[k]["ACTUAL"], 
+                    output_matrix[k]["PREDICTION"], 
+                    labels=[i for i in range(len(class_labels))], 
+                    average='macro'
+                )
+                overall_stats.append(f"{name},{k},{prec},{recall},{fscore}")
+            else:
+                # plt.setp(ax, xlim=(0,1.), ylim=(0,1.))
+                # ax.set_aspect(aspect='equal', anchor='C', adjustable='box')
+                ax.text(0.5, 0.5, "N/A")
+
+                ax.set_xlabel("Predicted Label")
+                # ax.set_ylabel("True Label")
+
+                ax.get_xaxis().set_ticks([])
+                ax.get_yaxis().set_ticks([])
+
+            if j == 0:
+                ax.set_ylabel(f"{name} - {ax.get_ylabel()}")
+            # ax.get_images()[0].set_clim(0, 1)
+
+    fig.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, cax=None, orientation='vertical', location='right', fraction=.1)
+
+    # Log Stats
+    with open(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), 'w') as overall_err_stats_file:
+        overall_err_stats_file.write("\n".join(overall_stats))
+
+    fig.savefig(join(plot_dir, f"{idx}-ConfusionMatrix.png"))
+    plt.close(fig)
+
 ## Program Start
 data_cache = OrderedDict()
-# onedrive_root = "D"
-onedrive_root = "E"
-input_feature_path = f"{onedrive_root}:/OneDrive - University of Bath/casual_pointing/interaction_study/training/RECOGNITION_FEATURES/fingerless-input.txt"
+parser = ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
+parser.add_argument("-d", "--training_data_dir",        type=Path, nargs="+",   help="Path to directory containing training data.")
+parser.add_argument("-i", "--input_features",           type=Path, nargs="?",   help="Paths to files containing input features",        default=None)
+parser.add_argument("-o", "--output_features",          type=Path, nargs="?",   help="Path to file containing output features",         default=None)
+parser.add_argument("-e", "--export_dir",               type=Path, nargs="?",   help="Path to directory to save checkpoints",           default=None)
+parser.add_argument("-c", "--cache_limit",              type=int,               help="Size of cache for trial data.",                   default=6000)
+# parser.add_argument("-r", "--resample",                 type=int,  nargs="?",   help="Factor with which to downsample data.",           default=None)
+args = parser.parse_args()
 
-# Update these based on the intended IO
-POINTING_STATES = FULL_NP_POINTING_STATES
-ID_TO_STATE = FULL_NP_ID_TO_STATE
-OUTPUT_FEATURES = FULL_NP_OUTPUT_FEATURES
-transition_matrix = FULL_NP_transition_matrix
-
-# input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
-timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-output_path = f"{onedrive_root}:/Uni/phd/prediction_checkpoints/HMM_{timestamp}.npz"
+input_feature_path = args.input_features
 input_features = load_input_features(input_feature_path, False)
 if len(input_features) < 1:
     print(f"Not input features found at: {input_feature_path}")
     exit(2)
-# output_features = ["HANDED_POINTING_PHASE_NUMERIC"]
-training_data_dirs = [f"E:/Uni/phd/data/Training/OldPointingData/AUGMENTED", f"E:/Uni/phd/data/TrainingNewPointingData/AUGMENTED"]
-# training_data_dirs = [f"D:/NewPointingData/AUGMENTED", f"D:/NewPointingData/OldPointingData/AUGMENTED"]
-cache_limit = 6666
+
+output_feature_list = load_output_features(args.output_features, classification=True)
+if len(output_feature_list) < 1:
+    parser.exit(1, f"Unable to locate output features at given path: {args.output_features}")
+
+if args.export_dir is None or not isdir(args.export_dir):
+    print("Export dir not given.")
+    parser.print_help()
+    exit(1)
+
+output_features = [x[0] for x in output_feature_list][0]
+output_weights = np.array([x[1:] for x in output_feature_list][0])
+
+timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+
+output_path = join(args.export_dir, f"HMM_{timestamp}")
+if not isdir(output_path):
+    mkdir(output_path)
+model_output_path = join(output_path, "model.npz")
+
+training_data_dir = args.training_data_dir
+cache_limit = args.cache_limit
+
+trials = PointingDatasetBuilder.__fetchtrials__(training_data_dir)
+train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
+    trials, 0.2, 
+    lambda a: a[PointingDatasetBuilder.DATASET_ID],
+    lambda a: a[PointingDatasetBuilder.PARTICIPANT]
+)
+
+# Update these based on the intended IO
+POINTING_STATES = FULL_POINTING_STATES
+ID_TO_STATE = FULL_ID_TO_STATE
+OUTPUT_FEATURES = FULL_OUTPUT_FEATURES
+transition_matrix = FULL_transition_matrix
+
+# input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
 sample_rate = 5 # 20Hz
 window_size = 150 // 5
 expected_trial_length = 450
-trials = PointingDatasetBuilder.__fetchtrials__(training_data_dirs) #, limit=10)
-dataset_builder = PointingDatasetBuilder(
+trials = train_trials | validate_trials
+train_dataset_builder = PointingDatasetBuilder(
     training_data_dirs, 
     data_cache,
     lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, OUTPUT_FEATURES, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
@@ -420,28 +557,17 @@ dataset_builder = PointingDatasetBuilder(
     trials=trials
 )
 
-dataset = None
+train_dataset = None
 with Progress() as p_bar: 
-    dataset = dataset_builder.build(progress_bar=p_bar)
+    train_dataset = train_dataset_builder.build(progress_bar=p_bar)
 
-if dataset is None:
+if train_dataset is None:
     print("Unable to successfully load the dataset")
     exit(1)
 
-# split dataset 80:20, to get train - test subsets
-# Additionally, stratify the data so that the same ratio of hand pointing behaviours are seen
-train_indices, test_indices = next(dataset.train_test_split(0.8, [
-    lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
-    # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
-]))
-
-test_subset = [(dataset[i][0], dataset[i][1]) for i in test_indices]
-train_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices))# [0:50]))
-# test_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))# [0:50]))
-
 print("Estimating HMM parameters")
 initial_distribution, normalised_transition_matrix, means, covariances = estimate_supervised_hmm_params(
-    train_subset, state_count=POINTING_STATES, feature_count=len(input_features), transition_matrix = transition_matrix
+    DataLoader(train_dataset, 1), output_weights, state_count=POINTING_STATES, feature_count=len(input_features), transition_matrix = transition_matrix
 )
 
 print("Creating HMM from parameters")
@@ -450,37 +576,113 @@ hmm_model = make_hmm_from_supervised(
 )
 
 save_model(output_path, initial_distribution, normalised_transition_matrix, means, covariances)
-del train_subset
 
 print("Testing model")
-# batch_size = len(test_indices) // 50
-# if batch_size < 1:
-#     batch_size = 1
-# test_subset = DataLoader(dataset, 1, sampler=SubsetRandomSampler(test_indices))# [0:50]))
-# for x_test, y_test, size, meta in test_subset:
-x_test, y_test = list(zip(*test_subset))
-# print(x_test)
-# print("Batch shapes", x_test.shape, y_test.shape)
-x_test = np.vstack(x_test)
-y_test = np.vstack(y_test).astype(int)
-print("Stacked shapes", x_test.shape, y_test.shape)
-# print(x_test)
-logprob, y_hat = viterbi_decode(hmm_model, x_test)
-true_pos = (y_hat.ravel() == y_test.ravel())
-logs = []
-overall_accuracy = f"Frame accuracy: {true_pos.mean()}"
-logs.append(overall_accuracy)
-print(f"{overall_accuracy}, true_pos size: {true_pos.shape}")
-# print("Segments:", pretty_segments(segments_from_states(y_hat)))
+test_dataset_builder = PointingDatasetBuilder(
+    training_data_dirs, 
+    data_cache,
+    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, OUTPUT_FEATURES, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
+    lambda df, trial_key: get_features(df, input_features, OUTPUT_FEATURES, window_size, -1, sample_rate), 
+    -1, 
+    window_size,
+    cache_limit,
+    frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+    sample_rate=sample_rate,
+    trials=test_trials
+)
 
-# Single sequence:
-acc_per_state, overall_acc, C = per_state_accuracy(y_test, y_hat, POINTING_STATES)
-state_accuracy = pretty_print_per_state_accuracy(acc_per_state, overall_acc, C)
-logs.extend(state_accuracy)
+test_dataset = None
+with Progress() as p_bar: 
+    test_dataset = test_dataset_builder.build(progress_bar=p_bar)
+if test_dataset is None:
+    print("Unable to successfully load the dataset")
+    exit(1)
 
-metrics = per_state_prf(y_test, y_hat, POINTING_STATES)
-prf = pretty_print_prf(metrics)
-logs.extend(prf)
-with open(f'{output_path.split(".")[0]}_Metrics.txt', 'w') as metrics_file:
-    metrics_file.write("\n".join(logs))
+confusion_matrix_list = []
+    
+def get_groups(a):
+    groups = ["OVERALL"]
+    match a.get(PointingDatasetBuilder.BEHAVIOUR_INFO, [None, "NOT POINTING"])[1]:
+        case "HIPFIRE" | "HIP-FIRE":
+            groups.append("HIPFIRE")
+        case "PROXIMAL":
+            groups.append("PROXIMAL")
+        case "OUTSTRETCHED":
+            groups.append("OUTSTRETCHED")
+        case _:
+            groups.append("NOT POINTING")
+    return groups
+
+for of, of_size, _ in output_feature_list:
+    cm = {
+        "OVERALL": {
+            "ACTUAL": [],
+            "PREDICTION": []
+        },
+        "HIPFIRE": {
+            "ACTUAL": [],
+            "PREDICTION": []
+        },
+        "PROXIMAL": {
+            "ACTUAL": [],
+            "PREDICTION": []
+        },
+        "OUTSTRETCHED": {
+            "ACTUAL": [],
+            "PREDICTION": []
+        },
+        "NOT POINTING": {
+            "ACTUAL": [],
+            "PREDICTION": []
+        }
+    }
+    confusion_matrix_list.append((of, of_size, cm, get_groups))
+
+report_func = (
+    lambda plot_dir, idx, cm=confusion_matrix_list: plot_phase_confusion_matrix(plot_dir, idx, cm),
+    lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix_list: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
+)
+
+test_loader = DataLoader(test_dataset, 1)
+with Progress() as p_bar:
+    t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
+
+    for i, tdata in enumerate(test_loader):
+        tinputs, tlabels, tseq_lengths, tannotations, dropped = tdata
+        logprob, tpredict = viterbi_decode(hmm_model, tinputs)
+        unpacked_lengths = tseq_lengths if tseq_lengths is not None else (np.zeros(len(tannotations), dtype=int) + tlabels.shape[1])
+        report_func[1](tlabels, tpredict, unpacked_lengths, tannotations)
+
+report_func[0](output_path, "Test")
+        
+
+# # batch_size = len(test_indices) // 50
+# # if batch_size < 1:
+# #     batch_size = 1
+# # for x_test, y_test, size, meta in test_subset:
+# x_test, y_test, annotations = list(zip(*test_subset))
+# # print(x_test)
+# # print("Batch shapes", x_test.shape, y_test.shape)
+# x_test = np.vstack(x_test)
+# y_test = np.vstack(y_test).astype(int)
+# print("Stacked shapes", x_test.shape, y_test.shape)
+# # print(x_test)
+# logprob, y_hat = viterbi_decode(hmm_model, x_test)
+# true_pos = (y_hat.ravel() == y_test.ravel())
+# logs = []
+# overall_accuracy = f"Frame accuracy: {true_pos.mean()}"
+# logs.append(overall_accuracy)
+# print(f"{overall_accuracy}, true_pos size: {true_pos.shape}")
+# # print("Segments:", pretty_segments(segments_from_states(y_hat)))
+
+# # Single sequence:
+# acc_per_state, overall_acc, C = per_state_accuracy(y_test, y_hat, POINTING_STATES)
+# state_accuracy = pretty_print_per_state_accuracy(acc_per_state, overall_acc, C)
+# logs.extend(state_accuracy)
+
+# metrics = per_state_prf(y_test, y_hat, POINTING_STATES)
+# prf = pretty_print_prf(metrics)
+# logs.extend(prf)
+# with open(metrics_output_path, 'w') as metrics_file:
+#     metrics_file.write("\n".join(logs))
 
