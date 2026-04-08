@@ -580,6 +580,7 @@ def halving_random_parameter_search(
             if avg_cv_loss < best_loss:
                 print(f"    | New Optimal {grid_name} Identified (Last Best: {best_loss:.4f} Vs New Best: {avg_cv_loss:.4f})")
                 feature_file  = join(checkpoint_dir, f"{grid_name}.json")
+                best_loss = avg_cv_loss
                 with open(feature_file , 'w') as hpf:
                     json.dump(hp, hpf)
         

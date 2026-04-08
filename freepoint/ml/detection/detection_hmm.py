@@ -423,10 +423,10 @@ def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotati
 def plot_phase_confusion_matrix(plot_dir, idx, plots):
     # reset
     if plot_dir is None:
-        for name, class_size, output_matrix, _ in plots:
-            for k in output_matrix.keys():
-                output_matrix[k]["ACTUAL"] = []
-                output_matrix[k]["PREDICTION"] = []
+        name, class_size, output_matrix, _ = plots
+        for k in output_matrix.keys():
+            output_matrix[k]["ACTUAL"] = []
+            output_matrix[k]["PREDICTION"] = []
         return
     
     if not isdir(plot_dir):
@@ -438,6 +438,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
     (name, class_size, output_matrix, _) = plots
     fig, axes = plt.subplots(ncols=len(output_matrix), nrows=1, figsize=(16,9), sharex=True, sharey=True)
     fig.suptitle("Phase Confusion Matrices")
+    class_labels = ["NULL", "LEFT_START", "LEFT_HOLD", "RIGHT_START", "RIGHT_HOLD"]
     match class_size:
         case 1:
             class_labels = ["NULL", "POINTING"]
@@ -460,6 +461,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
 
         predictions_present = len(output_matrix[k]["ACTUAL"]) > 0 and len(output_matrix[k]["PREDICTION"]) > 0
         if predictions_present:
+            print(class_labels, [i for i in range(len(class_labels))])
             conf_mat = ConfusionMatrixDisplay.from_predictions(
                 output_matrix[k]["ACTUAL"], 
                 output_matrix[k]["PREDICTION"],
@@ -538,6 +540,7 @@ output_path = join(args.export_dir, f"HMM_{timestamp}")
 if not isdir(output_path):
     mkdir(output_path)
 model_output_path = join(output_path, "model.npz")
+dataset_builder_logfile = join(output_path, "dataset_builder_logs.tsv")
 
 training_data_dirs = args.training_data_dir
 cache_limit = args.cache_limit
@@ -580,7 +583,9 @@ collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_t
 
 train_dataset = None
 with Progress() as p_bar: 
-    train_dataset, _ignore, __ignore = train_dataset_builder.build(progress_bar=p_bar)
+    train_dataset, train_dataset_breakdown, __ignore = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+    dataset_breakdown_ppstr = json.dumps(train_dataset_breakdown, indent=1)
+    print(f"Training Dataset breakdown:\n{dataset_breakdown_ppstr}")
 
 if train_dataset is None:
     print("Unable to successfully load the dataset")
@@ -614,7 +619,9 @@ test_dataset_builder = PointingDatasetBuilder(
 
 test_dataset = None
 with Progress() as p_bar: 
-    test_dataset, _ignore, __ignore = test_dataset_builder.build(progress_bar=p_bar)
+    test_dataset, test_dataset_breakdown, __ignore = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+    dataset_breakdown_ppstr = json.dumps(test_dataset_breakdown, indent=1)
+    print(f"Testing Dataset breakdown:\n{dataset_breakdown_ppstr}")
 if test_dataset is None:
     print("Unable to successfully load the dataset")
     exit(1)
@@ -675,6 +682,7 @@ with Progress() as p_bar:
         unpacked_lengths = tseq_lengths.cpu().numpy() if tseq_lengths is not None else (np.zeros_like(tannotations, dtype=int) + int(tlabels.shape[1]))
         # print(tlabels.cpu().numpy().squeeze(axis=0), tpredict)
         report_func[1](tlabels.cpu().numpy().squeeze(), tpredict, unpacked_lengths, tannotations)
+        p_bar.advance(t_task, advance=1)
 
 report_func[0](output_path, "Test")
         
