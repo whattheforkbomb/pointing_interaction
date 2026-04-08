@@ -263,7 +263,7 @@ class TCNPointingPrediction(nn.Module):
                             self.__dict__["_loss_func"] = negative_log_likelihood_loss
                         else:
                             self.__dict__[f"_output_channels"] = 2
-                            self.__dict__["_loss_func"] = torch.nn.L1Loss()
+                            self.__dict__["_loss_func"] = torch.nn.MSELoss()
                     case _:
                         self.__dict__[f"_{k}"] = v
             else:
