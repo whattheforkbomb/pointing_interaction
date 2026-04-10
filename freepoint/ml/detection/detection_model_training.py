@@ -534,7 +534,6 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         dataset_builder_log.write("Taking 20% of participants from each dataset:")
         dataset_builder_log.write("\n".join(excluded_trial_groups))
 
-    # print(trials)
     model = None
     output_features = [x[0] for x in output_feature_list]
     output_class_sizes = [(x[1], x[2]) for x in output_feature_list]
@@ -640,38 +639,6 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     with Progress() as p_bar:
         validate_dataset, validate_dataset_breakdown, validate_excluded_breakdown = validate_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
 
-    # nan_frame_count = 0
-    # frame_count = 0
-    # padded_trials = 0
-    # nan_feature_counts = {}
-    # with Progress() as p_bar:
-    #     c_task = p_bar.add_task(f"Checking Dataset data dropout", total=len(dataset))
-    #     for i in range(len(dataset)):
-    #         td, tlabels, seq_length, annotations = dataset[i]
-    #         features = input_features
-    #         nan_cells = np.isnan(td)
-    #         nan_frames = np.any(nan_cells, axis = 0)
-    #         if seq_length != td.shape[0]:
-    #             print(f"Trial sequence length shorter than expected length, padded with {td.shape[0] - seq_length} frames.")
-    #             padded_trials += 1
-    #         if np.any(nan_frames):
-    #             nan_frame_count += np.sum(nan_frames)
-    #             frame_count += td.shape[0]
-    #             for fidx, feature in enumerate(features):
-    #                 if np.any(nan_cells[:, fidx]):
-    #                     nf = nan_feature_counts.get(feature, (0,0))
-    #                     new_tot = nf[1] + td.shape[0]
-    #                     avg = ((nf[0]*nf[1]) + np.sum(nan_cells[:, fidx])) / new_tot
-    #                     nan_feature_counts[feature] = (avg, new_tot)
-    #         p_bar.update(c_task, advance=1)
-    
-    # if frame_count == 0:
-    #     frame_count = 1
-    # print(f"Missing Data Analysis | Padded Trials: {padded_trials} ({padded_trials/len(dataset):.5f}%), NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%, NaN Frame Percentage by Feature:\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
-    # exit()
-
-    # we want to ensure that data is stratified such that we have the same ratio of trials from each provided dataset within the subsets and the same ratio of behaviours.
-
     collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hyperparams.get("window_size", -1), hyperparams.get('predicted_frames', -1))
     train_loader = DataLoader(train_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(train_dataset))), collate_fn=collate_func)
     validation_loader = DataLoader(validate_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(validate_dataset))), collate_fn=collate_func)
@@ -740,7 +707,6 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             p_bar.advance(t_task, advance=1)
 
     report_func[0](output_dir, "Test")
-
     average_test_loss = running_tloss / (i+1)
     print(f"    | Loss - test: {average_test_loss:.6f}")
     open(join(output_dir, "TestLoss.csv"), 'w').write(f"Test,{average_test_loss}\n")

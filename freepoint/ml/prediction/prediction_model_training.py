@@ -602,7 +602,6 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         dataset_builder_log.write("Taking 20% of participants from each dataset:")
         dataset_builder_log.write("\n".join(excluded_trial_groups))
     
-    # print(trials)
     model = None
     output_distribution = args.distribution
     match architecture:
@@ -701,42 +700,6 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
     with Progress() as p_bar:
         validate_dataset, validate_dataset_breakdown, validate_excluded_breakdown = validate_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
 
-    # nan_frame_count = 0
-    # frame_count = 0
-    # padded_trials = 0
-    # nan_feature_counts = {}
-    # with Progress() as p_bar:
-    #     c_task = p_bar.add_task(f"Checking Dataset data dropout", total=len(dataset))
-    #     for i in range(len(dataset)):
-    #         td, tlabels, seq_length, annotations = dataset[i]
-    #         features = input_features
-    #         nan_cells = np.isnan(td)
-    #         nan_frames = np.any(nan_cells, axis = 0)
-    #         if seq_length != td.shape[0]:
-    #             print(f"Trial sequence length shorter than expected length, padded with {td.shape[0] - seq_length} frames.")
-    #             padded_trials += 1
-    #         if np.any(nan_frames):
-    #             nan_frame_count += np.sum(nan_frames)
-    #             frame_count += td.shape[0]
-    #             for fidx, feature in enumerate(features):
-    #                 if np.any(nan_cells[:, fidx]):
-    #                     nf = nan_feature_counts.get(feature, (0,0))
-    #                     new_tot = nf[1] + td.shape[0]
-    #                     avg = ((nf[0]*nf[1]) + np.sum(nan_cells[:, fidx])) / new_tot
-    #                     nan_feature_counts[feature] = (avg, new_tot)
-    #         p_bar.update(c_task, advance=1)
-    
-    # if frame_count == 0:
-    #     frame_count = 1
-    # print(f"Missing Data Analysis | Padded Trials: {padded_trials} ({padded_trials/len(dataset):.5f}%), NaN Frame Percentage: {nan_frame_count / frame_count:.5f}%, NaN Frame Percentage by Feature:\n{',\n'.join([f'{a}{b[0]:.4f}' for a, b in nan_feature_counts.items()])}")
-    # exit()
-
-    # we want to ensure that data is stratified such that we have the same ratio of trials from each provided dataset within the subsets and the same ratio of behaviours.
-    # train_indices, validation_indices = next(dataset.train_test_split(0.8, [
-    #     lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1],
-    #     lambda a: a[PointingDatasetBuilder.DATASET_ID],
-    # ]))
-
     collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hyperparams.get("window_size", -1), hyperparams.get('predicted_frames', -1))
     train_loader = DataLoader(train_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(train_dataset))), collate_fn=collate_func)
     validation_loader = DataLoader(validate_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(validate_dataset))), collate_fn=collate_func)
@@ -745,6 +708,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
 
     if checkpoint_path is not None:
+        print(f"Loading model weights from: {checkpoint_path}")
         model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
 
     optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
@@ -800,14 +764,13 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
             else:
                 tprediction = model(tinputs)
 
-            tloss = model.calc_loss(tprediction, tlabels, tseq_lengths if model.packed else None, annotations, None)
-
+            tloss = model.calc_loss(tprediction, tlabels, tseq_lengths if model.packed else None, annotations, report_func[1])
             running_tloss += tloss
             p_bar.advance(t_task, advance=1)
 
+    report_func[0](output_dir, "Test")
     average_test_loss = running_tloss / (i+1)
     print(f"    | Loss - test: {average_test_loss:.6f}")
-
     open(join(output_dir, "TestLoss.csv"), 'w').write(f"Test,{average_test_loss}\n")
     
 
@@ -841,9 +804,11 @@ def process_args():
     checkpoint_path = None
     if args.checkpoint:
         if args.checkpoint.name.endswith(".pt"):
+            print(f"Resuming Training from model provided @ {args.checkpoint}")
             checkpoint_path = args.checkpoint
             checkpoint_dir = checkpoint_path.parent
         else:
+            print(f"Resuming Training from model parameter tuning @ {checkpoint_dir}")
             checkpoint_dir = args.checkpoint
     elif args.resume:
         last_trained_model_dir = sorted(listdir(args.export_dir), reverse=True)

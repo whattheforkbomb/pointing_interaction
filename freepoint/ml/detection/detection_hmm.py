@@ -584,8 +584,8 @@ collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_t
 train_dataset = None
 with Progress() as p_bar: 
     train_dataset, train_dataset_breakdown, __ignore = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
-    dataset_breakdown_ppstr = json.dumps(train_dataset_breakdown, indent=1)
-    print(f"Training Dataset breakdown:\n{dataset_breakdown_ppstr}")
+    # dataset_breakdown_ppstr = json.dumps(train_dataset_breakdown, indent=1)
+    print(f"Training Dataset breakdown:\n{train_dataset_breakdown}")
 
 if train_dataset is None:
     print("Unable to successfully load the dataset")
@@ -620,8 +620,8 @@ test_dataset_builder = PointingDatasetBuilder(
 test_dataset = None
 with Progress() as p_bar: 
     test_dataset, test_dataset_breakdown, __ignore = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
-    dataset_breakdown_ppstr = json.dumps(test_dataset_breakdown, indent=1)
-    print(f"Testing Dataset breakdown:\n{dataset_breakdown_ppstr}")
+    # dataset_breakdown_ppstr = json.dumps(test_dataset_breakdown, indent=1)
+    print(f"Testing Dataset breakdown:\n{test_dataset_breakdown}")
 if test_dataset is None:
     print("Unable to successfully load the dataset")
     exit(1)
@@ -680,7 +680,7 @@ with Progress() as p_bar:
         tinputs, tlabels, tseq_lengths, tannotations, dropped = tdata
         logprob, tpredict = viterbi_decode(hmm_model, tinputs.cpu().numpy().squeeze(axis=0))
         unpacked_lengths = tseq_lengths.cpu().numpy() if tseq_lengths is not None else (np.zeros_like(tannotations, dtype=int) + int(tlabels.shape[1]))
-        # print(tlabels.cpu().numpy().squeeze(axis=0), tpredict)
+
         report_func[1](tlabels.cpu().numpy().squeeze(), tpredict, unpacked_lengths, tannotations)
         p_bar.advance(t_task, advance=1)
 
