@@ -649,7 +649,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
 
     optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
     if checkpoint_path is not None:
-        if checkpoint_path.endswith(".pt2"):
+        if checkpoint_path.name.endswith(".pt2"):
             print(f"Loading checkpoint from: {checkpoint_path}")
             checkpoint_data = torch.load(checkpoint_path, weights_only=True)
             model.load_state_dict(checkpoint_data[ModelKeys.MODEL_WEIGHTS])
