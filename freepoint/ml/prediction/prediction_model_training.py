@@ -20,7 +20,7 @@ from collections import OrderedDict
 import numpy as np
 import pandas as pd
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
-from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch
+from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch, ModelKeys
 
 ## Torch ML
 ### Model
@@ -668,6 +668,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
     # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
     sample_rate = sample_rate if sample_rate else 1
     data_cache = OrderedDict()
+    print(f"  | Loading Training Data")
     train_dataset_builder = PointingDatasetBuilder(
         args.training_data_dir,
         data_cache,
@@ -684,6 +685,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
     with Progress() as p_bar:
         train_dataset, train_dataset_breakdown, train_excluded_breakdown = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
 
+    print(f"  | Loading Validation Data")
     validate_dataset_builder = PointingDatasetBuilder(
         args.training_data_dir,
         data_cache,
@@ -706,12 +708,20 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
 
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v if k != "input_features" else len(v)}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
+    
+    optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
 
     if checkpoint_path is not None:
-        print(f"Loading model weights from: {checkpoint_path}")
-        model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
-
-    optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
+        if checkpoint_path.endswith(".pt2"):
+            print(f"Loading checkpoint from: {checkpoint_path}")
+            checkpoint_data = torch.load(checkpoint_path, weights_only=True)
+            model.load_state_dict(checkpoint_data[ModelKeys.MODEL_WEIGHTS])
+            optimiser.load_state_dict(checkpoint_data[ModelKeys.OPTIMISER_STATE])
+            print(f"Model weights loaded for epoch: {checkpoint_data[ModelKeys.EPOCH_NUM]}")
+        else:
+            print(f"Loading model weights from: {checkpoint_path}")
+            model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
+    model.train(True)
 
     epoch_count = args.training_epochs
     checkpoint_dir_path = checkpoint_dir.as_posix()
@@ -723,6 +733,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")
 
+    print(f"  | Loading Testing Data")
     test_dataset_builder = PointingDatasetBuilder(
         args.training_data_dir,
         data_cache,
@@ -803,7 +814,7 @@ def process_args():
     checkpoint_dir = None
     checkpoint_path = None
     if args.checkpoint:
-        if args.checkpoint.name.endswith(".pt"):
+        if args.checkpoint.name.endswith(".pt") or args.checkpoint.name.endswith(".pt2"):
             print(f"Resuming Training from model provided @ {args.checkpoint}")
             checkpoint_path = args.checkpoint
             checkpoint_dir = checkpoint_path.parent
@@ -818,7 +829,7 @@ def process_args():
             exit()
         checkpoint_dir = Path(join(args.export_dir, last_trained_model_dir[0]))
 
-        checkpoint_path = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]), reverse=True)
+        checkpoint_path = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt") or d.endswith(".pt2")], key=lambda f: int(f[7:-4 if f.endswith(".pt2") else -3]), reverse=True)
         if len(checkpoint_path) < 1:
             print("No prior checkpoint exists, will create new dir for output.")
             # empty_model_dir = last_trained_model_dir

@@ -404,9 +404,10 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                     normalize="true",
                     colorbar=False,
                     cmap=cmap,
+                    xticks_rotation="vertical",
                     im_kw={'cmap': cmap, 'norm': norm}
                 )
-                conf_mat.plot(ax=ax, colorbar=False, cmap=cmap, im_kw={'cmap': cmap, 'norm': norm})
+                conf_mat.plot(ax=ax, colorbar=False, cmap=cmap, im_kw={'cmap': cmap, 'norm': norm}, xticks_rotation='vertical')
                 prec, recall, fscore, _ = precision_recall_fscore_support(
                     output_matrix[k]["ACTUAL"], 
                     output_matrix[k]["PREDICTION"], 
@@ -646,10 +647,19 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v if k != "input_features" else len(v)}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
 
-    if checkpoint_path is not None:
-        model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
-
     optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
+    if checkpoint_path is not None:
+        if checkpoint_path.endswith(".pt2"):
+            print(f"Loading checkpoint from: {checkpoint_path}")
+            checkpoint_data = torch.load(checkpoint_path, weights_only=True)
+            model.load_state_dict(checkpoint_data[ModelKeys.MODEL_WEIGHTS])
+            optimiser.load_state_dict(checkpoint_data[ModelKeys.OPTIMISER_STATE])
+            print(f"Model weights loaded for epoch: {checkpoint_data[ModelKeys.EPOCH_NUM]}")
+        else:
+            print(f"Loading model weights from: {checkpoint_path}")
+            model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
+    model.train(True)
+
 
     epoch_count = args.training_epochs
     checkpoint_dir_path = checkpoint_dir.as_posix()
@@ -739,7 +749,7 @@ def process_args():
     checkpoint_dir = None
     checkpoint_path = None
     if args.checkpoint:
-        if args.checkpoint.name.endswith(".pt"):
+        if args.checkpoint.name.endswith(".pt") or args.checkpoint.name.endswith(".pt2"):
             checkpoint_path = args.checkpoint
             checkpoint_dir = checkpoint_path.parent
         else:
@@ -752,7 +762,7 @@ def process_args():
             exit()
         checkpoint_dir = Path(join(args.export_dir, last_trained_model_dir[0]))
 
-        checkpoint_path = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]), reverse=True)
+        checkpoint_path = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt") or d.endswith(".pt2")], key=lambda f: int(f[7:-4 if f.endswith(".pt2") else -3]), reverse=True)
         if len(checkpoint_path) < 1:
             print("No prior checkpoint exists, will create new dir for output.")
             # empty_model_dir = last_trained_model_dir

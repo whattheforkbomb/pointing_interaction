@@ -30,6 +30,11 @@ from torch.utils.data import DataLoader
 import torch.optim as optim
 
 ### Util
+class ModelKeys():
+    EPOCH_NUM = "epoch"
+    MODEL_WEIGHTS = "model_state_dict"
+    OPTIMISER_STATE = "optimizer_state_dict"
+
 class json_serialize(json.JSONEncoder):
     def default(self, obj):
         if isinstance(obj, np.integer):
@@ -61,7 +66,6 @@ def unpack_batch(labels, predictions, sequence_lengths):
             prediction_mask = prediction_mask.unsqueeze(-1).expand_as(predictions)
             unbatched_predictions = predictions[prediction_mask].view(-1, predictions.size(-1))  # Flatten outputs for loss calculation
             
-
             labels_mask = torch.arange(labels.size(1)).expand(len(sequence_lengths), labels.size(1)) < sequence_lengths.unsqueeze(1)
             labels_mask = labels_mask.unsqueeze(-1).expand_as(labels)
             unbatched_labels = labels[labels_mask].view(-1, labels.size(-1))
@@ -597,11 +601,8 @@ def halving_random_parameter_search(
                 hyperparams = json.load(hyperparams_file)
         except Exception as e:
             print(f"Failed to load hyperparams from: {hyperparams_path} - {''.join(traceback.format_exception(e))}")
-        if hyperparams is not None:
-            print(f"Skipping as hyperparameters already tuned - {hyperparams_path}")
-            model.from_hyperparameters(hyperparams)
-            model.build_network()
-            return hyperparams, model
+        
+        return hyperparams
         
     samples = None
     sample_indices = None
@@ -620,7 +621,6 @@ def halving_random_parameter_search(
     
     print(f"Computed budget: {', '.join([f'{i+1}-{b}' for i, b in enumerate(budget)])}")
     
-    # sample_indices = [i for i in range(len(samples))]
     halving_losses = {k: np.zeros(len(budget)) + np.nan for k in sample_indices}
     skipped=True
     for idx, (dataset_size, epoch_count) in enumerate(budget):
@@ -648,6 +648,9 @@ def halving_random_parameter_search(
         else:
             print(f"\t | {k} - {v}")
     
+    with open(hyperparams_path , 'w') as hpf:
+        json.dump(best_parameter_sample, hpf)
+
     return best_parameter_sample
         
 ## Training Loops
@@ -665,7 +668,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
     print(f"    | Batches within epoch: {length}")
     loss_output_frequency = 100
     with Progress() as p_bar:
-        c_task = p_bar.add_task(f"    | Training Epoch {epoch_index}", total=length)
+        c_task = p_bar.add_task(f"    | Training Epoch {epoch_index+1}", total=length)
         # print(training_loader.dataset[0][0].dtype, training_loader.dataset[0][1].dtype)
         for i, data in enumerate(training_loader):
             # Each 'data' return is a tuple of batched input features, labels, sequence lengths (if padded), and annotations
@@ -687,21 +690,6 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
                 predictions = model(inputs, seq_lengths)
             else:
                 predictions = model(inputs)
-
-            # print(inputs.shape)
-            # print(labels.shape)
-            # print(predictions.shape)
-
-            # Compute the loss and its gradients
-            # predictions_nan = torch.any(torch.isnan(predictions)).cpu().item()
-            # labels_nan = torch.any(torch.isnan(labels)).cpu().item()
-            # if predictions_nan or labels_nan:
-            #     inputs_nan = torch.any(torch.isnan(inputs)).cpu().item()
-            #     print("NaN values found in model output or labels...")
-            #     if isdir(dirname(batch_err_log_path)):
-            #         input_path = join(dirname(batch_err_log_path), f"nan_data{'-predictions' if predictions_nan else ''}{'-actual' if labels_nan else ''}{'-inputs' if inputs_nan else ''}.npz")
-            #         print(f"Saving model data to: {input_path}")
-            #         np.savez(input_path, inputs=inputs.detach().cpu().numpy(), predictions=predictions.detach().cpu().numpy(), actual=labels.detach().cpu().numpy())
 
             loss = model.calc_loss(predictions, labels, seq_lengths if model.packed else None, annotations, None)
             loss.backward()
@@ -794,12 +782,16 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
                 report_func[0](plot_dir, f"V{epoch_number}")
 
             if checkpoint_dir is not None:
-                old_checkpoints = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt")], key=lambda f: int(f[7:-3]))
+                old_checkpoints = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt") or d.endswith('.pt2')], key=lambda f: int(f[7:-4 if f.endswith('.pt2') else -3]))
                 if len(old_checkpoints) > 3:
                     for old_chkpt in old_checkpoints[:-3]:
                         remove(join(checkpoint_dir, old_chkpt))
-                model_path = f'model-V{epoch_number}.pt'
-                torch.save(model.state_dict(), join(checkpoint_dir, model_path))
+                model_path = f'model-V{epoch_number}.pt2'
+                torch.save({
+                    ModelKeys.MODEL_WEIGHTS: model.state_dict(),
+                    ModelKeys.OPTIMISER_STATE: optimizer.state_dict(),
+                    ModelKeys.EPOCH_NUM: epoch_number
+                }, join(checkpoint_dir, model_path))
                     
         last_vloss.append(avg_vloss)
         if patience is not None and len(last_vloss) > patience:
