@@ -18,7 +18,6 @@ from os import getpid, mkdir, listdir
 from pathlib import Path
 from collections import OrderedDict
 import numpy as np
-import pandas as pd
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch, ModelKeys
 
@@ -77,6 +76,8 @@ def common_calc_loss(loss_func, predictions, labels, sequence_lengths, annotatio
     unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
     # print(unpacked_labels.shape, unpacked_predictions.shape)
 
+    unpacked_predictions = (unpacked_predictions * 360) - 180
+
     # With the batchless data, calculate the loss.
     loss = loss_func(unpacked_predictions, unpacked_labels)
 
@@ -88,10 +89,10 @@ def common_calc_loss(loss_func, predictions, labels, sequence_lengths, annotatio
     return loss
 
 class LSTMPointingPrediction(nn.Module):
-    _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_distribution"])
+    _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_distribution", "learning_rate"])
 
     @staticmethod
-    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):    
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):    
         return [
             # parameter - ((sample_ranges), num_samples)
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
@@ -100,6 +101,7 @@ class LSTMPointingPrediction(nn.Module):
             ("lstm_layers", lambda hp: stats.randint(1, 4).rvs()),
             ("fcn_layers", lambda hp: stats.randint(2, 8).rvs()),
             ("fcn_width", lambda hp: 2**(stats.randint(3,7).rvs())),
+            ("learning_rate", lambda hp: learning_rate)
         ]
 
     @property
@@ -109,6 +111,16 @@ class LSTMPointingPrediction(nn.Module):
     @property
     def built(self):
         return self._built
+    
+    @property
+    def optimiser(self):
+        if not self.built:
+            return None
+        
+        if self._optimser is None:
+            self._optimser = optim.RMSprop(self.parameters(), lr=self._learning_rate)
+            
+        return self._optimser
     
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
         return common_calc_loss(self._loss_func, predictions, labels, sequence_lengths, annotations, reporting_func)
@@ -128,7 +140,7 @@ class LSTMPointingPrediction(nn.Module):
                             self.__dict__["_loss_func"] = negative_log_likelihood_loss
                         else:
                             self.__dict__[f"_output_channels"] = 2
-                            self.__dict__["_loss_func"] = torch.nn.L1Loss()
+                            self.__dict__["_loss_func"] = torch.nn.MSELoss()
                     case _:
                         self.__dict__[f"_{k}"] = v
             else:
@@ -217,10 +229,10 @@ class LSTMPointingPrediction(nn.Module):
     
 
 class TCNPointingPrediction(nn.Module):
-    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_distribution", "output_channels", "residual_blocks", "one_by_one_conv"])
+    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_distribution", "output_channels", "residual_blocks", "one_by_one_conv", "learning_rate"])
     
     @staticmethod
-    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):
         return [
             # parameter - ((sample_ranges), num_samples)
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
@@ -230,8 +242,9 @@ class TCNPointingPrediction(nn.Module):
             ("channel_base", lambda hp: 2**(stats.randint(6,9).rvs())),
             ("kernel_size", lambda hp: stats.randint(6, 24).rvs()),
             ("dilation_base", lambda hp: stats.randint(2, 4).rvs()),
-            ("residual_blocks", lambda hp: False),
-            ("one_by_one_conv", lambda hp: False)
+            ("learning_rate", lambda hp: learning_rate)
+            # ("residual_blocks", lambda hp: False),
+            # ("one_by_one_conv", lambda hp: False)
         ]
     
     def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
@@ -247,6 +260,16 @@ class TCNPointingPrediction(nn.Module):
     
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
         return common_calc_loss(self._loss_func, predictions, labels, None, annotations, reporting_func)
+    
+    @property
+    def optimiser(self):
+        if not self.built:
+            return None
+        
+        if self._optimiser is None:
+            self._optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
+
+        return self._optimiser
     
     def from_hyperparams(self, **hyperparams):    
         self._built = False
@@ -709,7 +732,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v if k != "input_features" else len(v)}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
     
-    optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
+    optimiser = model.optimiser
 
     if checkpoint_path is not None:
         if checkpoint_path.name.endswith(".pt2"):

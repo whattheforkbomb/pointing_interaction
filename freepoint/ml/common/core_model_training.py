@@ -372,6 +372,7 @@ def negative_log_likelihood_loss(predictions, labels):
     # std.dev. for yaw and pitch
     # need to clone to avoid softplus interfering with backpropogation
     sigma = predictions[..., 2:].clone() #[..., None]
+    sigma = (sigma + 180) / 360
     # ensure we always obtain a positive value for the std.dev
 
     # ensure std.dev is > 0
@@ -464,7 +465,7 @@ def halving_random_parameter_search(
     # TODO: potentially adjust budget to produce dataset size and epoch count pairs, rather than just halving the dataset size
     #   We can then limit to only 25% of data, but just increase epoch count after certain point, ensuring a minimum 5% dataset count.
     def sample_hyperparameters(halving_rounds):
-        parameter_grid = model.get_hyperparameter_grid(input_feature_lists, expected_trial_length, sample_rate)
+        parameter_grid = model.get_hyperparameter_grid(input_feature_lists, expected_trial_length, sample_rate, lr)
         
         if halving_rounds < 1:
             halving_rounds = 1
@@ -565,7 +566,7 @@ def halving_random_parameter_search(
                 # update the model to use the new parameters
                 model.from_hyperparams(**hp)
                 model.build_network()
-                optimiser = optim.SGD(model.parameters(), lr=lr, momentum=0.5)
+                optimiser = model.optimiser
                 collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hp.get("window_size", -1), hp.get("predicted_frames", -1))
                 train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
                 validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)

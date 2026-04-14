@@ -533,7 +533,7 @@ if args.export_dir is None or not isdir(args.export_dir):
     exit(1)
 
 output_features = [x[0] for x in output_feature_list][0]
-output_weights = np.array([x[-1] for x in output_feature_list][0])
+output_weights = np.array([[1 if y < 1 else y for y in x[-1]] for x in output_feature_list][0])
 
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 
@@ -564,7 +564,7 @@ transition_matrix = FULL_transition_matrix
 
 
 # input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
-sample_rate = 5 # 20Hz
+sample_rate = 2 # 20Hz
 window_size = 150 // sample_rate
 expected_trial_length = 450
 trials = train_trials | validate_trials

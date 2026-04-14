@@ -11,7 +11,6 @@ import datetime
 from rich.progress import Progress
 from datetime import datetime
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, precision_recall_fscore_support
-import json
 import matplotlib.pyplot as plt
 import matplotlib as mpl
 # from torchsummary import summary
@@ -21,10 +20,8 @@ from os import getpid, mkdir, listdir
 from pathlib import Path
 from collections import OrderedDict
 import numpy as np
-import pandas as pd
-from itertools import product
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
-from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch
+from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch, ModelKeys
 
 ## Torch ML
 ### Model
@@ -96,10 +93,10 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
     return total_loss
 
 class LSTMPointingRecognition(nn.Module):
-    _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_class_sizes"])
+    _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_class_sizes", "learning_rate"])
 
     @staticmethod
-    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):    
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):    
         return [
             # parameter - ((sample_ranges), num_samples)
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
@@ -108,6 +105,7 @@ class LSTMPointingRecognition(nn.Module):
             ("lstm_layers", lambda hp: stats.randint(1, 4).rvs()),
             ("fcn_layers", lambda hp: stats.randint(2, 8).rvs()),
             ("fcn_width", lambda hp: 2**(stats.randint(3,7).rvs())),
+            ("learning_rate", lambda hp: learning_rate)
         ]
 
     @property
@@ -117,6 +115,16 @@ class LSTMPointingRecognition(nn.Module):
     @property
     def built(self):
         return self._built
+    
+    @property
+    def optimiser(self):
+        if not self.built:
+            return None
+        
+        if self._optimiser is None:
+            self._optimiser = optim.RMSprop(self.parameters(), lr=self._learning_rate)
+            
+        return self._optimiser
     
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
         return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func)
@@ -226,10 +234,10 @@ class LSTMPointingRecognition(nn.Module):
         self.from_hyperparams(**({"output_class_sizes": output_class_sizes} | kwargs))
 
 class TCNPointingRecognition(nn.Module):
-    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_channels", "output_class_sizes", "residual_blocks", "one_by_one_conv"])
+    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_channels", "output_class_sizes", "residual_blocks", "one_by_one_conv", "learning_rate"])
     
     @staticmethod
-    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate):
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):
         return [
             # parameter - ((sample_ranges), num_samples)
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
@@ -239,9 +247,10 @@ class TCNPointingRecognition(nn.Module):
             ("channel_base", lambda hp: 2**(stats.randint(6,9).rvs())),
             ("kernel_size", lambda hp: stats.randint(6, 24).rvs()),
             ("dilation_base", lambda hp: stats.randint(2, 4).rvs()),
-            ("residual_blocks", lambda hp: False),
-            ("one_by_one_conv", lambda hp: False),
-            ("m_gap", lambda hp: True) # Masked Global Average Pooling
+            ("learning_rate", lambda hp: learning_rate)
+            # ("residual_blocks", lambda hp: False),
+            # ("one_by_one_conv", lambda hp: False),
+            # ("m_gap", lambda hp: True) # Masked Global Average Pooling
         ]
     
     def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
@@ -254,6 +263,16 @@ class TCNPointingRecognition(nn.Module):
     @property
     def built(self):
         return self._built
+    
+    @property
+    def optimiser(self):
+        if not self.built:
+            return None
+        
+        if self._optimiser is None:
+            self._optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
+
+        return self._optimiser
     
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func):
         return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func)
@@ -647,7 +666,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v if k != "input_features" else len(v)}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
 
-    optimiser = optim.SGD(model.parameters(), lr=args.learning_rate, momentum=0.5)
+    optimiser = optimiser = model.optimiser
     if checkpoint_path is not None:
         if checkpoint_path.name.endswith(".pt2"):
             print(f"Loading checkpoint from: {checkpoint_path}")
