@@ -237,7 +237,7 @@ class TCNPointingRecognition(nn.Module):
             # parameter - ((sample_ranges), num_samples)
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
             ("window_size", lambda hp, win_lens=window_lengths: win_lens[stats.randint(0, len(win_lens)).rvs()]),
-            ("predicted_frames", lambda hp, pl=prediction_lengths: prediction_lengths(hp["window_size"])), # this is dependent on the window size...
+            ("predicted_frames", lambda hp, pl=prediction_lengths: pl(hp["window_size"])), # this is dependent on the window size...
             ("depth", lambda hp: stats.randint(2, 5).rvs()),
             ("channel_base", lambda hp: 2**(stats.randint(6,9).rvs())),
             ("kernel_size", lambda hp: stats.randint(6, 24).rvs()),
