@@ -116,21 +116,12 @@ class LSTMPointingRecognition(nn.Module):
     def built(self):
         return self._built
     
-    @property
-    def optimiser(self):
-        if not self.built:
-            return None
-        
-        if self._optimiser is None:
-            self._optimiser = optim.RMSprop(self.parameters(), lr=self._learning_rate)
-            
-        return self._optimiser
-    
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
         return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func)
     
     def from_hyperparams(self, **hyperparams):
         self._built = False
+        self.optimiser = None
         invalid_params = []
         for k, v in hyperparams.items():
             if k in LSTMPointingRecognition._ALLOWED_KEYS:
@@ -193,6 +184,7 @@ class LSTMPointingRecognition(nn.Module):
                     seq.append(fcn_layer)
             self.fc = nn.Sequential(*seq, self.fc)# , nn.Sigmoid()) # Sigmoid shouldn't be used, as cross entropy expects logits and does internal softmax
 
+        self.optimiser = optim.RMSprop(self.parameters(), lr=self._learning_rate)
         self._built = True
 
     def forward(self, x, seq_lengths=None):
@@ -225,6 +217,7 @@ class LSTMPointingRecognition(nn.Module):
     
     def __init__(self, output_class_sizes, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
+        self.optimiser = None
         self._built = False
         self.window_size = None
         self.name = "LSTM"
@@ -238,11 +231,13 @@ class TCNPointingRecognition(nn.Module):
     
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):
+        window_lengths = np.linspace(50//sample_rate, 300//sample_rate, num=3, dtype=int) # pick between 0.5 - 3s for window size
+        prediction_lengths = lambda win_len: [win_len, win_len//2, 1][stats.randint(0, 3).rvs()] # whole, half frames, last frame
         return [
             # parameter - ((sample_ranges), num_samples)
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
-            ("window_size", lambda hp: stats.randint(30//sample_rate, np.min([150//sample_rate, expected_trial_length//sample_rate])).rvs()), # pick between 0.5 - 3s for window size
-            ("predicted_frames", lambda hp: 1 if hp["window_size"] < 3 else stats.randint(1, int(hp["window_size"] * 0.75)).rvs()), # this is dependent on the window size...
+            ("window_size", lambda hp, win_lens=window_lengths: win_lens[stats.randint(0, len(win_lens)).rvs()]),
+            ("predicted_frames", lambda hp, pl=prediction_lengths: prediction_lengths(hp["window_size"])), # this is dependent on the window size...
             ("depth", lambda hp: stats.randint(2, 5).rvs()),
             ("channel_base", lambda hp: 2**(stats.randint(6,9).rvs())),
             ("kernel_size", lambda hp: stats.randint(6, 24).rvs()),
@@ -264,21 +259,12 @@ class TCNPointingRecognition(nn.Module):
     def built(self):
         return self._built
     
-    @property
-    def optimiser(self):
-        if not self.built:
-            return None
-        
-        if self._optimiser is None:
-            self._optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
-
-        return self._optimiser
-    
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func):
         return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func)
     
     def from_hyperparams(self, **hyperparams):    
         self._built = False
+        self.optimiser = None
         invalid_params = []
         for k, v in hyperparams.items():
             if k in TCNPointingRecognition._ALLOWED_KEYS:
@@ -333,10 +319,12 @@ class TCNPointingRecognition(nn.Module):
         nn.init.zeros_(decoder2.bias)
 
         self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels)))# , nn.Sigmoid()) # Sigmoid shouldn't be used, as cross entropy expects logits and does internal softmax
+        self.optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
         self._built = True
 
     def __init__(self, output_class_sizes, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
+        self.optimiser = None
         self._built = False
         self.name = "TCN"
         self.device = device
@@ -613,7 +601,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         checkpoint_dir, args.cache_limit, get_features, lambda hp: PointingDatasetBuilder.CONTAINS_GESTURE, 
         report_func=report_func, trials=train_validate_trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, 
         max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor, 
-        allow_padded_trials=args.padding_allowed
+        allow_padded_trials=args.padding_allowed, lr=args.learning_rate
     )
     
     input_features = hyperparams.get("input_features", input_feature_lists[0])
@@ -621,6 +609,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
 
     model.from_hyperparams(**hyperparams)
     model.build_network()
+    optimiser = model.optimiser
     padding = model.packed
     nan_strategy = model.nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length)
     
@@ -666,7 +655,6 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v if k != "input_features" else len(v)}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
 
-    optimiser = optimiser = model.optimiser
     if checkpoint_path is not None:
         if checkpoint_path.name.endswith(".pt2"):
             print(f"Loading checkpoint from: {checkpoint_path}")
