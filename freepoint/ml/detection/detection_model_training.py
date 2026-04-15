@@ -530,7 +530,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
 
     trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, restrictions = None)
     train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
-        trials, 0.2, 
+        trials, args.split/100.0,
         lambda a: a[PointingDatasetBuilder.DATASET_ID],
         lambda a: a[PointingDatasetBuilder.PARTICIPANT]
     )
@@ -734,12 +734,12 @@ def process_args():
     parser.add_argument("-i", "--input_features",           type=Path, nargs="+",   help="Paths to files containing input features",        default=None)
     parser.add_argument("-o", "--output_features",          type=Path, nargs="?",   help="Path to file containing output features",         default=None)
     parser.add_argument("-e", "--export_dir",               type=Path, nargs="?",   help="Path to directory to save checkpoints",           default=None)
-    parser.add_argument("-s", "--split",                    type=int,  nargs="?",   help="Percentage of trials for training.",              default=80)
+    parser.add_argument("-s", "--split",                    type=int,  nargs="?",   help="Percentage of trials for testing.",               default=30)
     parser.add_argument("-c", "--cache_limit",              type=int,               help="Size of cache for trial data.",                   default=1024)
     parser.add_argument("-b", "--batch_size",               type=int,               help="Size of batches for training",                    default=128)
     parser.add_argument("-r", "--resample",                 type=int,  nargs="?",   help="Factor with which to downsample data.",           default=None)
     parser.add_argument("-p", "--padding_allowed",          default=False, action='store_const', const=True, help="Allow trials shorter than window to be padded")
-    parser.add_argument("--training_epochs",                type=int,  nargs="?",   help="How many epochs to train for",                    default=100)
+    parser.add_argument("--training_epochs",                type=int,  nargs="?",   help="How many epochs to train for",                    default=250)
     parser.add_argument("--halving_rounds",                 type=int,  nargs="?",   help="How many halving rounds to run during parameter optimisation.",           default=5)
     parser.add_argument("--halving_ratio",                  type=float,nargs="?",   help="How much of the dataset to use during parameter tuning",           default=0.4)
     parser.add_argument("--halving_epochs",                 type=int,  nargs="?",   help="How many epochs during parameter tuning",         default=10)

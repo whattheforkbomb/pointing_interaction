@@ -78,10 +78,11 @@ class PointingDataset(Dataset):
         test_trial_keys = set()
         validate_trial_keys = set()
         for k in nests.keys():
-            k_options = sorted(list(nests[k])) # order for reproducability
+            k_options = sorted(list(nests[k])) # order for reproducibility
             k_count = len(k_options)
+            # We assume that there are at least 3 possible participants in the dataset...
             k_test_size = np.max((1, round(k_count * test_ratio)))
-            k_samples = prng.choice(np.arange(k_count), k_test_size*2)
+            k_samples = prng.choice(np.arange(k_count), k_test_size*2, replace=False)
             
             fields = [k_options[i] for i in k_samples]
             test_fields = fields[:k_test_size]
