@@ -80,16 +80,25 @@ class PointingDataset(Dataset):
         for k in nests.keys():
             k_options = sorted(list(nests[k])) # order for reproducibility
             k_count = len(k_options)
-            # We assume that there are at least 3 possible participants in the dataset...
+
+            # This assumes at least three participants are present.
+            # Given 10 participants, we can expect a 5 (train), 2 (validate), 3 (test) split, where the final model will be trained with a 7:3 split (adding the train an validate participants)
+            
+            # Take test_ratio% of participants from the current dataset to be used in testing
             k_test_size = np.max((1, round(k_count * test_ratio)))
-            k_samples = prng.choice(np.arange(k_count), k_test_size*2, replace=False)
-            
-            fields = [k_options[i] for i in k_samples]
-            test_fields = fields[:k_test_size]
-            validate_fields = fields[k_test_size:]
-            
+            k_samples = np.arange(k_count)
+            k_test_samples = prng.choice(k_samples, k_test_size, replace=False)
+            test_fields = [k_options[i] for i in k_test_samples]
             test_trial_keys.update(test_fields)
+
+            # From the remaining participants, take another test_ratio% of participants for validation
+            k_count = k_count - k_test_size
+            k_validate_size = np.max((1, round(k_count * test_ratio)))
+            k_samples = k_samples[~np.isin(k_samples, k_test_samples)] # remove participants used in the test set
+            k_validate_samples = prng.choice(k_samples, k_validate_size, replace=False)
+            validate_fields = [k_options[i] for i in k_validate_samples]
             validate_trial_keys.update(validate_fields)
+            
 
             nested_trial_keys.append(f"{k} | Train: (N={k_count-(k_test_size*2)}), Validate: (N={k_test_size} - {', '.join(validate_fields)}), Test: (N={k_test_size} - {', '.join(test_fields)})")
         

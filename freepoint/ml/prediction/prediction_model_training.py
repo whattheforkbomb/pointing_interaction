@@ -609,10 +609,10 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
     )
     train_validate_trials = train_trials | validate_trials
 
-    print("Taking 20% of participants from each dataset:")
+    print(f"Taking {args.split}% of participants from each dataset:")
     print("\n".join(excluded_trial_groups))
     with open(dataset_builder_logfile, 'a') as dataset_builder_log:
-        dataset_builder_log.write("Taking 20% of participants from each dataset:")
+        dataset_builder_log.write(f"Taking {args.split}% of participants from each dataset:")
         dataset_builder_log.write("\n".join(excluded_trial_groups))
     
     model = None
