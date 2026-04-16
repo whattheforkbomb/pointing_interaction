@@ -316,8 +316,8 @@ class TCNPointingRecognition(nn.Module):
         # decoder1 = nn.Linear(layer_out*self._window_size, layer_out, device=self.device)
         # nn.init.xavier_uniform_(decoder1.weight)
         # nn.init.zeros_(decoder1.bias)
-        self.decoder = nn.Linear(layer_out, self._output_channels, device=self.device)
-        nn.init.xavier_uniform_(self.decoder.weight)
+        self.decoder = nn.Conv1d(layer_out, self._output_channels, kernel_size=1)
+        nn.init.kaiming_normal_(self.decoder.weight, mode="fan_in", nonlinearity="relu")
         nn.init.zeros_(self.decoder.bias)
 
         # self.decoder = nn.Sequential(decoder, nn.Unflatten(1, (self._predicted_frames, self._output_channels)))# , nn.Sigmoid()) # Sigmoid shouldn't be used, as cross entropy expects logits and does internal softmax
@@ -340,17 +340,23 @@ class TCNPointingRecognition(nn.Module):
         if not features_first:
             x = x.transpose(1,2)
         
+        # TCN layers
         layer_out = x
         masked_out = mask
         for layer in self.layers:
             layer_out, masked_out = layer(layer_out, masked_out)
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
-        # pooled = self.pool(layer_out).squeeze(-1)
-        predicted = layer_out[:, -self._predicted_frames, :]
+        # Classification
+        if self._predicted_frames == layer_out.shape[2]:
+            predicted = layer_out
+        else:
+            predicted = layer_out[:, :, -self._predicted_frames:]
+
+        print(f"Taking the Last {self._predicted_frames} frames: {predicted.shape} - expecting Batch x Channels x Predicted Frames")
         res = self.decoder(predicted)
         # print(f"Model Output Tensor shape: {res.shape}")
-        return res
+        return res.transpose(1,2)
 
 ####  Data loading and reporting  ####
 def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, confusion_matrix):

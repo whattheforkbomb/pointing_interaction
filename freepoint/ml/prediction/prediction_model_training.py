@@ -88,6 +88,60 @@ def common_calc_loss(loss_func, predictions, labels, sequence_lengths, annotatio
 
     return loss
 
+## Feed Raw Joints, rays, and computed biomechanical values into different heads, the merge before classification.
+## - Will need a method for extracting the input features into these groups
+class MLPPointingPrediction(nn.Module):
+    _ALLOWED_KEYS = set(["input_features", "input_size", "depth", "output_distribution", "output_channels", "learning_rate"])
+    
+    @staticmethod
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):
+        return [
+            # parameter - ((sample_ranges), num_samples)
+            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(fl)).rvs()]),
+            ("depth", lambda hp: stats.randint(2, 5).rvs()),
+            ("learning_rate", lambda hp: learning_rate)
+            # ("residual_blocks", lambda hp: False),
+            # ("one_by_one_conv", lambda hp: False)
+        ]
+    
+    @property
+    def packed(self):
+        return False
+    
+    @property
+    def built(self):
+        return self._built
+    
+    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
+        return common_calc_loss(self._loss_func, predictions, labels, sequence_lengths, annotations, reporting_func)
+
+    def from_hyperparams(self, **hyperparams):
+        self._built = False
+        self.optimiser = None
+        invalid_params = []
+        for k, v in hyperparams.items():
+            if k in LSTMPointingPrediction._ALLOWED_KEYS:
+                match k:
+                    case "input_features":
+                        self.__dict__["_input_size"] = len(v)
+                    case "output_distribution":
+                        self.__dict__[f"_{k}"] = v
+                        if v:
+                            self.__dict__[f"_output_channels"] = 4
+                            self.__dict__["_loss_func"] = negative_log_likelihood_loss
+                        else:
+                            self.__dict__[f"_output_channels"] = 2
+                            self.__dict__["_loss_func"] = torch.nn.MSELoss()
+                    case _:
+                        self.__dict__[f"_{k}"] = v
+            else:
+                invalid_params.append(k)
+        
+        if len(invalid_params) > 0:
+            print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
+
+    
+
 class LSTMPointingPrediction(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_distribution", "learning_rate"])
 
@@ -216,11 +270,11 @@ class LSTMPointingPrediction(nn.Module):
             padded_out = packed_out
         # h_out = h_out.view(-1, self.hidden_size)
         out = self.fc(padded_out)
+        print(f"LSTM output shape: {out.shape} - expect Batch x Channel x Dim")
         # out = self.act(out)
         # need to verify if this works if it is packed...
         # if outputting a distribution, ensure std.dev is > 0
         return out
-    
 
 class TCNPointingPrediction(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_distribution", "output_channels", "residual_blocks", "one_by_one_conv", "learning_rate"])
@@ -297,12 +351,15 @@ class TCNPointingPrediction(nn.Module):
                                      padding=padding, dropout=self.dropout, device=self.device))
             layer_in = layer_out
         # layers.append(nn.Conv1d(layer_out, layer_out, 1, device=device))
-        print(f"Decoder, window_size = {self._window_size}, last_layer_channels: {layer_out}, output: ({self._predicted_frames}, {self._output_channels})")
+        print(f"Decoder - last_layer_channels: {layer_out}, output: ({self._predicted_frames}, {self._output_channels})")
         # decoder1 = nn.Linear(layer_out*self._window_size, layer_out, device=self.device)
         # nn.init.xavier_uniform_(decoder1.weight)
         # nn.init.zeros_(decoder1.bias)
-        self.decoder = nn.Linear(layer_out, self._output_channels, device=self.device)
-        nn.init.xavier_uniform_(self.decoder.weight)
+        # self.decoder = nn.Linear(layer_out, self._output_channels, device=self.device)
+        # nn.init.xavier_uniform_(self.decoder.weight)
+        # nn.init.zeros_(self.decoder.bias)
+        self.decoder = nn.Conv1d(layer_out, self._output_channels, kernel_size=1)
+        nn.init.kaiming_normal_(self.decoder.weight, mode="fan_in", nonlinearity="relu")
         nn.init.zeros_(self.decoder.bias)
 
         # self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels))) #, nn.Softsign())
@@ -323,20 +380,32 @@ class TCNPointingPrediction(nn.Module):
     def forward(self, x, mask=None, features_first=False):
         assert self._built
 
-        # print(f"Model Input Tensor shape: {x.shape}")
+        print(f"Model Input Tensor shape: {x.shape}")
         if not features_first:
             x = x.transpose(1,2)
+            print(f"Transposed Model Input shape: {x.shape}")
         
+        # TCN layers
         layer_out = x
         masked_out = mask
         for layer in self.layers:
             layer_out, masked_out = layer(layer_out, masked_out)
-        # print(f"Blocks Output Tensor shape: {res.shape}")
-        
-        predicted = layer_out[:, -self._predicted_frames, :]
+        print(f"Blocks Output Tensor shape: {layer_out.shape}")
+        print(f"We expect a Batch x Channels x Time - Time should be '{self._window_size}'")
+
+        # y = layer_out.transpose(1,2)
+        # print(f"Transposed: {y.shape}")
+
+        # Classification
+        if self._predicted_frames == layer_out.shape[2]:
+            predicted = layer_out
+        else:
+            predicted = layer_out[:, :, -self._predicted_frames:]
+
+        print(f"Taking the Last {self._predicted_frames} frames: {predicted.shape} - expecting Batch x Channels x Predicted Frames")
         res = self.decoder(predicted)
         # print(f"Model Output Tensor shape: {res.shape}")
-        return res
+        return res.transpose(1,2)
 
 ####  Data loading and reporting  ####
 # Initially just going to be average error to target position.
