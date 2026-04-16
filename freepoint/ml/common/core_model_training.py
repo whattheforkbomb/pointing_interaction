@@ -132,8 +132,6 @@ def masked_tcn_output(model_output, mask, receptive_field, predicted_frames):
     # Shape: list of [B, C] → [B, C, N]
     return torch.stack(pooled, dim=-1)
 
-
-
 def pad_tailing(df, expected_sequence_length, index_cadence=1, dtype=np.float32):
     missing_rows = expected_sequence_length - df.shape[0]
     if expected_sequence_length < df.shape[0]:
@@ -372,7 +370,7 @@ def negative_log_likelihood_loss(predictions, labels):
     # std.dev. for yaw and pitch
     # need to clone to avoid softplus interfering with backpropogation
     sigma = predictions[..., 2:].clone() #[..., None]
-    sigma = (sigma + 180) / 360
+    # sigma = (sigma + 180) / 360
     # ensure we always obtain a positive value for the std.dev
 
     # ensure std.dev is > 0
@@ -408,6 +406,7 @@ def load_input_features(input_feature_list_paths, recurrent_model = False):
 
 def load_output_features(output_feature_list_paths, classification=False):
     output_features = []
+    print("Fetching Output Features")
     if output_feature_list_paths:
         if isfile(output_feature_list_paths):
             with open(output_feature_list_paths, 'r') as output_features_file:
@@ -417,6 +416,9 @@ def load_output_features(output_feature_list_paths, classification=False):
                         output_feature, class_count = output_feature.split(":")
                         class_count = class_count.split(",")
                         output_feature = (output_feature, int(class_count[0]), [float(x) for x in class_count[1:]])
+                        print(f"  | Loaded Label {output_feature[0]} with {output_feature[1]} classes and class weights: {output_feature[2]}")
+                    else:
+                        print(f"  | Loaded Regression Feature: {output_feature}")
                     output_features.append(output_feature)
         else:
             print("Unable to locate output features file")

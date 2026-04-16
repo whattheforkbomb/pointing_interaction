@@ -537,8 +537,8 @@ output_weights = np.array([x[-1] for x in output_feature_list][0])
 output_weights = output_weights - np.min(output_weights)
 max_weight = np.max(output_weights)
 output_weights = output_weights / max_weight
-output_weights = output_weights * 4
-output_weights = output_weights + 1
+output_weights = output_weights
+output_weights = output_weights
 print(f"Loaded scaled output weights: {output_weights}")
 
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')

@@ -76,7 +76,7 @@ def common_calc_loss(loss_func, predictions, labels, sequence_lengths, annotatio
     unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
     # print(unpacked_labels.shape, unpacked_predictions.shape)
 
-    unpacked_predictions = (unpacked_predictions * 360) - 180
+    # unpacked_predictions = (unpacked_predictions * 360) - 180
 
     # With the batchless data, calculate the loss.
     loss = loss_func(unpacked_predictions, unpacked_labels)
@@ -227,7 +227,7 @@ class TCNPointingPrediction(nn.Module):
     
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):
-        window_lengths = np.linspace(10//sample_rate, 100//sample_rate, num=3, dtype=int) # pick between 0.1 - 1s for window size
+        window_lengths = np.linspace(10//sample_rate, 50//sample_rate, num=3, dtype=int) # pick between 0.1 - 1s for window size
         prediction_lengths = lambda win_len: [win_len, win_len//2, 1][stats.randint(0, 3).rvs()] # whole, half frames, last frame
         return [
             # parameter - ((sample_ranges), num_samples)
@@ -297,15 +297,15 @@ class TCNPointingPrediction(nn.Module):
                                      padding=padding, dropout=self.dropout, device=self.device))
             layer_in = layer_out
         # layers.append(nn.Conv1d(layer_out, layer_out, 1, device=device))
-        print(f"Decoder, window_size = {self._window_size}, last_layer_channels: {layer_out}, last_layer_size: {layer_out*self._window_size}, output: ({self._predicted_frames}, {self._output_channels})")
-        decoder1 = nn.Linear(layer_out*self._window_size, layer_out, device=self.device)
-        nn.init.xavier_uniform_(decoder1.weight)
-        nn.init.zeros_(decoder1.bias)
-        decoder2 = nn.Linear(layer_out, self._output_channels*self._predicted_frames, device=self.device)
-        nn.init.constant_(decoder2.bias, -1.) # set to low constant to reduce chance of creating inf predictions
-        nn.init.normal_(decoder2.weight, mean=0., std=0.02)
+        print(f"Decoder, window_size = {self._window_size}, last_layer_channels: {layer_out}, output: ({self._predicted_frames}, {self._output_channels})")
+        # decoder1 = nn.Linear(layer_out*self._window_size, layer_out, device=self.device)
+        # nn.init.xavier_uniform_(decoder1.weight)
+        # nn.init.zeros_(decoder1.bias)
+        self.decoder = nn.Linear(layer_out, self._output_channels, device=self.device)
+        nn.init.xavier_uniform_(self.decoder.weight)
+        nn.init.zeros_(self.decoder.bias)
 
-        self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels))) #, nn.Softsign())
+        # self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels))) #, nn.Softsign())
         # self.network = nn.Sequential(*layers)
 
         self.optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
@@ -333,7 +333,8 @@ class TCNPointingPrediction(nn.Module):
             layer_out, masked_out = layer(layer_out, masked_out)
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
-        res = self.decoder(layer_out)
+        predicted = layer_out[:, -self._predicted_frames, :]
+        res = self.decoder(predicted)
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
 

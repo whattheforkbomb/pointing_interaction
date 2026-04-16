@@ -77,6 +77,7 @@ class PointingDataset(Dataset):
 
         test_trial_keys = set()
         validate_trial_keys = set()
+        print("Splitting Dataset into train, validate and test subsets")
         for k in nests.keys():
             k_options = sorted(list(nests[k])) # order for reproducibility
             k_count = len(k_options)
@@ -513,7 +514,6 @@ class PointingDatasetBuilder():
 
                     last_window_idx = np.min((last_window_idx, trial_frame_count-1))
                     last_valid_frame = np.min((last_valid_frame, trial_frame_count))
-
 
                 case PointingDatasetBuilder.CONTAINS_GESTURE if window_size < 1:
                     # if there is no window size try to limit the range to have no more NULL frames than 2 x pointing frames

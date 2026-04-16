@@ -236,8 +236,8 @@ class TCNPointingRecognition(nn.Module):
         return [
             # parameter - ((sample_ranges), num_samples)
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
-            ("window_size", lambda hp, win_lens=window_lengths: win_lens[stats.randint(0, len(win_lens)).rvs()]),
-            ("predicted_frames", lambda hp, pl=prediction_lengths: pl(hp["window_size"])), # this is dependent on the window size...
+            ("window_size", lambda hp, win_lens=window_lengths: int(win_lens[stats.randint(0, len(win_lens)).rvs()])),
+            ("predicted_frames", lambda hp, pl=prediction_lengths: int(pl(hp["window_size"]))), # this is dependent on the window size...
             ("depth", lambda hp: stats.randint(2, 5).rvs()),
             ("channel_base", lambda hp: 2**(stats.randint(6,9).rvs())),
             ("kernel_size", lambda hp: stats.randint(6, 24).rvs()),
@@ -309,16 +309,18 @@ class TCNPointingRecognition(nn.Module):
                                      padding=padding, dropout=self.dropout, device=self.device))
             layer_in = layer_out
         # layers.append(nn.Conv1d(layer_out, layer_out, 1, device=device))
-        print(f"Decoder, window_size = {self._window_size}, last_layer_channels: {layer_out}, last_layer_size: {layer_out*self._window_size}, output: ({self._predicted_frames}, {self._output_channels})")
+        print(f"Decoder, window_size = {self._window_size}, last_layer_channels: {layer_out}, output: ({self._predicted_frames}, {self._output_channels})")
         
-        decoder1 = nn.Linear(layer_out*self._window_size, layer_out, device=self.device)
-        nn.init.xavier_uniform_(decoder1.weight)
-        nn.init.zeros_(decoder1.bias)
-        decoder2 = nn.Linear(layer_out, self._output_channels*self._predicted_frames, device=self.device)
-        nn.init.xavier_uniform_(decoder2.weight)
-        nn.init.zeros_(decoder2.bias)
+        # self.pool = nn.AdaptiveAvgPool1d(1)
 
-        self.decoder = nn.Sequential(nn.Flatten(), decoder1, decoder2, nn.Unflatten(1, (self._predicted_frames, self._output_channels)))# , nn.Sigmoid()) # Sigmoid shouldn't be used, as cross entropy expects logits and does internal softmax
+        # decoder1 = nn.Linear(layer_out*self._window_size, layer_out, device=self.device)
+        # nn.init.xavier_uniform_(decoder1.weight)
+        # nn.init.zeros_(decoder1.bias)
+        self.decoder = nn.Linear(layer_out, self._output_channels, device=self.device)
+        nn.init.xavier_uniform_(self.decoder.weight)
+        nn.init.zeros_(self.decoder.bias)
+
+        # self.decoder = nn.Sequential(decoder, nn.Unflatten(1, (self._predicted_frames, self._output_channels)))# , nn.Sigmoid()) # Sigmoid shouldn't be used, as cross entropy expects logits and does internal softmax
         self.optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
         self._built = True
 
@@ -344,7 +346,9 @@ class TCNPointingRecognition(nn.Module):
             layer_out, masked_out = layer(layer_out, masked_out)
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
-        res = self.decoder(layer_out)
+        # pooled = self.pool(layer_out).squeeze(-1)
+        predicted = layer_out[:, -self._predicted_frames, :]
+        res = self.decoder(predicted)
         # print(f"Model Output Tensor shape: {res.shape}")
         return res
 
