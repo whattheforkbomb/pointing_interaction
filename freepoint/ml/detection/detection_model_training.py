@@ -348,10 +348,10 @@ class TCNPointingRecognition(nn.Module):
         # print(f"Blocks Output Tensor shape: {res.shape}")
         
         # Classification
-        if self._predicted_frames == layer_out.shape[2]:
+        if self._predicted_frames == layer_out.shape[-1]:
             predicted = layer_out
         else:
-            predicted = layer_out[:, :, -self._predicted_frames:]
+            predicted = layer_out[..., -self._predicted_frames:]
 
         # print(f"Taking the Last {self._predicted_frames} frames: {predicted.shape} - expecting Batch x Channels x Predicted Frames")
         res = self.decoder(predicted)
