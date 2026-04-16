@@ -52,13 +52,14 @@ def save_logs(log, level, msg):
 
 ### Dataset Util - Should be able to extract to core model tuning script
 def unpack_batch(labels, predictions, sequence_lengths):
+    # Expect data in format of B T C
     is_batched = len(labels.shape) == 3 # [Batch dim, Temporal dim, OutFeatures dim]
-    print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
+    # print(f"Unpacking {'batched ' if is_batched else ' '}data - labels: {labels.shape} - predictions: {predictions.shape}")
     # Extract only the frames which are associated to real input frames (e.g. not padded)
     unbatched_labels = labels
     unbatched_predictions = predictions
 
-    # print(f"{is_batched} - Batched: {labels.shape}, {predictions.shape}")
+    # print(f" - Batched: {labels.shape}, {predictions.shape}")
     if is_batched:
         if sequence_lengths is not None:
             # if labels.shape[0] > 1:
@@ -77,8 +78,11 @@ def unpack_batch(labels, predictions, sequence_lengths):
             #     unbatched_labels = labels[:, :sequence_lengths[0], :].view(-1, unbatched_predictions.size(-1))
             #     print(f"Flattened single batch dimension and removed padding - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
         else:
-            unbatched_predictions = predictions.view(-1, predictions.size(-1))
-            unbatched_labels = labels.view(-1, labels.size(-1))
+            # print("Expecting Data in shape [B, T, C]")
+            # print(f"unbatching the labels: {labels.size(-1)}")
+            unbatched_labels = labels.reshape(-1, labels.size(-1))
+            # print(f"unbatching the predictions: {predictions.size(-1)}")
+            unbatched_predictions = predictions.reshape(-1, predictions.size(-1))
             # print(f"Flattened batch dimension - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
     else:
         if sequence_lengths is not None:
@@ -676,7 +680,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
         for i, data in enumerate(training_loader):
             # Each 'data' return is a tuple of batched input features, labels, sequence lengths (if padded), and annotations
             inputs, labels, seq_lengths, annotations, dropped = data
-            print(f"input shape: {inputs.shape} - expect [Batch x Window Length x Input Channels]")
+            # print(f"input shape: {inputs.shape} - expect [Batch x Window Length x Input Channels] / [B, T, C]")
             if len(dropped) > 0:
                 print(f"{len(dropped)} trials were dropped from the batch, check logs for cause - {dropped}")
                 if batch_err_log_path is not None and isdir(dirname(batch_err_log_path)):
