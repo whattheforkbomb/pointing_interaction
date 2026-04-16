@@ -353,7 +353,7 @@ class TCNPointingRecognition(nn.Module):
         else:
             predicted = layer_out[:, :, -self._predicted_frames:]
 
-        print(f"Taking the Last {self._predicted_frames} frames: {predicted.shape} - expecting Batch x Channels x Predicted Frames")
+        # print(f"Taking the Last {self._predicted_frames} frames: {predicted.shape} - expecting Batch x Channels x Predicted Frames")
         res = self.decoder(predicted)
         # print(f"Model Output Tensor shape: {res.shape}")
         return res.transpose(1,2)

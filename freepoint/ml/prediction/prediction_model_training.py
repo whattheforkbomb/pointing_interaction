@@ -380,18 +380,18 @@ class TCNPointingPrediction(nn.Module):
     def forward(self, x, mask=None, features_first=False):
         assert self._built
 
-        print(f"Model Input Tensor shape: {x.shape}")
+        # print(f"Model Input Tensor shape: {x.shape}")
         if not features_first:
             x = x.transpose(1,2)
-            print(f"Transposed Model Input shape: {x.shape}")
+            # print(f"Transposed Model Input shape: {x.shape}")
         
         # TCN layers
         layer_out = x
         masked_out = mask
         for layer in self.layers:
             layer_out, masked_out = layer(layer_out, masked_out)
-        print(f"Blocks Output Tensor shape: {layer_out.shape}")
-        print(f"We expect a Batch x Channels x Time - Time should be '{self._window_size}'")
+        # print(f"Blocks Output Tensor shape: {layer_out.shape}")
+        # print(f"We expect a Batch x Channels x Time - Time should be '{self._window_size}'")
 
         # y = layer_out.transpose(1,2)
         # print(f"Transposed: {y.shape}")
@@ -402,7 +402,7 @@ class TCNPointingPrediction(nn.Module):
         else:
             predicted = layer_out[:, :, -self._predicted_frames:]
 
-        print(f"Taking the Last {self._predicted_frames} frames: {predicted.shape} - expecting Batch x Channels x Predicted Frames")
+        # print(f"Taking the Last {self._predicted_frames} frames: {predicted.shape} - expecting Batch x Channels x Predicted Frames")
         res = self.decoder(predicted)
         # print(f"Model Output Tensor shape: {res.shape}")
         return res.transpose(1,2)

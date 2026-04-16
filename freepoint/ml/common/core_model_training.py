@@ -52,7 +52,7 @@ def save_logs(log, level, msg):
 
 ### Dataset Util - Should be able to extract to core model tuning script
 def unpack_batch(labels, predictions, sequence_lengths):
-    is_batched = len(labels.shape) == 3 # [Batch dim, Features dim, Temporal dim]
+    is_batched = len(labels.shape) == 3 # [Batch dim, Temporal dim, OutFeatures dim]
     print(f"Unpacking batched data - labels: {labels.shape} - predictions: {predictions.shape}")
     # Extract only the frames which are associated to real input frames (e.g. not padded)
     unbatched_labels = labels
@@ -70,7 +70,7 @@ def unpack_batch(labels, predictions, sequence_lengths):
             labels_mask = labels_mask.unsqueeze(-1).expand_as(labels)
             unbatched_labels = labels[labels_mask].view(-1, labels.size(-1))
 
-            print(f"Flattened batch batch dimension and removed padding - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
+            # print(f"Flattened batch batch dimension and removed padding - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
             # else: # not batched, for testing
             #     mask
             #     unbatched_predictions = predictions[:, :sequence_lengths[0], :].view(-1, predictions.size(-1))
@@ -79,12 +79,12 @@ def unpack_batch(labels, predictions, sequence_lengths):
         else:
             unbatched_predictions = predictions.view(-1, predictions.size(-1))
             unbatched_labels = labels.view(-1, labels.size(-1))
-            print(f"Flattened batch dimension - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
+            # print(f"Flattened batch dimension - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
     else:
         if sequence_lengths is not None:
             unbatched_predictions = predictions[:sequence_lengths[0]]
             unbatched_labels = labels[:sequence_lengths[0]]
-            print(f"Removed padding - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
+            # print(f"Removed padding - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
 
     return unbatched_labels, unbatched_predictions
 
