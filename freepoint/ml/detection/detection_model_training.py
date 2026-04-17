@@ -316,7 +316,7 @@ class TCNPointingRecognition(nn.Module):
         # decoder1 = nn.Linear(layer_out*self._window_size, layer_out, device=self.device)
         # nn.init.xavier_uniform_(decoder1.weight)
         # nn.init.zeros_(decoder1.bias)
-        self.decoder = nn.Conv1d(layer_out, self._output_channels, kernel_size=1)
+        self.decoder = nn.Conv1d(layer_out, self._output_channels, kernel_size=1, device=self.device)
         nn.init.kaiming_normal_(self.decoder.weight, mode="fan_in", nonlinearity="relu")
         nn.init.zeros_(self.decoder.bias)
 

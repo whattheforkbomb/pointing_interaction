@@ -327,7 +327,7 @@ class LSTMPointingPrediction(nn.Module):
             padded_out = packed_out
         # h_out = h_out.view(-1, self.hidden_size)
         out = self.fc(padded_out)
-        print(f"LSTM output shape: {out.shape} - expect Batch x Channel x Dim")
+        # print(f"LSTM output shape: {out.shape} - expect Batch x Channel x Dim")
         # out = self.act(out)
         # need to verify if this works if it is packed...
         # if outputting a distribution, ensure std.dev is > 0
@@ -415,7 +415,7 @@ class TCNPointingPrediction(nn.Module):
         # self.decoder = nn.Linear(layer_out, self._output_channels, device=self.device)
         # nn.init.xavier_uniform_(self.decoder.weight)
         # nn.init.zeros_(self.decoder.bias)
-        self.decoder = nn.Conv1d(layer_out, self._output_channels, kernel_size=1)
+        self.decoder = nn.Conv1d(layer_out, self._output_channels, kernel_size=1, device=self.device)
         nn.init.kaiming_normal_(self.decoder.weight, mode="fan_in", nonlinearity="relu")
         nn.init.zeros_(self.decoder.bias)
 
