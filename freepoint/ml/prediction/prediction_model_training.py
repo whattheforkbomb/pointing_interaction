@@ -140,7 +140,64 @@ class MLPPointingPrediction(nn.Module):
         if len(invalid_params) > 0:
             print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
 
+    def build_network(self, hyperparams = None):
+        if hyperparams is not None:
+            self.from_hyperparams(**hyperparams)
+
+        self.lstm = nn.LSTM(input_size=self._input_size, hidden_size=self._hidden_size,
+                            num_layers=self._lstm_layers, batch_first=True, device=self.device, bidirectional=False, dropout=self.dropout)
+
+        # init weights
+        for n, p in self.lstm.named_parameters():
+            match n:
+                case 'weight_ih':
+                    nn.init.xavier_uniform_(p)
+                case 'weight_hh':
+                    nn.init.orthogonal_(p)
+                case 'bias':
+                    nn.init.zeros_(p)
+                    p.data[self._hidden_size:2*self._hidden_size].fill_(1.0)
+
+        self.fc = nn.Linear(self._fcn_width, self._output_channels, device=self.device)
+        nn.init.constant_(self.fc.bias, -1.) # set to low constant to reduce chance of creating inf predictions
+        nn.init.normal_(self.fc.weight, mean=0., std=0.02)
+
+        if self._fcn_layers > 1:
+            hidden_to_fcn = nn.Linear(self._hidden_size, self._fcn_width, device=self.device)
+            nn.init.xavier_uniform_(hidden_to_fcn.weight)
+            nn.init.zeros_(hidden_to_fcn.bias)
+            seq = [hidden_to_fcn]
+            if self._fcn_layers > 2:
+                for _ in range(self._fcn_layers-2):
+                    fcn_layer = nn.Linear(self._fcn_width, self._fcn_width, device=self.device)
+                    nn.init.xavier_uniform_(fcn_layer.weight)
+                    nn.init.zeros_(fcn_layer.bias)
+                    seq.append(fcn_layer)
+            self.fc = nn.Sequential(*seq, self.fc)
+        
+        self.optimiser = optim.RMSprop(self.parameters(), lr=self._learning_rate)
+        self._built = True
+
+    def __init__(self, output_distribution, dropout=0.2, device="cuda", **kwargs):
+        super().__init__()
+        self.optimiser = None
+        self._built = False
+        self.window_size = None
+        self.name = "LSTM"
+        self.output_window_size = -1
+        self.device = device
+        self.dropout = dropout
+        self.from_hyperparams(**{"output_distribution": output_distribution} | kwargs)
+
+    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+        return lambda df, trial_key, phase_frame_indices: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
+        
+    def forward(self, x, seq_lengths=None):
+        assert self._built
+        
+        return None
     
+
 
 class LSTMPointingPrediction(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_distribution", "learning_rate"])
