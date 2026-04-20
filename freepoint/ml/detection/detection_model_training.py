@@ -47,8 +47,6 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
     total_loss = None
     predicted_classes = []
     label_classes = []
-    # if len(output_class_sizes) > 1:
-        # split_outputs = []
     output_start = 0
     for i, (class_size, _) in enumerate(output_class_sizes):
         output_end = output_start+class_size
@@ -72,20 +70,6 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
             else:
                 predicted_classes.append(torch.argmax(torch.sigmoid(output_group), dim=-1).cpu().numpy())
             label_classes.append(unpacked_labels[:, i].cpu().numpy())
-
-            # label_class = torch.argmax(output_group, dim=-1)
-        #     print(f"Extracting label class via argmax: {label_class.shape}")
-        #     split_outputs.append(label_class)
-        # unpacked_predictions = torch.stack(split_outputs, dim=1)
-        # print(f"Re-stacked predictions: {unpacked_predictions.shape}")
-    # else:
-    #     # unpacked_predictions = torch.argmax(unpacked_predictions, dim=-1)
-    #     print("Do we need to reshape the predictions and labels for BCE?", unpacked_predictions.shape, unpacked_labels.shape)
-    #     total_loss = loss_funcs[0](unpacked_predictions, unpacked_labels.long()) # should already be a long, but being safe.
-
-    #     if reporting_func is not None:
-    #         predicted_classes.append(torch.argmax(unpacked_predictions, dim=-1).to("cpu").numpy())
-    #         label_classes.append(unpacked_labels.to("cpu").numpy())
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
@@ -359,6 +343,8 @@ class TCNPointingRecognition(nn.Module):
         res = self.decoder(predicted)
         # print(f"Model Output Tensor shape: {res.shape}")
         return res.transpose(1,2)
+    
+
 
 ####  Data loading and reporting  ####
 def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, confusion_matrix):
