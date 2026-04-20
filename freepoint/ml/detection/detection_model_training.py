@@ -13,6 +13,8 @@ from datetime import datetime
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, precision_recall_fscore_support
 import matplotlib.pyplot as plt
 import matplotlib as mpl
+from typing import Callable
+from functools import reduce
 # from torchsummary import summary
 
 ## Data
@@ -529,16 +531,48 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 
     return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length)
 
+EASY_NON_POINTING = set([
+    "WAVE", 
+    "CROSS-BODY-SHOULDER-STRETCH",
+    "CIRCLE-CLOCKWISE",
+    "CIRCLE-ANTICLOCKWISE",
+    "DRAW-INFINITY",
+    "ZIG-ZAG",
+    "CLAP",
+    "LIFT-ARMS"
+])
+
+HARD_NON_POINTING = set([
+    "PUSH-OUT",
+    "PULL-IN",
+    "REACH-FOR-OBJECT"
+])
 
 ### Program Setup and Start
 def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input_feature_lists, output_feature_list, skip_training, checkpoint_path, args):
+    right_handed_data = lambda trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT"
+    easy_non_pointing_data = lambda trial_annotations: "NonPointingData" not in trial_annotations[PointingDatasetBuilder.DATASET_ID] or trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] in EASY_NON_POINTING
+    moderate_non_pointing_data = lambda trial_annotations: "NonPointingData" not in trial_annotations[PointingDatasetBuilder.DATASET_ID] or trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] not in HARD_NON_POINTING
+    
+    def trials_filter(trial_annotations: dict, restriction_list: list[Callable[[dict], bool]]):
+        return reduce(lambda acc, f: acc and f(trial_annotations), restriction_list, True)
+    
     print(f"{basename(checkpoint_dir)} (PID: {getpid()}) - {torch.cuda.is_available()}")
     
     trial_extraction_log_file = join(checkpoint_dir, "trial_extraction_logs.tsv")
     gap_fill_log_file = join(checkpoint_dir, "gap_fill_logs.tsv")
     dataset_builder_logfile = join(checkpoint_dir, "dataset_builder_logs.tsv")
 
-    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, restrictions = None)
+    restrictions = []
+    if args.one_handed:
+        restrictions.append(right_handed_data)
+        
+    if args.moderate_nonpointing:
+        restrictions.append(moderate_non_pointing_data)
+    elif args.easy_nonpointing:
+        restrictions.append(easy_non_pointing_data)
+
+    trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, restrictions = None if len(restrictions) < 1 else lambda _, trial_annotations, restrictions=restrictions: trials_filter(trial_annotations, restrictions))
     train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
         trials, args.split/100.0,
         lambda a: a[PointingDatasetBuilder.DATASET_ID],
@@ -755,12 +789,14 @@ def process_args():
     parser.add_argument("--halving_epochs",                 type=int,  nargs="?",   help="How many epochs during parameter tuning",         default=10)
     parser.add_argument("--halving_factor",                 type=float,nargs="?",   help="How much to decrease the budget for each preceeding halving round. Must be greater than 1.",         default=1.4)
     parser.add_argument("--learning_rate",                  type=float,nargs="?",   help="Learning rate for model training",                default=0.01)
-    parser.add_argument("-1", "--predict_last_frame_only",                          help="Model predict last frame only?",                  default=False, action='store_const', const=True)
     parser.add_argument("--lstm",                                                   help="Use LSTM network",                                default=False, action='store_const', const=True)
     parser.add_argument("--tcn",                                                    help="Use TCN network",                                 default=False, action='store_const', const=True)
     parser.add_argument("--resume",                                                 help="Pick-up from last run model",                     default=False, action='store_const', const=True)
     parser.add_argument("--checkpoint",                     type=Path, nargs="?",   help="Pick-up from a specific checkpoint",              default=None),
     parser.add_argument("--eval_only",                                              help="Load model provided with --checkpoint without continuing training and evaluate it.", default=False, action='store_const', const=True)
+    parser.add_argument("-1", "--one_handed",               default=False, action='store_const', const=True, help="Restrict data to just one handed")
+    parser.add_argument("--easy_nonpointing",               default=False, action='store_const', const=True, help="Restrict Non-Pointing Data to Easy to distinguish")
+    parser.add_argument("--moderate_nonpointing",           default=False, action='store_const', const=True, help="Restrict Non-Pointing Data to moderately hard to distinguish")
     args = parser.parse_args()
 
     checkpoint_dir = None
