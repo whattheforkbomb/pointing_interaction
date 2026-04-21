@@ -113,8 +113,8 @@ class GraphPointingRecognition(nn.Module):
             ("window_size", lambda hp, win_lens=window_lengths: int(win_lens[stats.randint(0, len(win_lens)).rvs()])),
             ("predicted_frames", lambda hp, pl=prediction_lengths: int(pl(hp["window_size"]))), # this is dependent on the window size...
             ("hidden_size", lambda hp: 2**(stats.randint(4,8).rvs())),
-            ("depth", lambda hp: stats.randint(2, 5).rvs()),
-            ("channel_base", lambda hp: 2**(stats.randint(6,9).rvs())),
+            # ("depth", lambda hp: stats.randint(2, 5).rvs()),
+            # ("channel_base", lambda hp: 2**(stats.randint(6,9).rvs())),
             ("kernel_size", lambda hp: stats.randint(6, 24).rvs()),
             # ("dilation_base", lambda hp: stats.randint(2, 4).rvs()),
             ("learning_rate", lambda hp: learning_rate)
@@ -144,7 +144,7 @@ class GraphPointingRecognition(nn.Module):
                     case "input_features":
                         self.__dict__["_input_size"] = len(v)
                         # Need to identify the joints from the input features and define their indices and construct the edges map
-                        provided_joints = v.intersection(UPPER_BODY_SKELETON_JOINTS)
+                        provided_joints = set(v).intersection(UPPER_BODY_SKELETON_JOINTS)
                         self.__dict__["_joints"] = provided_joints
                         self.__dict__["_edges"] = [edge for edge in UPPER_BODY_SKELETON_JOINTS if edge[0] in provided_joints and edge[1] in provided_joints]
                         # For each joint, which indices in the flat F dimension correspond to xyz
