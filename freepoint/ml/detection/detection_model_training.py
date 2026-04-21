@@ -101,7 +101,7 @@ UPPER_BODY_SKELETON_EDGES = [
 UPPER_BODY_SKELETON_JOINTS = reduce(lambda acc, edge: acc | set(edge), UPPER_BODY_SKELETON_EDGES, set())
 
 class GraphPointingRecognition(nn.Module):
-    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "hidden_size" "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_channels", "output_class_sizes", "residual_blocks", "one_by_one_conv", "learning_rate"])
+    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "hidden_size", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_channels", "output_class_sizes", "residual_blocks", "one_by_one_conv", "learning_rate"])
 
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):    
@@ -161,6 +161,12 @@ class GraphPointingRecognition(nn.Module):
                         self.__dict__["_joint_indices"] = {j: i for i, j in enumerate([x for x in v if x in provided_joints])}
                         # indices for non-joint data (angles, acceleration, distances, etc)
                         self.__dict__["_bio_feature_indices"] = [i for i, joint in enumerate(v) if joint not in provided_joints]
+                        self.provided_keys.add("_input_size")
+                        self.provided_keys.add("_joints")
+                        self.provided_keys.add("_edges")
+                        self.provided_keys.add("_feature_indices")
+                        self.provided_keys.add("_joint_indices")
+                        self.provided_keys.add("_bio_feature_indices")
                     case "output_class_sizes":
                         loss_funcs = []
                         output_channels = 0
@@ -173,13 +179,17 @@ class GraphPointingRecognition(nn.Module):
                         self.__dict__["_loss_funcs"] = loss_funcs
                         self.__dict__["_output_channels"] = output_channels
                         self.__dict__[f"_{k}"] = v
+                        self.provided_keys.add(f"_{k}")
+                        self.provided_keys.add("_loss_funcs")
+                        self.provided_keys.add("_output_channels")
                     case _:
                         self.__dict__[f"_{k}"] = v
-                        # self.provided_keys.add(f"_{k}")
+                        self.provided_keys.add(f"_{k}")
             else:
                 invalid_params.append(k)
         if len(invalid_params) > 0:
             print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
+        # print(f"Using provided hyper-params: {self.provided_keys}")
 
     def __init__(self, output_class_sizes, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
@@ -193,14 +203,16 @@ class GraphPointingRecognition(nn.Module):
     def build_network(self, hyperparams = None):
         if hyperparams is not None:
             self.from_hyperparams(**hyperparams)
+        print(f"Building from hyper-params: {self.provided_keys}")
         
-        self.stgcn = STGCN(hidden=self._hidden_size)
+        hidden_size = self.__dict__["_hidden_size"]
+        self.stgcn = STGCN(hidden=hidden_size)
         # dilation_size = self._dilation_base ** i
         dilation_size = 1
         padding = (self._kernel_size-1) # * dilation_size
-        self.tcn   = TCNBlockLayer(self._input_size, self._hidden_size, self._kernel_size, stride=1, dilation=dilation_size,
+        self.tcn   = TCNBlockLayer(self._input_size, hidden_size, self._kernel_size, stride=1, dilation=dilation_size,
                                      padding=padding, dropout=self.dropout, device=self.device)
-        self.fusion = STGCNTCNFusionHead(self._hidden_size, self._hidden_size, self._output_channels, self._predicted_frames)
+        self.fusion = STGCNTCNFusionHead(hidden_size, hidden_size, self._output_channels, self._predicted_frames)
 
         self.edge_index = torch.tensor([
             [self._joint_indices[a], self._joint_indicesJOINT_INDEX[b]] for a, b in self._edges
@@ -209,7 +221,7 @@ class GraphPointingRecognition(nn.Module):
         self.optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
         self._built = True
 
-    def forward(self, X):
+    def forward(self, X, seq_lengths=None):
         assert self._built
 
         pose = extract_pose_tensor(X, self._feature_indices, len(self._joints))
