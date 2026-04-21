@@ -23,6 +23,7 @@ from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 ### Model
 import torch
 import torch.nn as nn
+from torch_geometric.nn import GCNConv
 from torch.nn.utils import clip_grad_norm_
 # from torch.autograd import set_detect_anomaly
 import torch.nn.functional as F
@@ -365,6 +366,86 @@ class TCNBlockLayer(nn.Module):
             # print(f"Block TCN Tensor shape: {x.shape}")
             out = (second_conv.unsqueeze(2)).squeeze(2)
             return out, None
+
+# ST-GCN
+def extract_pose_tensor(X, feature_indices, num_joints):
+    """
+    X: [B, T, F]
+    return: [B, T, J, 3]
+    """
+    B, T, _ = X.shape
+    pose = X[..., feature_indices]          # [B, T, J*3]
+    pose = pose.view(B, T, num_joints, 3)
+    return pose
+
+class SpatialGCN(nn.Module):
+    def __init__(self, in_ch, out_ch):
+        super().__init__()
+        self.gcn = GCNConv(in_ch, out_ch)
+        self.bn = nn.BatchNorm1d(out_ch)
+
+    def forward(self, x, edge_index):
+        x = self.gcn(x, edge_index)
+        x = self.bn(x)
+        return torch.relu(x)
+    
+class STGCN(nn.Module):
+    def __init__(self, in_ch=3, hidden=64):
+        super().__init__()
+
+        self.gcn1 = SpatialGCN(in_ch, hidden)
+        self.gcn2 = SpatialGCN(hidden, hidden)
+
+        self.tcn = nn.Conv2d(
+            hidden, hidden,
+            kernel_size=(3, 1),
+            padding=(1, 0)
+        )
+
+    def forward(self, pose, edge_index):
+        """
+        pose: [B, T, J, 3]
+        return: [B, T, hidden]
+        """
+        B, T, J, _ = pose.shape
+
+        # Flatten batch*time for spatial GCN
+        x = pose.reshape(B*T*J, -1)
+
+        x = self.gcn1(x, edge_index)
+        x = self.gcn2(x, edge_index)
+
+        # [B, T, J, C]
+        x = x.view(B, T, J, -1)
+
+        # Temporal conv
+        x = x.permute(0, 3, 1, 2)      # [B, C, T, J]
+        x = self.tcn(x)
+        x = x.permute(0, 2, 3, 1)      # [B, T, J, C]
+
+        # Pool joints
+        return x.mean(dim=2)
+    
+class STGCNTCNFusionHead(nn.Module):
+    def __init__(self, skel_dim, bio_dim, num_classes, predicted_frames=-1):
+        super().__init__()
+        self.predicted_frames = predicted_frames
+        self.head = nn.Sequential(
+            nn.Linear(skel_dim + bio_dim, 128),
+            nn.ReLU(),
+            nn.Linear(128, num_classes)
+        )
+
+    def forward(self, h_skel, h_bio):
+        """
+        h_*: [B, T, C]
+        """
+        h = torch.cat([h_skel, h_bio], dim=-1)
+
+        if self.predicted_frames > 0:
+            h = h[:, -self.predicted_frames:]
+
+        return self.head(h)       # [B, T', num_classes]
 
 ### Training
 ## Training Util

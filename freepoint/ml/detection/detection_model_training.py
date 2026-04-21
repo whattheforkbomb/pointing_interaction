@@ -23,7 +23,7 @@ from pathlib import Path
 from collections import OrderedDict
 import numpy as np
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
-from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch, ModelKeys
+from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch, ModelKeys, STGCN, STGCNTCNFusionHead, extract_pose_tensor
 
 ## Torch ML
 ### Model
@@ -55,8 +55,7 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         # print(f"Extracted class data: {output_group.shape}")
         if class_size == 1:
             output_group = output_group.ravel() # remove output dim, as should only be 1D array
-        # if class_size == 5:
-        #     print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes - Extracted class data: {output_group.shape} - unpacked_labels shape: {unpacked_labels[:, i].shape}")
+
         i_loss = loss_funcs[i](output_group, unpacked_labels[:, i] if class_size == 1 else unpacked_labels[:, i].long()) # should already be a long?
         if total_loss is None:
             total_loss = i_loss
@@ -78,6 +77,147 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
 
     return total_loss
 
+# ---- Skeleton / pose features ----
+# Due to the torso being omitted, we add edges to the head, as these are expressed relative to the torso
+UPPER_BODY_SKELETON_EDGES = [
+    ("HEAD", "CYCLOPS"),
+    ("HEAD", "CHIN"),
+    ("HEAD", "LEFT_SHOULDER"),
+    ("LEFT_SHOULDER", "LEFT_ELBOW"),
+    ("LEFT_ELBOW", "LEFT_HAND"),
+    ("LEFT_HAND", "LEFT_INDEX_BASE"),
+    ("LEFT_INDEX_BASE", "LEFT_INDEX_TIP"),
+    ("LEFT_HAND", "LEFT_PINKY_BASE"),
+    ("LEFT_PINKY_BASE", "LEFT_PINKY_TIP"),
+    ("HEAD", "RIGHT_SHOULDER"),
+    ("RIGHT_SHOULDER", "RIGHT_ELBOW"),
+    ("RIGHT_ELBOW", "RIGHT_HAND"),
+    ("RIGHT_HAND", "RIGHT_INDEX_BASE"),
+    ("RIGHT_INDEX_BASE", "RIGHT_INDEX_TIP"),
+    ("RIGHT_HAND", "RIGHT_PINKY_BASE"),
+    ("RIGHT_PINKY_BASE", "RIGHT_PINKY_TIP"),
+    ("HEAD", "PELVIS"),
+]
+UPPER_BODY_SKELETON_JOINTS = reduce(lambda acc, edge: acc | set(edge), UPPER_BODY_SKELETON_EDGES, set())
+
+class GraphPointingRecognition(nn.Module):
+    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "hidden_size" "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_channels", "output_class_sizes", "residual_blocks", "one_by_one_conv", "learning_rate"])
+
+    @staticmethod
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):    
+        window_lengths = np.linspace(50//sample_rate, 300//sample_rate, num=3, dtype=int) # pick between 0.5 - 3s for window size
+        prediction_lengths = lambda win_len: [win_len, win_len//2, 1][stats.randint(0, 3).rvs()] # whole, half frames, last frame
+        return [
+            # parameter - ((sample_ranges), num_samples)
+            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
+            ("window_size", lambda hp, win_lens=window_lengths: int(win_lens[stats.randint(0, len(win_lens)).rvs()])),
+            ("predicted_frames", lambda hp, pl=prediction_lengths: int(pl(hp["window_size"]))), # this is dependent on the window size...
+            ("hidden_size", lambda hp: 2**(stats.randint(4,8).rvs())),
+            ("depth", lambda hp: stats.randint(2, 5).rvs()),
+            ("channel_base", lambda hp: 2**(stats.randint(6,9).rvs())),
+            ("kernel_size", lambda hp: stats.randint(6, 24).rvs()),
+            # ("dilation_base", lambda hp: stats.randint(2, 4).rvs()),
+            ("learning_rate", lambda hp: learning_rate)
+        ]
+    
+    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+        return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
+
+    @property
+    def packed(self):
+        return True
+    
+    @property
+    def built(self):
+        return self._built
+    
+    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
+        return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func)
+    
+    def from_hyperparams(self, **hyperparams):
+        self._built = False
+        self.optimiser = None
+        invalid_params = []
+        for k, v in hyperparams.items():
+            if k in LSTMPointingRecognition._ALLOWED_KEYS:
+                match k:
+                    case "input_features":
+                        self.__dict__["_input_size"] = len(v)
+                        # Need to identify the joints from the input features and define their indices and construct the edges map
+                        provided_joints = v.intersection(UPPER_BODY_SKELETON_JOINTS)
+                        self.__dict__["_joints"] = provided_joints
+                        self.__dict__["_edges"] = [edge for edge in UPPER_BODY_SKELETON_JOINTS if edge[0] in provided_joints and edge[1] in provided_joints]
+                        # For each joint, which indices in the flat F dimension correspond to xyz
+                        feature_indices = {
+                            joint: [0+(3*i), 1+(3*i), 2+(3*i)] for i, joint in enumerate(v) if joint in provided_joints
+                        }
+                        # Flattened pose indices, in joint order
+                        self.__dict__["_feature_indices"] = [
+                            idx
+                            for j in provided_joints
+                            for idx in feature_indices[j]
+                        ]
+                        self.__dict__["_joint_indices"] = {j: i for i, j in enumerate([x for x in v if x in provided_joints])}
+                        # indices for non-joint data (angles, acceleration, distances, etc)
+                        self.__dict__["_bio_feature_indices"] = [i for i, joint in enumerate(v) if joint not in provided_joints]
+                    case "output_class_sizes":
+                        loss_funcs = []
+                        output_channels = 0
+                        for class_count, class_weights in v:
+                            output_channels = output_channels + class_count
+                            if class_count == 2:
+                                loss_funcs.append(torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
+                            else:
+                                loss_funcs.append(torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
+                        self.__dict__["_loss_funcs"] = loss_funcs
+                        self.__dict__["_output_channels"] = output_channels
+                        self.__dict__[f"_{k}"] = v
+                    case _:
+                        self.__dict__[f"_{k}"] = v
+            else:
+                invalid_params.append(k)
+        if len(invalid_params) > 0:
+            print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
+
+    def __init__(self, output_class_sizes, dropout=0.2, device="cuda", **kwargs):
+        super().__init__()
+        self.optimiser = None
+        self._built = False
+        self.name = "ST-GCN"
+        self.device = device
+        self.dropout = dropout
+        self.from_hyperparams(**({"output_class_sizes": output_class_sizes} | kwargs))
+
+    def build_network(self, hyperparams = None):
+        if hyperparams is not None:
+            self.from_hyperparams(**hyperparams)
+        
+        self.stgcn = STGCN(hidden=self._hidden_size)
+        # dilation_size = self._dilation_base ** i
+        dilation_size = 1
+        padding = (self._kernel_size-1) # * dilation_size
+        self.tcn   = TCNBlockLayer(self._input_size, self._hidden_size, self._kernel_size, stride=1, dilation=dilation_size,
+                                     padding=padding, dropout=self.dropout, device=self.device)
+        self.fusion = STGCNTCNFusionHead(self._hidden_size, self._hidden_size, self._output_channels, self._predicted_frames)
+
+        self.edge_index = torch.tensor([
+            [self._joint_indices[a], self._joint_indicesJOINT_INDEX[b]] for a, b in self._edges
+        ], device=self.device).T
+
+        self.optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
+        self._built = True
+
+    def forward(self, X):
+        assert self._built
+
+        pose = extract_pose_tensor(X, self._feature_indices, len(self._joints))
+        bio  = X[..., self._bio_feature_indices]
+
+        h_skel = self.stgcn(pose, self.edge_index)
+        h_bio  = self.tcn(bio)
+
+        return self.fusion(h_skel, h_bio)
+
 class LSTMPointingRecognition(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_class_sizes", "learning_rate"])
 
@@ -86,7 +226,6 @@ class LSTMPointingRecognition(nn.Module):
         return [
             # parameter - ((sample_ranges), num_samples)
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
-            # "hidden_size": sorted(prng.choice(np.arange(8, 64, dtype=int), size=8, replace=False).tolist(), reverse=True),
             ("hidden_size", lambda hp: 2**(stats.randint(3,8).rvs())),
             ("lstm_layers", lambda hp: stats.randint(1, 4).rvs()),
             ("fcn_layers", lambda hp: stats.randint(2, 8).rvs()),
@@ -116,7 +255,6 @@ class LSTMPointingRecognition(nn.Module):
                         self.__dict__["_input_size"] = len(v)
                     case "output_class_sizes":
                  
-                        # TODO: Double check the weights used
                         loss_funcs = []
                         output_channels = 0
                         for class_count, class_weights in v:
@@ -343,8 +481,6 @@ class TCNPointingRecognition(nn.Module):
         res = self.decoder(predicted)
         # print(f"Model Output Tensor shape: {res.shape}")
         return res.transpose(1,2)
-    
-
 
 ####  Data loading and reporting  ####
 def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, confusion_matrix):
@@ -580,6 +716,8 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             model = LSTMPointingRecognition(output_class_sizes)
         case "TCN":
             model = TCNPointingRecognition(output_class_sizes)
+        case "STGCN":
+            model = GraphPointingRecognition(output_class_sizes)
     
     confusion_matrix = []
     
@@ -777,6 +915,7 @@ def process_args():
     parser.add_argument("--learning_rate",                  type=float,nargs="?",   help="Learning rate for model training",                default=0.01)
     parser.add_argument("--lstm",                                                   help="Use LSTM network",                                default=False, action='store_const', const=True)
     parser.add_argument("--tcn",                                                    help="Use TCN network",                                 default=False, action='store_const', const=True)
+    parser.add_argument("--stgcn",                                                  help="Use STGCN network",                                 default=False, action='store_const', const=True)
     parser.add_argument("--resume",                                                 help="Pick-up from last run model",                     default=False, action='store_const', const=True)
     parser.add_argument("--checkpoint",                     type=Path, nargs="?",   help="Pick-up from a specific checkpoint",              default=None),
     parser.add_argument("--eval_only",                                              help="Load model provided with --checkpoint without continuing training and evaluate it.", default=False, action='store_const', const=True)
@@ -831,7 +970,11 @@ def process_args():
         parser.print_help()
         exit(1)
 
-    architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
+    architecture = "TCN"
+    if args.lstm:
+        architecture = "LSTM"
+    elif args.stgcn:
+        architecture = "STGCN"
     expected_trial_length = 450
 
     if checkpoint_dir is None:
