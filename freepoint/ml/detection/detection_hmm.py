@@ -513,6 +513,7 @@ parser.add_argument("-d", "--training_data_dir",        type=Path, nargs="+",   
 parser.add_argument("-i", "--input_features",           type=Path, nargs="?",   help="Paths to files containing input features",        default=None)
 parser.add_argument("-o", "--output_features",          type=Path, nargs="?",   help="Path to file containing output features",         default=None)
 parser.add_argument("-e", "--export_dir",               type=Path, nargs="?",   help="Path to directory to save checkpoints",           default=None)
+parser.add_argument("-1", "--one_handed",               default=False, action='store_const', const=True, help="Restrict data to just one handed")
 parser.add_argument("-c", "--cache_limit",              type=int,               help="Size of cache for trial data.",                   default=6000)
 # parser.add_argument("-r", "--resample",                 type=int,  nargs="?",   help="Factor with which to downsample data.",           default=None)
 args = parser.parse_args()
@@ -534,11 +535,11 @@ if args.export_dir is None or not isdir(args.export_dir):
 
 output_features = [x[0] for x in output_feature_list][0]
 output_weights = np.array([x[-1] for x in output_feature_list][0])
-output_weights = output_weights - np.min(output_weights)
-max_weight = np.max(output_weights)
-output_weights = output_weights / max_weight
-output_weights = output_weights
-output_weights = output_weights
+# output_weights = output_weights - np.min(output_weights)
+# max_weight = np.max(output_weights)
+# output_weights = output_weights / max_weight
+# output_weights = output_weights
+# output_weights = output_weights
 print(f"Loaded scaled output weights: {output_weights}")
 
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -553,20 +554,38 @@ training_data_dirs = args.training_data_dir
 cache_limit = args.cache_limit
 
 trials = PointingDatasetBuilder.__fetchtrials__(
-    training_data_dirs#, 
+    training_data_dirs,
+    restrictions=None if not args.one_handed else lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT"#, 
     # limit=1000
 )
 train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
-    trials, 0.2, 
+    trials, 0.3, 
     lambda a: a[PointingDatasetBuilder.DATASET_ID],
     lambda a: a[PointingDatasetBuilder.PARTICIPANT]
 )
 
 # Update these based on the intended IO
-POINTING_STATES = FULL_POINTING_STATES
-ID_TO_STATE = FULL_ID_TO_STATE
-OUTPUT_FEATURES = FULL_OUTPUT_FEATURES
-transition_matrix = FULL_transition_matrix
+match len(output_weights):
+    case 5:
+        POINTING_STATES = FULL_POINTING_STATES
+        ID_TO_STATE = FULL_ID_TO_STATE
+        OUTPUT_FEATURES = FULL_OUTPUT_FEATURES
+        transition_matrix = FULL_transition_matrix
+    case 3 if output_features == "POINTING_PHASE_NUMERIC":
+        POINTING_STATES = NSH_POINTING_STATES
+        ID_TO_STATE = NSH_ID_TO_STATE
+        OUTPUT_FEATURES = NSH_OUTPUT_FEATURES
+        transition_matrix = NSH_transition_matrix
+    case 3:
+        POINTING_STATES = FULL_NP_POINTING_STATES
+        ID_TO_STATE = FULL_NP_ID_TO_STATE
+        OUTPUT_FEATURES = FULL_OUTPUT_FEATURES
+        transition_matrix = FULL_NP_transition_matrix
+    case _:
+        POINTING_STATES = NP_POINTING_STATES
+        ID_TO_STATE = NP_ID_TO_STATE
+        OUTPUT_FEATURES = NP_OUTPUT_FEATURES
+        transition_matrix = NP_transition_matrix
 
 
 # input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"

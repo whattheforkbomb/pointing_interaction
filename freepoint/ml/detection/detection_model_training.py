@@ -138,8 +138,9 @@ class GraphPointingRecognition(nn.Module):
         self._built = False
         self.optimiser = None
         invalid_params = []
+        self.provided_keys = set()
         for k, v in hyperparams.items():
-            if k in LSTMPointingRecognition._ALLOWED_KEYS:
+            if k in GraphPointingRecognition._ALLOWED_KEYS:
                 match k:
                     case "input_features":
                         self.__dict__["_input_size"] = len(v)
@@ -174,6 +175,7 @@ class GraphPointingRecognition(nn.Module):
                         self.__dict__[f"_{k}"] = v
                     case _:
                         self.__dict__[f"_{k}"] = v
+                        # self.provided_keys.add(f"_{k}")
             else:
                 invalid_params.append(k)
         if len(invalid_params) > 0:
