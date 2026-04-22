@@ -379,10 +379,12 @@ def extract_pose_tensor(X, feature_indices, num_joints):
     return pose
 
 class SpatialGCN(nn.Module):
-    def __init__(self, in_ch, out_ch):
+    def __init__(self, in_ch, out_ch, device='cuda'):
         super().__init__()
+        self.device = device
         self.gcn = GCNConv(in_ch, out_ch)
-        self.bn = nn.BatchNorm1d(out_ch)
+        self.gcn.to(self.device)
+        self.bn = nn.BatchNorm1d(out_ch, device=self.device)
 
     def forward(self, x, edge_index):
         x = self.gcn(x, edge_index)
@@ -390,16 +392,17 @@ class SpatialGCN(nn.Module):
         return torch.relu(x)
     
 class STGCN(nn.Module):
-    def __init__(self, in_ch=3, hidden=64):
+    def __init__(self, in_ch=3, hidden=64, device='cuda'):
         super().__init__()
-
-        self.gcn1 = SpatialGCN(in_ch, hidden)
-        self.gcn2 = SpatialGCN(hidden, hidden)
+        self.device = device
+        self.gcn1 = SpatialGCN(in_ch, hidden, device=self.device)
+        self.gcn2 = SpatialGCN(hidden, hidden, device=self.device)
 
         self.tcn = nn.Conv2d(
             hidden, hidden,
             kernel_size=(3, 1),
-            padding=(1, 0)
+            padding=(1, 0), 
+            device=self.device
         )
 
     def forward(self, pose, edge_index):
@@ -427,13 +430,14 @@ class STGCN(nn.Module):
         return x.mean(dim=2)
     
 class STGCNTCNFusionHead(nn.Module):
-    def __init__(self, skel_dim, bio_dim, num_classes, predicted_frames=-1):
+    def __init__(self, skel_dim, bio_dim, num_classes, predicted_frames=-1, device='cuda'):
         super().__init__()
+        self.device = device
         self.predicted_frames = predicted_frames
         self.head = nn.Sequential(
-            nn.Linear(skel_dim + bio_dim, 128),
+            nn.Linear(skel_dim + bio_dim, 128, device=self.device),
             nn.ReLU(),
-            nn.Linear(128, num_classes)
+            nn.Linear(128, num_classes, device=self.device)
         )
 
     def forward(self, h_skel, h_bio):
@@ -472,7 +476,7 @@ def load_input_features(input_feature_list_paths, recurrent_model = False):
         if isfile(feature_list_path):
             with open(feature_list_path, 'r') as input_features_file:
                 for line in input_features_file:
-                    if not recurrent_model and line in ["Frame", "Time"]: # don't want time as input to non-recurrent models
+                    if not recurrent_model and ("Frame" in line or "Time" in line): # don't want time as input to non-recurrent models
                         continue
                     input_features.append(line.rstrip("\n"))
         if len(input_features) > 0:
@@ -828,6 +832,10 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
             report_func[0](None, None)
 
         # Disable gradient computation and reduce memory consumption.
+        # TODO - Trial level accuracy
+        #   We want to have an understanding of the trial-level accuracy, e.g. for a given trial, does it detect the hold-phase occurs, and how often does it incorrectly predict pointing?
+        #   The reason being, practical application would only need to evaluate the pointing direction once during the gesture, while hopefully not processing pointing when it does not occur.
+
         with torch.no_grad(), Progress() as p_bar:
             v_task = p_bar.add_task(f"    | Evaluating Model On Validation Data.", total=len(datasets[1]))
             for i, vdata in enumerate(datasets[1]):

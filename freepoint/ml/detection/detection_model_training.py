@@ -148,32 +148,41 @@ class GraphPointingRecognition(nn.Module):
                         feature_set = set(v)
                         provided_joints = set([j for j in UPPER_BODY_SKELETON_JOINTS if f"{j} X" in feature_set and f"{j} Y" in feature_set and f"{j} Z" in feature_set])
                         self.__dict__["_joints"] = provided_joints
-                        self.__dict__["_edges"] = [edge for edge in UPPER_BODY_SKELETON_JOINTS if edge[0] in provided_joints and edge[1] in provided_joints]
+                        self.__dict__["_edges"] = [edge for edge in UPPER_BODY_SKELETON_EDGES if edge[0] in provided_joints and edge[1] in provided_joints]
                         
                         # For each joint, which indices in the flat F dimension correspond to xyz
+                        joint_indices = {}
                         feature_indices = {j: [] for j in provided_joints}
+                        joint_count = 0
+                        bio_feature_indices = []
                         for idx, j in enumerate(v):
-                            joint = j.split(" ")[0]
-                            if joint in provided_joints:
+                            joint_split = j.split(" ")
+
+                            joint = joint_split[0]
+                            if len(joint_split) > 1 and joint in provided_joints and joint_split[1] in ["X", "Y", "Z"]:
                                 feature_indices[joint].append(idx)
-                        # feature_indices = {
-                        #     joint: [0+(3*i), 1+(3*i), 2+(3*i)] for i, joint in enumerate(v) if joint in provided_joints
-                        # }
+                                if joint not in joint_indices:
+                                    joint_indices[joint] = joint_count
+                                    joint_count = joint_count + 1
+                            else:
+                                bio_feature_indices.append(idx)
+                        self.__dict__["_bio_feature_indices"] = bio_feature_indices
+                        self.__dict__["_joint_indices"] = joint_indices
+
                         # Flattened pose indices, in joint order
                         self.__dict__["_feature_indices"] = [
                             idx
                             for j in provided_joints
                             for idx in feature_indices[j]
                         ]
-                        self.__dict__["_joint_indices"] = {j: i for i, j in enumerate([x for x in v if x in provided_joints])}
                         # indices for non-joint data (angles, acceleration, distances, etc)
-                        self.__dict__["_bio_feature_indices"] = [i for i, joint in enumerate(v) if joint not in provided_joints]
                         self.provided_keys.add("_input_size")
                         self.provided_keys.add("_joints")
                         self.provided_keys.add("_edges")
                         self.provided_keys.add("_feature_indices")
                         self.provided_keys.add("_joint_indices")
                         self.provided_keys.add("_bio_feature_indices")
+
                     case "output_class_sizes":
                         loss_funcs = []
                         output_channels = 0
@@ -189,9 +198,11 @@ class GraphPointingRecognition(nn.Module):
                         self.provided_keys.add(f"_{k}")
                         self.provided_keys.add("_loss_funcs")
                         self.provided_keys.add("_output_channels")
+
                     case _:
                         self.__dict__[f"_{k}"] = v
                         self.provided_keys.add(f"_{k}")
+
             else:
                 invalid_params.append(k)
         if len(invalid_params) > 0:
@@ -213,7 +224,7 @@ class GraphPointingRecognition(nn.Module):
         print(f"Building from hyper-params: {self.provided_keys}")
         
         # Take Joint features only, output to hidden layer size
-        self.stgcn = STGCN(hidden=self._hidden_size)
+        self.stgcn = STGCN(hidden=self._hidden_size, device=self.device)
 
         # dilation_size = self._dilation_base ** i
         dilation_size = 1
@@ -223,11 +234,7 @@ class GraphPointingRecognition(nn.Module):
         self.tcn   = TCNBlockLayer(bio_feature_count, self._hidden_size, self._kernel_size, stride=1, dilation=dilation_size,
                                      padding=padding, dropout=self.dropout, device=self.device)
         
-        self.fusion = STGCNTCNFusionHead(self._hidden_size, self._hidden_size, self._output_channels, self._predicted_frames)
-
-        self.edge_index = torch.tensor([
-            [self._joint_indices[a], self._joint_indicesJOINT_INDEX[b]] for a, b in self._edges
-        ], device=self.device).T
+        self.fusion = STGCNTCNFusionHead(self._hidden_size, self._hidden_size, self._output_channels, self._predicted_frames, device=self.device)
 
         print(f"ST-GCN Model")
         print(f"  | Possible Joints: {UPPER_BODY_SKELETON_JOINTS}")
@@ -239,6 +246,9 @@ class GraphPointingRecognition(nn.Module):
         print(f"  | Biomechanical Measures ({len(self._bio_feature_indices)}): {self._bio_feature_indices}")
         print(f"  | Feature Indices ({len(self._feature_indices)}): {self._feature_indices}")
         print(f"  | Edges (N={len(self._edges)}): {self._edges}")
+        self.edge_index = torch.tensor([
+            [self._joint_indices[a], self._joint_indices[b]] for a, b in self._edges
+        ], device=self.device).T
         print(f"  | Edge Index ({self.edge_index.shape}): {self.edge_index}")
 
         self.optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
@@ -248,7 +258,7 @@ class GraphPointingRecognition(nn.Module):
         assert self._built
         
         pose = extract_pose_tensor(X, self._feature_indices, len(self._joints))
-        print(f"  | Extracted Pose - {pose.shape}, expecting (B x T x J x 3)")
+        # print(f"  | Extracted Pose - {pose.shape}, expecting (B x T x J x 3)")
         bio  = X[..., self._bio_feature_indices]
 
         h_skel = self.stgcn(pose, self.edge_index)
@@ -905,6 +915,10 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     model.eval()
     average_test_loss = 1_000_000
     running_tloss = 0
+
+    # TODO - Testing as ensemble
+    # TODO - Trial level accuracy
+
     with torch.no_grad(), Progress() as p_bar:
         t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
 
