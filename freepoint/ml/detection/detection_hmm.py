@@ -588,7 +588,7 @@ match len(output_weights):
 
 
 # input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
-sample_rate = 1
+sample_rate = 5
 window_size = 150 // sample_rate
 expected_trial_length = 450
 trials = train_trials | validate_trials

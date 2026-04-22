@@ -544,11 +544,6 @@ def halving_random_parameter_search(
     def input_output_feature_sorting(samples: list, indices):# for tcns (require window input and output)
         return sorted(indices, key=lambda x: (samples[x]["input_features"], samples[x]["window_size"], samples[x]["predicted_frames"]), reverse=True)
 
-    # def input_feature_sort(sample): 
-    #     return len(sample["input_features"])
-    # def input_output_feature_sort(sample): 
-    #     return (input_feature_sort(sample), sample["window_size"], sample["predicted_frames"])
-
     # TODO: potentially adjust budget to produce dataset size and epoch count pairs, rather than just halving the dataset size
     #   We can then limit to only 25% of data, but just increase epoch count after certain point, ensuring a minimum 5% dataset count.
     def sample_hyperparameters(halving_rounds):

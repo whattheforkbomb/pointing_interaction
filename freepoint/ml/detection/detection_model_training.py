@@ -145,7 +145,8 @@ class GraphPointingRecognition(nn.Module):
                     case "input_features":
                         self.__dict__["_input_size"] = len(v)
                         # Need to identify the joints from the input features and define their indices and construct the edges map
-                        provided_joints = set(v).intersection(UPPER_BODY_SKELETON_JOINTS)
+                        feature_set = set(v)
+                        provided_joints = set([j for j in UPPER_BODY_SKELETON_JOINTS if f"{j} X" in feature_set and f"{j} Y" in feature_set and f"{j} Z" in feature_set])
                         self.__dict__["_joints"] = provided_joints
                         self.__dict__["_edges"] = [edge for edge in UPPER_BODY_SKELETON_JOINTS if edge[0] in provided_joints and edge[1] in provided_joints]
                         # For each joint, which indices in the flat F dimension correspond to xyz
@@ -205,26 +206,43 @@ class GraphPointingRecognition(nn.Module):
             self.from_hyperparams(**hyperparams)
         print(f"Building from hyper-params: {self.provided_keys}")
         
-        hidden_size = self.__dict__["_hidden_size"]
-        self.stgcn = STGCN(hidden=hidden_size)
+        # Take Joint features only, output to hidden layer size
+        self.stgcn = STGCN(hidden=self._hidden_size)
+
         # dilation_size = self._dilation_base ** i
         dilation_size = 1
         padding = (self._kernel_size-1) # * dilation_size
-        self.tcn   = TCNBlockLayer(self._input_size, hidden_size, self._kernel_size, stride=1, dilation=dilation_size,
+        bio_feature_count = len(self._bio_feature_indices)
+        # take biomechanics size 
+        self.tcn   = TCNBlockLayer(bio_feature_count, self._hidden_size, self._kernel_size, stride=1, dilation=dilation_size,
                                      padding=padding, dropout=self.dropout, device=self.device)
-        self.fusion = STGCNTCNFusionHead(hidden_size, hidden_size, self._output_channels, self._predicted_frames)
+        
+        self.fusion = STGCNTCNFusionHead(self._hidden_size, self._hidden_size, self._output_channels, self._predicted_frames)
 
         self.edge_index = torch.tensor([
             [self._joint_indices[a], self._joint_indicesJOINT_INDEX[b]] for a, b in self._edges
         ], device=self.device).T
+
+        print(f"ST-GCN Model")
+        print(f"  | Possible Joints: {UPPER_BODY_SKELETON_JOINTS}")
+        print(f"  | Model I/O       - In: (B x {self._window_size} x {self._input_size}), Out: ({self._output_channels} x {self._predicted_frames})")
+        print(f"  | STGCN I/O       - In Channel: 3, Out: {self._hidden_size}")
+        print(f"  | TCN I/O         - In Channel: {bio_feature_count}, Out: {self._hidden_size}, Padding: {padding}, kernel: {self._kernel_size}")
+        print(f"  | Fusion Head I/O - In Channel: ({self._hidden_size} x {self._hidden_size}), Out: ({self._output_channels} x {self._predicted_frames})")
+        print(f"  | Joints (N={len(self._joints)}): {self._joints}")
+        print(f"  | Biomechanical Measures ({len(self._bio_feature_indices)}): {self._bio_feature_indices}")
+        print(f"  | Feature Indices ({len(self._feature_indices)}): {self._feature_indices}")
+        print(f"  | Edges (N={len(self._edges)}): {self._edges}")
+        print(f"  | Edge Index ({self.edge_index.shape}): {self.edge_index}")
 
         self.optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
         self._built = True
 
     def forward(self, X, seq_lengths=None):
         assert self._built
-
+        
         pose = extract_pose_tensor(X, self._feature_indices, len(self._joints))
+        print(f"  | Extracted Pose - {pose.shape}, expecting (B x T x J x 3)")
         bio  = X[..., self._bio_feature_indices]
 
         h_skel = self.stgcn(pose, self.edge_index)
