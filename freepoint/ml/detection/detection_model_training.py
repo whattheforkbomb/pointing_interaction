@@ -149,10 +149,16 @@ class GraphPointingRecognition(nn.Module):
                         provided_joints = set([j for j in UPPER_BODY_SKELETON_JOINTS if f"{j} X" in feature_set and f"{j} Y" in feature_set and f"{j} Z" in feature_set])
                         self.__dict__["_joints"] = provided_joints
                         self.__dict__["_edges"] = [edge for edge in UPPER_BODY_SKELETON_JOINTS if edge[0] in provided_joints and edge[1] in provided_joints]
+                        
                         # For each joint, which indices in the flat F dimension correspond to xyz
-                        feature_indices = {
-                            joint: [0+(3*i), 1+(3*i), 2+(3*i)] for i, joint in enumerate(v) if joint in provided_joints
-                        }
+                        feature_indices = {j: [] for j in provided_joints}
+                        for idx, j in enumerate(v):
+                            joint = j.split(" ")[0]
+                            if joint in provided_joints:
+                                feature_indices[joint].append(idx)
+                        # feature_indices = {
+                        #     joint: [0+(3*i), 1+(3*i), 2+(3*i)] for i, joint in enumerate(v) if joint in provided_joints
+                        # }
                         # Flattened pose indices, in joint order
                         self.__dict__["_feature_indices"] = [
                             idx
