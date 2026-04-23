@@ -220,7 +220,7 @@ for idx, (train, test, fields) in enumerate(cv_folds):
                 train_labels[behaviour] = {}
             
             for l_idx in range(l.shape[0]):
-                label = int(l[l_idx])
+                label = int(l[l_idx][0])
                 if label not in train_labels[behaviour]:
                     train_labels[behaviour][label] = 0
                 train_labels[behaviour][label] = train_labels[behaviour][label] + 1
@@ -238,7 +238,7 @@ for idx, (train, test, fields) in enumerate(cv_folds):
                 test_labels[behaviour] = {}
 
             for l_idx in range(l.shape[0]):
-                label = int(l[l_idx])
+                label = int(l[l_idx][0])
                 if label not in test_labels[behaviour]:
                     test_labels[behaviour][label] = 0
                 test_labels[behaviour][label] = test_labels[behaviour][label] + 1

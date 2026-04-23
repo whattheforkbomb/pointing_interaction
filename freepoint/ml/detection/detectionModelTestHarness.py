@@ -39,17 +39,19 @@ import scipy.stats as stats
 
 def process_args():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
-    parser.add_argument("--checkpoint",                     type=Path, nargs="?",   help="Pick-up from a specific checkpoint",              default=None)
+    parser.add_argument("--checkpoint", type=Path, nargs="?",   help="REQUIRED | Path to checkpoint of model to run. Model type will be inferred from the checkpoint.", default=None)
     args = parser.parse_args()
 
     checkpoint_dir = None
     checkpoint_path = None
     fetch_model_args = False
+    architecture = None
     if args.checkpoint:
         if args.checkpoint.name.endswith(".pt") or args.checkpoint.name.endswith(".pt2"):
             checkpoint_path = args.checkpoint
             checkpoint_dir = checkpoint_path.parent
             fetch_model_args = True
+            architecture = "NN"
         # elif args.checkpoint.name.endswith(".npz"): # need to determine if this is an adaboost, hmm, or other...
         else:
             args.exit(1, f"Unexpected checkpoint path provided {args.checkpoint}")
@@ -82,11 +84,15 @@ def process_args():
         parser.print_help()
         exit(1)
 
-    architecture = "TCN"
-    if args.lstm:
-        architecture = "LSTM"
-    elif args.stgcn:
-        architecture = "STGCN"
+    if architecture == "NN":
+        architecture = "TCN"
+        if args.lstm:
+            architecture = "LSTM"
+        elif args.stgcn:
+            architecture = "STGCN"
+
+    
+    
     expected_trial_length = 450
 
     if checkpoint_dir is None:
@@ -97,6 +103,17 @@ def process_args():
             args_file.write('\n'.join(sys.argv[1:]))
 
     return checkpoint_dir, args.resample, architecture, expected_trial_length, input_feature_lists, output_features, args.eval_only, checkpoint_path, args
+
+def main():
+    
+    # TODO
+    #   For a given model, evaluate accuracy metrics.
+    #   - Per-Frame Metrics (F1 Score, Precision, Recall) -- Necessary to understand how accurate the model is at classifying pointing phases
+    #   - Per Window Metrics (Any-Hit Rate vs False Positive Rate) -- While it would be good to have a model that is good per-frame
+    #       
+    
+    
+    pass
 
 if __name__ == '__main__':
     checkpoint_dir, resample, architecture, expected_trial_length, input_feature_lists, output_features, skip_training, checkpoint_path, args = process_args()
