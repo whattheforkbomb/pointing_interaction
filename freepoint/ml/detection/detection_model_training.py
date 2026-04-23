@@ -125,7 +125,7 @@ class GraphPointingRecognition(nn.Module):
 
     @property
     def packed(self):
-        return True
+        return False
     
     @property
     def built(self):
@@ -968,7 +968,7 @@ def process_args():
     parser.add_argument("--tcn",                                                    help="Use TCN network",                                 default=False, action='store_const', const=True)
     parser.add_argument("--stgcn",                                                  help="Use STGCN network",                                 default=False, action='store_const', const=True)
     parser.add_argument("--resume",                                                 help="Pick-up from last run model",                     default=False, action='store_const', const=True)
-    parser.add_argument("--checkpoint",                     type=Path, nargs="?",   help="Pick-up from a specific checkpoint",              default=None),
+    parser.add_argument("--checkpoint",                     type=Path, nargs="?",   help="Pick-up from a specific checkpoint",              default=None)
     parser.add_argument("--eval_only",                                              help="Load model provided with --checkpoint without continuing training and evaluate it.", default=False, action='store_const', const=True)
     parser.add_argument("-1", "--one_handed",               default=False, action='store_const', const=True, help="Restrict data to just one handed")
     parser.add_argument("--easy_nonpointing",               default=False, action='store_const', const=True, help="Restrict Non-Pointing Data to Easy to distinguish")

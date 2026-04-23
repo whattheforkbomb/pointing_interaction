@@ -180,7 +180,7 @@ class PointingDataset(Dataset):
 
     #     return (train_indices, validate_indices, test_indices)
 
-    def nested_leavepout_split(self, folds: int, subset_extractor: Callable[[dict[str, Any]], str], lpocv_group_extractor: Callable[[dict[str, Any]], str], stratified_truncation: None|tuple[float, Callable[[dict[str, Any]], str]] = None):
+    def nested_leavepout_split(self, folds: int, subset_extractor: Callable[[dict[str, Any]], str], lpocv_group_extractor: Callable[[dict[str, Any]], str], stratified_truncation: None|tuple[float, Callable[[dict[str, Any]], str]] = None, log_file=None):
         prng = np.random.RandomState(628318)
 
         dataset_groups = {}
@@ -190,7 +190,12 @@ class PointingDataset(Dataset):
         stratification_ratio, stratification_key_extractor = (None, None) if stratified_truncation is None else stratified_truncation
 
         if stratified_truncation is not None:
-            print(f"Will truncate data to {stratification_ratio*100:.2%}% of total size, using stratification")
+            stratification_msg = f"Will truncate data to {stratification_ratio*100:.2%}% of total size, using stratification"
+            if log_file is not None and isfile(log_file):
+                with open(log_file, 'a') as lf:
+                    lf.write(f"{stratification_msg}\n")
+            else:
+                print(stratification_msg)
 
         # TODO:
         # 1 - Identify trial groups and datasets
@@ -253,7 +258,12 @@ class PointingDataset(Dataset):
                 train_samples = []
                 for group_key in subset_grouped_samples.keys():
                     if group_key in stratification_group:
-                        print(f"     | Truncating {nested_key} - {group_key} - {subset_grouped_samples[group_key].shape[0]} by {stratification_ratio*100:.2f}%")
+                        truncation_msg = f"     | Truncating {nested_key} - {group_key} - {subset_grouped_samples[group_key].shape[0]} by {stratification_ratio*100:.2f}% - {set(stratification_group[group_key].keys())}"
+                        if log_file is not None and isfile(log_file):
+                            with open(log_file, 'a') as lf:
+                                lf.write(f"{truncation_msg}\n")
+                        else:
+                            print(truncation_msg)
                         sample_indices = []
                         for sf_key, s_indices in stratification_group[group_key].items():
                             sk_samples = prng.choice(s_indices, np.max((1, int(s_indices.shape[0]*stratification_ratio))), replace=False)
@@ -282,7 +292,12 @@ class PointingDataset(Dataset):
 
         for t, v, k in train_validate_folds:
             fold_total = t.shape[0] + v.shape[0]
-            print(f"    | LPOCV sizes - Fold: {fold_total}, Train: {t.shape[0]}, Validate: {v.shape[0]} ({(v.shape[0] / (fold_total))*100:.2f}%), Validate Groups: {len(k)} ({k})")
+            fold_msg = f"    | LPOCV sizes - Fold: {fold_total}, Train: {t.shape[0]}, Validate: {v.shape[0]} ({(v.shape[0] / (fold_total))*100:.2f}%), Validate Groups: {len(k)} ({k})"
+            if log_file is not None and isfile(log_file):
+                with open(log_file, 'a') as lf:
+                    lf.write(f"{fold_msg}\n")
+            else:
+                print(fold_msg)
 
         return train_validate_folds
 
@@ -601,6 +616,7 @@ class PointingDatasetBuilder():
             # Due to the models needing to predict different things over different regions of the data, we need to be able to restrict the data used for the model.
             ## e.g. to recognise a pointing gesture, any frame may be useful, but for predicting where one is pointing, the predicted frames can only be hold-phases, since they're the only ones with valid labels.
             # print(f"Restricting Frames to: {frame_restrictions}")
+            fallback_to_trial = False
             match frame_restrictions:
                 # limit valid windows to those that only contain the gesture frames (where the start and end of the window are between the first pointing frame and last hold frame) - possibly will be unused
                 case PointingDatasetBuilder.GESTURE_ONLY:
@@ -622,12 +638,7 @@ class PointingDatasetBuilder():
 
                     last_window_idx = np.min((last_window_idx, trial_frame_count-1))
                     last_valid_frame = np.min((last_valid_frame, trial_frame_count))
-
-                    # If the gesture is shorter than the window size, use the whole trial
-                    if step_size > 0 and step_size < length:
-                        first_window_idx = 0
-                        last_window_idx = trial_frame_count-1
-                        last_valid_frame = trial_frame_count
+                    fallback_to_trial = True
 
                 case PointingDatasetBuilder.CONTAINS_GESTURE if window_size < 1:
                     # if there is no window size try to limit the range to have no more NULL frames than 2 x pointing frames
@@ -642,18 +653,12 @@ class PointingDatasetBuilder():
                     last_window_idx = last_gesture_frame-1
                     last_valid_frame = last_gesture_frame
                     
-                
                 # limit valid windows to those that have at least one frame in the hold phase - possibly will be unused
                 case PointingDatasetBuilder.CONTAINS_HOLD if window_size > 0: 
                     first_window_idx = first_hold_frame-step_size if not_predicted_frames < 0 else first_hold_frame-not_predicted_frames
                     last_window_idx = last_gesture_frame+scaled_prediction_range-1
                     last_valid_frame = last_gesture_frame
-
-                    # If the gesture is shorter than the window size, use the whole trial
-                    if step_size > 0 and step_size < length:
-                        first_window_idx = 0
-                        last_window_idx = trial_frame_count-1
-                        last_valid_frame = trial_frame_count
+                    fallback_to_trial = True
 
                 # limit valid windows to those which have the predicted frames all in the hold phase
                 case PointingDatasetBuilder.PREDICT_HOLD:
@@ -708,6 +713,13 @@ class PointingDatasetBuilder():
             # if there is no window, we want to tke as many frames as we can from the trial, based on the resample rate.
             if step_size < 0:
                 step_size = trial_frame_count // resample
+
+            # If the gesture is shorter than the window size, use the whole trial
+            if step_size > 0 and step_size < length and fallback_to_trial:
+                first_window_idx = 0
+                last_window_idx = trial_frame_count-1
+                last_valid_frame = trial_frame_count-1
+            sample_range = np.arange(first_window_idx, last_window_idx)
 
             # if the window length exceeds the valid frames
             if step_size > sample_range.shape[0]:

@@ -643,7 +643,8 @@ def halving_random_parameter_search(
                 3, 
                 lambda a: a[PointingDatasetBuilder.DATASET_ID],
                 lambda a: a[PointingDatasetBuilder.PARTICIPANT],
-                (dataset_limit, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1])
+                (dataset_limit, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]),
+                log_file=f"{dataset_builder_log_file}-{halving_iteration}-{hpg_idx}.tsv"
             )
 
             cv_losses = []

@@ -589,18 +589,18 @@ match len(output_weights):
 
 # input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
 sample_rate = 5
-window_size = 150 // sample_rate
+window_size = 300 // sample_rate
 expected_trial_length = 450
 trials = train_trials | validate_trials
 train_dataset_builder = PointingDatasetBuilder(
     training_data_dirs, 
     data_cache,
     lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, OUTPUT_FEATURES, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
-    lambda df, trial_key: get_features(df, input_features, OUTPUT_FEATURES, window_size, -1, sample_rate), 
+    lambda df, trial_key: get_features(df, input_features, OUTPUT_FEATURES, None, -1, sample_rate), 
     -1, 
     window_size,
     cache_limit,
-    frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+    frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
     sample_rate=sample_rate,
     trials=trials
 )
@@ -637,7 +637,7 @@ test_dataset_builder = PointingDatasetBuilder(
     -1, 
     window_size,
     cache_limit,
-    frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+    frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
     sample_rate=sample_rate,
     trials=test_trials
 )

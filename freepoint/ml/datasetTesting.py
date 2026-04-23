@@ -138,7 +138,7 @@ train_dataset_builder = PointingDatasetBuilder(
     8000,
     allow_padded_trials=False,
     frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
-    sample_rate=1,
+    sample_rate=resample,
     trials=train_trials
 )
 with Progress() as p_bar:
@@ -146,7 +146,6 @@ with Progress() as p_bar:
 
 full_len = len(train_dataset)
 print(f"\nLoaded Dataset Trials: {full_len}")
-
 
 dataset_truncation = 0.3
 expected_trimmed_dataset_len = int(full_len * dataset_truncation)
@@ -193,8 +192,8 @@ print('\n###############################\n')
 cv_folds = train_dataset.nested_leavepout_split(
     3, 
     nesting_extractor,
-    lnocv_extractor,
-    (dataset_truncation, behaviour_extractor)
+    lnocv_extractor #,
+    # (dataset_truncation, behaviour_extractor)
 )
 print("Trials for each fold:")
 for idx, (train, test, fields) in enumerate(cv_folds):
@@ -216,12 +215,15 @@ for idx, (train, test, fields) in enumerate(cv_folds):
 
         for t in train:
             f, l, s, annotations = train_dataset[t]
-            unique = np.unique_counts(l)
-            for i in range(unique.values.shape[0]):
-                label = unique.values[i]
-                if label not in train_labels:
-                    train_labels[label] = 0
-                train_labels[label] = train_labels[label] + unique.counts[i]
+            behaviour = annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
+            if behaviour not in train_labels:
+                train_labels[behaviour] = {}
+            
+            for l_idx in range(l.shape[0]):
+                label = int(l[l_idx])
+                if label not in train_labels[behaviour]:
+                    train_labels[behaviour][label] = 0
+                train_labels[behaviour][label] = train_labels[behaviour][label] + 1
         p_bar.advance(t_task)
     print(f"Training Output Label breakdown: {train_labels}")
 
@@ -231,12 +233,15 @@ for idx, (train, test, fields) in enumerate(cv_folds):
 
         for t in test:
             f, l, s, annotations = train_dataset[t]
-            unique = np.unique_counts(l)
-            for i in range(unique.values):
-                label = unique.values[i]
-                if label not in test_labels:
-                    test_labels[label] = 0
-                test_labels[label] = test_labels[label] + unique.counts[i]
+            behaviour = annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
+            if behaviour not in test_labels:
+                test_labels[behaviour] = {}
+
+            for l_idx in range(l.shape[0]):
+                label = int(l[l_idx])
+                if label not in test_labels[behaviour]:
+                    test_labels[behaviour][label] = 0
+                test_labels[behaviour][label] = test_labels[behaviour][label] + 1
         p_bar.advance(t_task)
     print(f"Validation Output Label breakdown: {test_labels}")
 
