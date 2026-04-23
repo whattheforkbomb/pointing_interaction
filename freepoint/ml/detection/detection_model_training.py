@@ -60,7 +60,7 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         if total_loss is None:
             total_loss = i_loss
         else:
-            total_loss = i_loss 
+            total_loss = total_loss + i_loss
         output_start = output_end
         
         if reporting_func is not None:

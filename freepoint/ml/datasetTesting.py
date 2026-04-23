@@ -16,9 +16,6 @@ import pandas as pd
 # util
 from rich.progress import Progress
 
-# dataset
-import torch.nn as nn
-
 def get_features(dataframe, in_features, out_features, expected_sequence_length, predicted_frames = -1, cadence=1, log=None):
     # shape_logs = []
     # # filtered_dataframe = dataframe
@@ -91,9 +88,9 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length)
 
 training_data_dirs = [
-    "E:/PhD/interaction_study_data/NewPointingData/AUGMENTED",
-    "E:/PhD/interaction_study_data/OldPointingData/AUGMENTED",
-    "E:/PhD/interaction_study_data/NonPointingData/AUGMENTED",
+    "G:/PhD/interaction_study_data/NewPointingData/AUGMENTED",
+    "G:/PhD/interaction_study_data/OldPointingData/AUGMENTED",
+    "G:/PhD/interaction_study_data/NonPointingData/AUGMENTED",
 ]
 # Load Trials - limited to right handed trials
 trials = PointingDatasetBuilder.__fetchtrials__(
@@ -115,9 +112,9 @@ print(f"Training trials, after Participant Exclusion: {len(train_trials)}, Trial
 print('\n###############################\n')
 
 train_trials = train_trials | validate_trials
-input_feature_lists = load_input_features(["D:/RECOGNITION_FEATURES/fingerless_noCyclops-input"], False)
+input_feature_lists = load_input_features(["G:/PhD/interaction_study_data/fingerless_noCyclops-input"], False)
 input_features = input_feature_lists[0]
-output_feature_list = load_output_features("D:/RECOGNITION_FEATURES/phase_oneHanded-output.txt", classification=True)
+output_feature_list = load_output_features("G:/PhD/interaction_study_data/phase_oneHanded-output.txt", classification=True)
 output_features = [x[0] for x in output_feature_list]
 # print(input_features, output_features)
 expected_length = 450
@@ -188,6 +185,9 @@ print(f"\nExcluded breakdown:\n{dataset_excluded_breakdown_ppstr}")
 
 print('\n###############################\n')
 
+random_state_seed = 628318
+prng = np.random.RandomState(random_state_seed)
+
 # get LNOCV folds
 cv_folds = train_dataset.nested_leavepout_split(
     3, 
@@ -209,6 +209,7 @@ for idx, (train, test, fields) in enumerate(cv_folds):
     # print(f"Training\n{training_behaviours}")
     # print(f"Testing\n{testing_behaviours}")
 
+    train_rand = None
     train_labels = {}
     with Progress() as p_bar:
         t_task = p_bar.add_task("Checking Ratio of training trial labels")
@@ -219,6 +220,11 @@ for idx, (train, test, fields) in enumerate(cv_folds):
             if behaviour not in train_labels:
                 train_labels[behaviour] = {}
             
+            if train_rand is None and behaviour in ["HIPFIRE", "OUTSTRETCHED", "PROXIMAL"]:
+                print("Random train pointing sample")
+                print(l.shape, annotations)
+                print(l)
+            
             for l_idx in range(l.shape[0]):
                 label = int(l[l_idx][0])
                 if label not in train_labels[behaviour]:
@@ -226,6 +232,12 @@ for idx, (train, test, fields) in enumerate(cv_folds):
                 train_labels[behaviour][label] = train_labels[behaviour][label] + 1
         p_bar.advance(t_task)
     print(f"Training Output Label breakdown: {train_labels}")
+    train_rand = prng.randint(0, len(t))
+    f, l, s, annotations = train_dataset[train_rand]
+    print("Random train sample")
+    print(l.shape, annotations)
+    print(l)
+
 
     test_labels = {}
     with Progress() as p_bar:
