@@ -188,7 +188,9 @@ class PointingDataset(Dataset):
         subset_fold_sizes = {}
         sample_indices = np.array(range(len(self.data)))
         stratification_ratio, stratification_key_extractor = (None, None) if stratified_truncation is None else stratified_truncation
-        stratifiedSplit = None if stratification_ratio is None else StratifiedShuffleSplit(1, test_size=stratification_ratio, random_state=prng)
+
+        if stratified_truncation is not None:
+            print(f"Will truncate data to {stratification_ratio*100:.2%}% of total size, using stratification")
 
         # TODO:
         # 1 - Identify trial groups and datasets
@@ -210,22 +212,28 @@ class PointingDataset(Dataset):
             dataset_groups[subset_key][group_key] = dataset_groups[subset_key].get(group_key, []) + [sample_idx]
             subset_fold_sizes[subset_key].add(group_key)
             if subset_key in stratification_groups:
-                stratification_groups[subset_key][group_key] = stratification_groups[subset_key].get(group_key, []) + [stratification_key_extractor(sample_annotations)]
+                if group_key not in stratification_groups[subset_key]:
+                    stratification_groups[subset_key][group_key] = {}
+                sk = stratification_key_extractor(sample_annotations)
+                stratification_groups[subset_key][group_key][sk] = stratification_groups[subset_key][group_key].get(sk, []) + [sample_idx]
         
         subset_fold_sizes = {
             k: (len(v) // folds, sorted(list(v))) for k, v in subset_fold_sizes.items()
         }
         train_validate_folds = [
-            (None, None, []) for _ in range(folds)
+            None for _ in range(folds)
         ]
 
         # For each subset, infer the folds
         for nested_key, subset_grouped_samples in dataset_groups.items():
             fold_len, remaining_subset_keys = subset_fold_sizes[nested_key]
-            stratification_group = stratification_groups.get(subset_key, {})
+            stratification_group = stratification_groups.get(nested_key, {})
 
             for g in subset_grouped_samples.keys():
                 subset_grouped_samples[g] = np.array(subset_grouped_samples[g])
+                if g in stratification_group:
+                    for sk in stratification_group[g].keys():
+                        stratification_group[g][sk] = np.array(stratification_group[g][sk])
 
             # for each fold, select a unique number of groups
             for fold_idx in range(folds):
@@ -245,9 +253,12 @@ class PointingDataset(Dataset):
                 train_samples = []
                 for group_key in subset_grouped_samples.keys():
                     if group_key in stratification_group:
-                        stratified_samples = stratifiedSplit.split(subset_grouped_samples[group_key], stratification_group[group_key])
-                        _, stratified_sample_indices = next(stratified_samples)
-                        sample_indices = subset_grouped_samples[group_key][stratified_sample_indices]
+                        print(f"     | Truncating {nested_key} - {group_key} - {subset_grouped_samples[group_key].shape[0]} by {stratification_ratio*100:.2f}%")
+                        sample_indices = []
+                        for sf_key, s_indices in stratification_group[group_key].items():
+                            sk_samples = prng.choice(s_indices, np.max((1, int(s_indices.shape[0]*stratification_ratio))), replace=False)
+                            sample_indices.append(sk_samples)
+                        sample_indices = np.concatenate(sample_indices)
                     else:
                         sample_indices = subset_grouped_samples[group_key]
 
@@ -260,18 +271,14 @@ class PointingDataset(Dataset):
                 train_samples    = np.concatenate(train_samples)
                 validate_samples = np.concatenate(validate_samples)
 
-                if train_validate_folds[fold_idx][0] is None:
-                    train_validate_folds[fold_idx][0] = train_samples
+                if train_validate_folds[fold_idx] is None:
+                    train_validate_folds[fold_idx] = (train_samples, validate_samples, list(fold_validation_keys))
                 else:
-                    train_validate_folds[fold_idx][0] = np.concatenate([train_validate_folds[fold_idx][0], train_samples])
-                    
-                if train_validate_folds[fold_idx][1] is None:
-                    train_validate_folds[fold_idx][1] = validate_samples
-                else:
-                    train_validate_folds[fold_idx][1] = np.concatenate([train_validate_folds[fold_idx][1], validate_samples])
-                
-                for key in fold_validation_keys:
-                    train_validate_folds[fold_idx][2].extend(key)
+                    train_validate_folds[fold_idx] = (
+                        np.concatenate([train_validate_folds[fold_idx][0], train_samples]),
+                        np.concatenate([train_validate_folds[fold_idx][1], validate_samples]),
+                        train_validate_folds[fold_idx][2] + list(fold_validation_keys)
+                    )
 
         for t, v, k in train_validate_folds:
             fold_total = t.shape[0] + v.shape[0]
@@ -285,7 +292,7 @@ class PointingDataset(Dataset):
         For typical Leave One Out Cross Validation you need to provide some aspect of the data you wish to exclude from training, such as a participant, target, condition, etc... We are training a model on data across 3 different datasets. If we were to remove targets or participants alone, we could unbalance the data in the training and validation sets, but explicitly intending to do so, e.g. removing participants only from one study.
         This function looks to allow for leave one/n out fold creation, but ensuring the same aspect/s is removed for each dataset (e.g. 1 participant from each dataset).
     '''
-    def nested_lnocv_split_dataset(self, folds: int, nesting_extractor: Callable[[dict[str, Any]], str], lnocv_field_extractor: Callable[[dict[str, Any]], str], stratified_truncation: None|tuple[float, Callable[dict[str, Any], str]] = None):
+    def nested_lnocv_split_dataset(self, folds: int, nesting_extractor: Callable[[dict[str, Any]], str], lnocv_field_extractor: Callable[[dict[str, Any]], str], stratified_truncation: None|tuple[float, Callable[[dict[str, Any]], str]] = None):
         prng = np.random.RandomState(628318)
 
         dataset_groups = {}
@@ -609,12 +616,18 @@ class PointingDatasetBuilder():
                     
                     if scaled_prediction_range < 1:
                         first_window_idx = first_pointing_frame-step_size
-                        last_window_idx = last_gesture_frame+step_size-1
-                        last_valid_frame = last_gesture_frame+step_size
+                        last_window_idx = last_gesture_frame+scaled_prediction_range-1
+                        last_valid_frame = last_gesture_frame+scaled_prediction_range
                         first_window_idx = np.max((first_window_idx, 0))
 
                     last_window_idx = np.min((last_window_idx, trial_frame_count-1))
                     last_valid_frame = np.min((last_valid_frame, trial_frame_count))
+
+                    # If the gesture is shorter than the window size, use the whole trial
+                    if step_size > 0 and step_size < length:
+                        first_window_idx = 0
+                        last_window_idx = trial_frame_count-1
+                        last_valid_frame = trial_frame_count
 
                 case PointingDatasetBuilder.CONTAINS_GESTURE if window_size < 1:
                     # if there is no window size try to limit the range to have no more NULL frames than 2 x pointing frames
@@ -628,12 +641,19 @@ class PointingDatasetBuilder():
                     first_window_idx = first_hold_frame
                     last_window_idx = last_gesture_frame-1
                     last_valid_frame = last_gesture_frame
+                    
                 
                 # limit valid windows to those that have at least one frame in the hold phase - possibly will be unused
                 case PointingDatasetBuilder.CONTAINS_HOLD if window_size > 0: 
                     first_window_idx = first_hold_frame-step_size if not_predicted_frames < 0 else first_hold_frame-not_predicted_frames
                     last_window_idx = last_gesture_frame+scaled_prediction_range-1
                     last_valid_frame = last_gesture_frame
+
+                    # If the gesture is shorter than the window size, use the whole trial
+                    if step_size > 0 and step_size < length:
+                        first_window_idx = 0
+                        last_window_idx = trial_frame_count-1
+                        last_valid_frame = trial_frame_count
 
                 # limit valid windows to those which have the predicted frames all in the hold phase
                 case PointingDatasetBuilder.PREDICT_HOLD:
@@ -663,6 +683,7 @@ class PointingDatasetBuilder():
                 last_window_idx = trial_frame_count-1
             
             length = (last_window_idx - first_window_idx)
+
             sample_range = np.arange(first_window_idx, last_window_idx)
 
             # if we aren't generating windows or resampling, skip generating sliding windows
@@ -688,10 +709,16 @@ class PointingDatasetBuilder():
             if step_size < 0:
                 step_size = trial_frame_count // resample
 
-            # trim the step size (length of generated windows) if the window length exceeds the valid frames, will pad (tailing) on feature extraction.
+            # if the window length exceeds the valid frames
             if step_size > sample_range.shape[0]:
-                warnings.append(f"{trial_key} - Truncating window size ({step_size} -> {length}) as not enough valid frames for {frame_restrictions} given frame restriction")
-                step_size = sample_range.shape[0]
+                # truncate the window if we will perform tailing padding
+                if allow_padded_trials:
+                    warnings.append(f"{trial_key} - Truncating window size ({step_size} -> {length}) as not enough valid frames for {frame_restrictions} given frame restriction")
+                    step_size = sample_range.shape[0]
+                # Skip trial if we do not enable padding
+                else:
+                    errors.append(f"{trial_key} - Trial does not contain enough data ({length}) for the given window size ({step_size})")
+                    return (None, 1, trial_key, raw_df, errors, warnings)
             
             if sample_range.shape[0] < 1:
                 errors.append(f"{trial_key} - Failed to generate a sample range from which to generate windows (no valid frames) - {first_window_idx} - {last_window_idx}")
@@ -707,6 +734,7 @@ class PointingDatasetBuilder():
                 for j in range(resampled_windows.shape[0]):
                     # take window
                     sw = resampled_windows[j]
+                    window_len = sw.shape[0]
                     # we might generate windows that need padding (tailing), as such, we should ensure we trim them to a valid range.
                     sw = sw[sw[:]<last_valid_frame]
                     # we may have dropped NaN frames (either throughout the trial or frames that could not be filled), in which case we need to remove any indices that have been dropped
@@ -715,9 +743,13 @@ class PointingDatasetBuilder():
                     #     print(valid_indices, sw[:]<last_valid_frame, sw.shape[0], sw, df.index)
                     sw = sw[valid_indices]
                     generated_windows = generated_windows + 1
+                    sw_len = sw.shape[0]
                     if sw.shape[0] > 0:
-                        if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
-                            sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
+                        if sw_len == window_len or allow_padded_trials:
+                            if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
+                                sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
+                        else:
+                            warnings.append(f"{trial_key} - Sliding window is missing frames (Expect {window_len}, got {sw_len}) - sample: {j}, length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}, last valid frame: {last_valid_frame}")
                     else:
                         warnings.append(f"{trial_key} - Failed to generate sliding window - sample: {j}, length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}, last valid frame: {last_valid_frame}")
             

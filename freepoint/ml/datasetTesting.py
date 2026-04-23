@@ -121,6 +121,9 @@ output_feature_list = load_output_features("D:/RECOGNITION_FEATURES/phase_oneHan
 output_features = [x[0] for x in output_feature_list]
 # print(input_features, output_features)
 expected_length = 450
+resample = 5
+window_size = 300 // resample
+predicted = 10
 nan_strategy = lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_length, log=None, phase_frame_indices=phase_frame_indices)
 # exit()
 # Build dataset from training trials
@@ -129,9 +132,9 @@ train_dataset_builder = PointingDatasetBuilder(
     training_data_dirs,
     data_cache,
     nan_strategy,
-    lambda df, trial_key: get_features(df, input_features, output_features, None, -1, cadence=1, log=None), 
-    -1, 
-    -1, 
+    lambda df, trial_key: get_features(df, input_features, output_features, None, predicted, cadence=resample, log=None), 
+    predicted, 
+    window_size, 
     8000,
     allow_padded_trials=False,
     frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
@@ -145,7 +148,7 @@ full_len = len(train_dataset)
 print(f"\nLoaded Dataset Trials: {full_len}")
 
 
-dataset_truncation = 0.1
+dataset_truncation = 0.3
 expected_trimmed_dataset_len = int(full_len * dataset_truncation)
 
 nesting_extractor = lambda a: a[PointingDatasetBuilder.DATASET_ID]
@@ -214,7 +217,7 @@ for idx, (train, test, fields) in enumerate(cv_folds):
         for t in train:
             f, l, s, annotations = train_dataset[t]
             unique = np.unique_counts(l)
-            for i in range(unique.values):
+            for i in range(unique.values.shape[0]):
                 label = unique.values[i]
                 if label not in train_labels:
                     train_labels[label] = 0
