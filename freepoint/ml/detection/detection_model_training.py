@@ -259,12 +259,13 @@ class GraphPointingRecognition(nn.Module):
         
         pose = extract_pose_tensor(X, self._feature_indices, len(self._joints))
         # print(f"  | Extracted Pose - {pose.shape}, expecting (B x T x J x 3)")
-        bio  = X[..., self._bio_feature_indices]
-
         h_skel = self.stgcn(pose, self.edge_index)
-        h_bio  = self.tcn(bio)
 
-        return self.fusion(h_skel, h_bio)
+        bio  = X[..., self._bio_feature_indices]
+        bio  = bio.transpose(1,2)
+        h_bio, padding_mask  = self.tcn(bio)
+
+        return self.fusion(h_skel, h_bio.transpose(1,2))
 
 class LSTMPointingRecognition(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_class_sizes", "learning_rate"])
