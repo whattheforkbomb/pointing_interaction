@@ -5,7 +5,7 @@ sys.path.insert(1, script_root)
 
 # Custom
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
-from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, drop_nan
+from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, fill_nan
 
 # data
 import json
@@ -91,9 +91,9 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length)
 
 training_data_dirs = [
-    "D:/NewPointingData/AUGMENTED",
-    "D:/OldPointingData/AUGMENTED",
-    "D:/NonPointingData/AUGMENTED",
+    "E:/PhD/interaction_study_data/NewPointingData/AUGMENTED",
+    "E:/PhD/interaction_study_data/OldPointingData/AUGMENTED",
+    "E:/PhD/interaction_study_data/NonPointingData/AUGMENTED",
 ]
 # Load Trials - limited to right handed trials
 trials = PointingDatasetBuilder.__fetchtrials__(
@@ -105,7 +105,7 @@ print(f"Total Trials Found: {len(trials)}")
 print('\n###############################\n')
 # Split data by participants, ensuring same ratio of participants from each dataset.
 train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
-    trials, 0.2, 
+    trials, 0.3, 
     lambda a: a[PointingDatasetBuilder.DATASET_ID],
     lambda a: a[PointingDatasetBuilder.PARTICIPANT]
 )
@@ -114,12 +114,14 @@ print(f"Training trials, after Participant Exclusion: {len(train_trials)}, Trial
 
 print('\n###############################\n')
 
-input_feature_lists = load_input_features(["D:/RECOGNITION_FEATURES/fingerless_noCyclops-input"], True)
+train_trials = train_trials | validate_trials
+input_feature_lists = load_input_features(["D:/RECOGNITION_FEATURES/fingerless_noCyclops-input"], False)
 input_features = input_feature_lists[0]
-output_feature_list = load_output_features("D:/RECOGNITION_FEATURES/2HandedPointing-output.txt", classification=True)
+output_feature_list = load_output_features("D:/RECOGNITION_FEATURES/phase_oneHanded-output.txt", classification=True)
 output_features = [x[0] for x in output_feature_list]
 # print(input_features, output_features)
-nan_strategy = lambda df, trial_key, phase_frame_indices: drop_nan(df, input_features, output_features, log=None, phase_frame_indices=phase_frame_indices)
+expected_length = 450
+nan_strategy = lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_length, log=None, phase_frame_indices=phase_frame_indices)
 # exit()
 # Build dataset from training trials
 data_cache = OrderedDict()
@@ -127,7 +129,7 @@ train_dataset_builder = PointingDatasetBuilder(
     training_data_dirs,
     data_cache,
     nan_strategy,
-    lambda df, trial_key: get_features(df, input_features, output_features, 450, -1, cadence=1, log=None), 
+    lambda df, trial_key: get_features(df, input_features, output_features, None, -1, cadence=1, log=None), 
     -1, 
     -1, 
     8000,
@@ -185,7 +187,7 @@ print(f"\nExcluded breakdown:\n{dataset_excluded_breakdown_ppstr}")
 print('\n###############################\n')
 
 # get LNOCV folds
-cv_folds = train_dataset.nested_lnocv_split_dataset(
+cv_folds = train_dataset.nested_leavepout_split(
     3, 
     nesting_extractor,
     lnocv_extractor,
@@ -204,5 +206,35 @@ for idx, (train, test, fields) in enumerate(cv_folds):
     # print(f"\nFold behaviour breakdown:\n")
     # print(f"Training\n{training_behaviours}")
     # print(f"Testing\n{testing_behaviours}")
+
+    train_labels = {}
+    with Progress() as p_bar:
+        t_task = p_bar.add_task("Checking Ratio of training trial labels")
+
+        for t in train:
+            f, l, s, annotations = train_dataset[t]
+            unique = np.unique_counts(l)
+            for i in range(unique.values):
+                label = unique.values[i]
+                if label not in train_labels:
+                    train_labels[label] = 0
+                train_labels[label] = train_labels[label] + unique.counts[i]
+        p_bar.advance(t_task)
+    print(f"Training Output Label breakdown: {train_labels}")
+
+    test_labels = {}
+    with Progress() as p_bar:
+        t_task = p_bar.add_task("Checking Ratio of validation trial labels")
+
+        for t in test:
+            f, l, s, annotations = train_dataset[t]
+            unique = np.unique_counts(l)
+            for i in range(unique.values):
+                label = unique.values[i]
+                if label not in test_labels:
+                    test_labels[label] = 0
+                test_labels[label] = test_labels[label] + unique.counts[i]
+        p_bar.advance(t_task)
+    print(f"Validation Output Label breakdown: {test_labels}")
 
     print('\n###############################\n')

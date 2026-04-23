@@ -621,7 +621,7 @@ def halving_random_parameter_search(
                     training_data_dirs, 
                     data_cache,
                     nan_strategy,
-                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", expected_trial_length // sample_rate), hp.get("predicted_frames", -1), cadence=sample_rate, log=(feature_extraction_error_path, trial_key)), 
+                    lambda df, trial_key: feature_extractor(df, hp["input_features"], output_features, hp.get("window_size", expected_trial_length // sample_rate) if allow_padded_trials else None, hp.get("predicted_frames", -1), cadence=sample_rate, log=(feature_extraction_error_path, trial_key)), 
                     hp.get("predicted_frames", -1), 
                     hp.get("window_size", -1),
                     cache_limit,
@@ -639,7 +639,7 @@ def halving_random_parameter_search(
             previous_hp = {**hp}
 
             print(f"    | Splitting Dataset for Leave N Out Cross Validation.")
-            cv_folds = dataset.nested_lnocv_split_dataset(
+            cv_folds = dataset.nested_leavepout_split(
                 3, 
                 lambda a: a[PointingDatasetBuilder.DATASET_ID],
                 lambda a: a[PointingDatasetBuilder.PARTICIPANT],
@@ -874,7 +874,10 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
                 report_func[0](plot_dir, f"V{epoch_number}")
 
             if checkpoint_dir is not None:
-                old_checkpoints = sorted([d for d in listdir(checkpoint_dir) if d.endswith(".pt") or d.endswith('.pt2')], key=lambda f: int(f[7:-4 if f.endswith('.pt2') else -3]))
+                old_checkpoints = sorted(
+                    [d for d in listdir(checkpoint_dir) if d.endswith(".pt") or d.endswith('.pt2')], 
+                    key=lambda f: int(f[7:-4 if f.endswith('.pt2') else -3])
+                )
                 if len(old_checkpoints) > 3:
                     for old_chkpt in old_checkpoints[:-3]:
                         remove(join(checkpoint_dir, old_chkpt))

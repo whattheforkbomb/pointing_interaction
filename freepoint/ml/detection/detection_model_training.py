@@ -106,7 +106,7 @@ class GraphPointingRecognition(nn.Module):
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):    
         window_lengths = np.linspace(50//sample_rate, 300//sample_rate, num=3, dtype=int) # pick between 0.5 - 3s for window size
-        prediction_lengths = lambda win_len: [win_len, win_len//2, 1][stats.randint(0, 3).rvs()] # whole, half frames, last frame
+        prediction_lengths = lambda win_len: [win_len//2, win_len//4, 1][stats.randint(0, 3).rvs()] # half frames, quarter frames, last frame
         return [
             # parameter - ((sample_ranges), num_samples)
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
@@ -276,8 +276,6 @@ class LSTMPointingRecognition(nn.Module):
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
             ("hidden_size", lambda hp: 2**(stats.randint(3,8).rvs())),
             ("lstm_layers", lambda hp: stats.randint(1, 4).rvs()),
-            ("fcn_layers", lambda hp: stats.randint(2, 8).rvs()),
-            ("fcn_width", lambda hp: 2**(stats.randint(3,7).rvs())),
             ("learning_rate", lambda hp: learning_rate)
         ]
 
@@ -339,22 +337,22 @@ class LSTMPointingRecognition(nn.Module):
                     nn.init.zeros_(p)
                     p.data[self._hidden_size:2*self._hidden_size].fill_(1.0)
         torch.nn.utils.clip_grad_norm_(self.lstm.parameters(), 1.0)
-        self.fc = nn.Linear(self._fcn_width, self._output_channels, device=self.device)
+        self.fc = nn.Linear(self._hidden_size, self._output_channels, device=self.device)
         nn.init.xavier_uniform_(self.fc.weight)
         nn.init.zeros_(self.fc.bias)
 
-        if self._fcn_layers > 1:
-            hidden_to_fcn = nn.Linear(self._hidden_size, self._fcn_width, device=self.device)
-            nn.init.xavier_uniform_(hidden_to_fcn.weight)
-            nn.init.zeros_(hidden_to_fcn.bias)
-            seq = [hidden_to_fcn]
-            if self._fcn_layers > 2:
-                for _ in range(self._fcn_layers-2):
-                    fcn_layer = nn.Linear(self._fcn_width, self._fcn_width, device=self.device)
-                    nn.init.xavier_uniform_(fcn_layer.weight)
-                    nn.init.zeros_(fcn_layer.bias)
-                    seq.append(fcn_layer)
-            self.fc = nn.Sequential(*seq, self.fc)# , nn.Sigmoid()) # Sigmoid shouldn't be used, as cross entropy expects logits and does internal softmax
+        # if self._fcn_layers > 1:
+        #     hidden_to_fcn = nn.Linear(self._hidden_size, self._fcn_width, device=self.device)
+        #     nn.init.xavier_uniform_(hidden_to_fcn.weight)
+        #     nn.init.zeros_(hidden_to_fcn.bias)
+        #     seq = [hidden_to_fcn]
+        #     if self._fcn_layers > 2:
+        #         for _ in range(self._fcn_layers-2):
+        #             fcn_layer = nn.Linear(self._fcn_width, self._fcn_width, device=self.device)
+        #             nn.init.xavier_uniform_(fcn_layer.weight)
+        #             nn.init.zeros_(fcn_layer.bias)
+        #             seq.append(fcn_layer)
+        #     self.fc = nn.Sequential(*seq, self.fc)# , nn.Sigmoid()) # Sigmoid shouldn't be used, as cross entropy expects logits and does internal softmax
 
         self.optimiser = optim.RMSprop(self.parameters(), lr=self._learning_rate)
         self._built = True
@@ -404,7 +402,7 @@ class TCNPointingRecognition(nn.Module):
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):
         window_lengths = np.linspace(50//sample_rate, 300//sample_rate, num=3, dtype=int) # pick between 0.5 - 3s for window size
-        prediction_lengths = lambda win_len: [win_len, win_len//2, 1][stats.randint(0, 3).rvs()] # whole, half frames, last frame
+        prediction_lengths = lambda win_len: [win_len//2, win_len//4, 1][stats.randint(0, 3).rvs()] # whole, half frames, last frame
         return [
             # parameter - ((sample_ranges), num_samples)
             ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
@@ -817,7 +815,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         checkpoint_dir, args.cache_limit, get_features, lambda hp: PointingDatasetBuilder.CONTAINS_GESTURE, 
         report_func=report_func, trials=train_validate_trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, 
         max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor, 
-        allow_padded_trials=args.padding_allowed, lr=args.learning_rate
+        allow_padded_trials=(args.padding_allowed or args.lstm), lr=args.learning_rate
     )
     
     input_features = hyperparams.get("input_features", input_feature_lists[0])
@@ -836,7 +834,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         args.training_data_dir,
         data_cache,
         nan_strategy,
-        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate), hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
+        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate) if (args.lstm or args.padding_allowed) else None, hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
         hyperparams.get("predicted_frames", -1), 
         hyperparams.get("window_size", -1), 
         args.cache_limit,
@@ -852,7 +850,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         args.training_data_dir,
         data_cache,
         nan_strategy,
-        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate), hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
+        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate) if (args.lstm or args.padding_allowed) else None, hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
         hyperparams.get("predicted_frames", -1), 
         hyperparams.get("window_size", -1), 
         args.cache_limit,
@@ -898,7 +896,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         args.training_data_dir,
         data_cache,
         nan_strategy,
-        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate), hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
+        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate) if (args.lstm or args.padding_allowed) else None, hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
         hyperparams.get("predicted_frames", -1), 
         hyperparams.get("window_size", -1), 
         args.cache_limit,

@@ -18,9 +18,9 @@ from queue import Queue
 ## ML
 import torch
 from torch.utils.data import Dataset
-from torchvision.transforms import Compose, ToTensor
+# from torchvision.transforms import Compose, ToTensor
 # from torch.utils 
-from sklearn.model_selection import StratifiedShuffleSplit
+from sklearn.model_selection import StratifiedGroupKFold, StratifiedShuffleSplit
 
 def pad_leading(df, expected_sequence_length, dtype=np.float32, log=None):
     missing_rows = expected_sequence_length - df.shape[0]
@@ -82,7 +82,7 @@ class PointingDataset(Dataset):
             k_options = sorted(list(nests[k])) # order for reproducibility
             k_count = len(k_options)
             print(f"  | {k} Dataset has {k_count} participants")
-            print(f"    | Taking {round(test_ratio * k_count)} participants for testing")
+            print(f"     | Taking {round(test_ratio * k_count)} participants for testing")
             # This assumes at least three participants are present.
             # Given 10 participants, we can expect a 5 (train), 2 (validate), 3 (test) split, where the final model will be trained with a 7:3 split (adding the train an validate participants)
             
@@ -180,6 +180,105 @@ class PointingDataset(Dataset):
 
     #     return (train_indices, validate_indices, test_indices)
 
+    def nested_leavepout_split(self, folds: int, subset_extractor: Callable[[dict[str, Any]], str], lpocv_group_extractor: Callable[[dict[str, Any]], str], stratified_truncation: None|tuple[float, Callable[[dict[str, Any]], str]] = None):
+        prng = np.random.RandomState(628318)
+
+        dataset_groups = {}
+        stratification_groups = {}
+        subset_fold_sizes = {}
+        sample_indices = np.array(range(len(self.data)))
+        stratification_ratio, stratification_key_extractor = (None, None) if stratified_truncation is None else stratified_truncation
+        stratifiedSplit = None if stratification_ratio is None else StratifiedShuffleSplit(1, test_size=stratification_ratio, random_state=prng)
+
+        # TODO:
+        # 1 - Identify trial groups and datasets
+        # 2 - loop over dataset samples
+        #   - generate Leave P Out Folds for participant and behaviour
+
+        # go through the trials and place into the appropriate subset and group
+        for sample_idx in sample_indices:
+            sample_annotations = self.data[sample_idx][-1]
+            subset_key = subset_extractor(sample_annotations)
+            group_key = lpocv_group_extractor(sample_annotations)
+
+            if subset_key not in dataset_groups:
+                dataset_groups[subset_key] = {}
+                subset_fold_sizes[subset_key] = set()
+                if stratification_ratio is not None:
+                    stratification_groups[subset_key] = {}
+            
+            dataset_groups[subset_key][group_key] = dataset_groups[subset_key].get(group_key, []) + [sample_idx]
+            subset_fold_sizes[subset_key].add(group_key)
+            if subset_key in stratification_groups:
+                stratification_groups[subset_key][group_key] = stratification_groups[subset_key].get(group_key, []) + [stratification_key_extractor(sample_annotations)]
+        
+        subset_fold_sizes = {
+            k: (len(v) // folds, sorted(list(v))) for k, v in subset_fold_sizes.items()
+        }
+        train_validate_folds = [
+            (None, None, []) for _ in range(folds)
+        ]
+
+        # For each subset, infer the folds
+        for nested_key, subset_grouped_samples in dataset_groups.items():
+            fold_len, remaining_subset_keys = subset_fold_sizes[nested_key]
+            stratification_group = stratification_groups.get(subset_key, {})
+
+            for g in subset_grouped_samples.keys():
+                subset_grouped_samples[g] = np.array(subset_grouped_samples[g])
+
+            # for each fold, select a unique number of groups
+            for fold_idx in range(folds):
+                fold_validation_keys = set()
+                remaining_keys_list = list(remaining_subset_keys)
+                remaining_keys_count = len(remaining_keys_list)
+                fold_group_key_indices = prng.choice(np.arange(remaining_keys_count), np.min([fold_len, remaining_keys_count]), replace=False).tolist()
+                
+                # select chosen groups and remove from remaining
+                for group_key_index in fold_group_key_indices:
+                    group_key = remaining_keys_list[group_key_index]
+                    remaining_subset_keys.remove(group_key)
+                    fold_validation_keys.add(group_key)
+
+                # get the samples for the current fold for th current subset
+                validate_samples = []
+                train_samples = []
+                for group_key in subset_grouped_samples.keys():
+                    if group_key in stratification_group:
+                        stratified_samples = stratifiedSplit.split(subset_grouped_samples[group_key], stratification_group[group_key])
+                        _, stratified_sample_indices = next(stratified_samples)
+                        sample_indices = subset_grouped_samples[group_key][stratified_sample_indices]
+                    else:
+                        sample_indices = subset_grouped_samples[group_key]
+
+                    if group_key in fold_validation_keys:
+                        validate_samples.append(sample_indices)
+                    else:
+                        train_samples.append(sample_indices)
+                
+                # add to the folds
+                train_samples    = np.concatenate(train_samples)
+                validate_samples = np.concatenate(validate_samples)
+
+                if train_validate_folds[fold_idx][0] is None:
+                    train_validate_folds[fold_idx][0] = train_samples
+                else:
+                    train_validate_folds[fold_idx][0] = np.concatenate([train_validate_folds[fold_idx][0], train_samples])
+                    
+                if train_validate_folds[fold_idx][1] is None:
+                    train_validate_folds[fold_idx][1] = validate_samples
+                else:
+                    train_validate_folds[fold_idx][1] = np.concatenate([train_validate_folds[fold_idx][1], validate_samples])
+                
+                for key in fold_validation_keys:
+                    train_validate_folds[fold_idx][2].extend(key)
+
+        for t, v, k in train_validate_folds:
+            fold_total = t.shape[0] + v.shape[0]
+            print(f"    | LPOCV sizes - Fold: {fold_total}, Train: {t.shape[0]}, Validate: {v.shape[0]} ({(v.shape[0] / (fold_total))*100:.2f}%), Validate Groups: {len(k)} ({k})")
+
+        return train_validate_folds
+
     '''
         Leave N Out Cross Validation
 
@@ -188,7 +287,6 @@ class PointingDataset(Dataset):
     '''
     def nested_lnocv_split_dataset(self, folds: int, nesting_extractor: Callable[[dict[str, Any]], str], lnocv_field_extractor: Callable[[dict[str, Any]], str], stratified_truncation: None|tuple[float, Callable[dict[str, Any], str]] = None):
         prng = np.random.RandomState(628318)
-        sprng = np.random.RandomState(314159)
 
         dataset_groups = {}
         nested_fold_sizes = {}
@@ -199,7 +297,9 @@ class PointingDataset(Dataset):
 
             if stratified_truncation is not None:
                 stratification_ratio, stratification_field_extractor = stratified_truncation
-                print(f"    | Will perform Stratified Truncation ({stratification_ratio*100:.2f}%), retaining ~{int(sample_indices.shape[0]*stratification_ratio)}  per fold")
+                print(f"    | Will perform Stratified Truncation ({stratification_ratio*100:.2f}%), retaining ~{int(sample_indices.shape[0]*stratification_ratio)} per fold")
+
+            validate_keys = {k: [] for k in samples.keys()}
 
             for fold_idx in range(folds):
                 fold_train = []
@@ -221,6 +321,7 @@ class PointingDataset(Dataset):
                     
                     validate_samples = []
                     train_samples = []
+
                     for field_key, indices in samples[k].items():
                         stratified_indices = indices
 
