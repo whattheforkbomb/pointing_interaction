@@ -517,7 +517,7 @@ def load_output_features(output_feature_list_paths, classification=False):
 def halving_random_parameter_search(
     model, training_data_dirs, input_feature_lists, output_features, expected_trial_length,
     sample_rate, checkpoint_dir, cache_limit, feature_extractor, frame_restrictions, report_func=(None, None),
-    trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, halving_factor=1.5, allow_padded_trials=False, epsilon=5e-3, lr=2e-3
+    trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, halving_factor=1.5, allow_padded_trials=False, epsilon=5e-3, lr=2e-3, overlapping=True
 ):
     model_tuning_dir = join(checkpoint_dir, "Tuning")
     if not isdir(model_tuning_dir):
@@ -627,6 +627,7 @@ def halving_random_parameter_search(
                     cache_limit,
                     allow_padded_trials=allow_padded_trials,
                     frame_restrictions=frame_restrictions(hp),
+                    overlapping=overlapping,
                     sample_rate=sample_rate,
                     trials=trials
                 )

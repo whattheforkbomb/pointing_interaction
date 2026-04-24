@@ -105,7 +105,7 @@ class GraphPointingRecognition(nn.Module):
 
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):    
-        window_lengths = np.linspace(50//sample_rate, 300//sample_rate, num=3, dtype=int) # pick between 0.5 - 3s for window size
+        window_lengths = np.linspace(25//sample_rate, 100//sample_rate, num=3, dtype=int) # pick between 0.25 - 1s for window size
         prediction_lengths = lambda win_len: [win_len//2, win_len//4, 1][stats.randint(0, 3).rvs()] # half frames, quarter frames, last frame
         return [
             # parameter - ((sample_ranges), num_samples)
@@ -402,7 +402,7 @@ class TCNPointingRecognition(nn.Module):
     
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):
-        window_lengths = np.linspace(50//sample_rate, 300//sample_rate, num=3, dtype=int) # pick between 0.5 - 3s for window size
+        window_lengths = np.linspace(25//sample_rate, 100//sample_rate, num=3, dtype=int) # pick between 0.25 - 1s for window size
         prediction_lengths = lambda win_len: [win_len//2, win_len//4, 1][stats.randint(0, 3).rvs()] # whole, half frames, last frame
         return [
             # parameter - ((sample_ranges), num_samples)
@@ -806,6 +806,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         }
         confusion_matrix.append((of, of_size, cm, get_groups))
 
+    overlapping = not args.no_overlapping
     report_func = (
         lambda plot_dir, idx, cm=confusion_matrix: plot_phase_confusion_matrix(plot_dir, idx, cm),
         lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
@@ -816,7 +817,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         checkpoint_dir, args.cache_limit, get_features, lambda hp: PointingDatasetBuilder.CONTAINS_GESTURE, 
         report_func=report_func, trials=train_validate_trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, 
         max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor, 
-        allow_padded_trials=(args.padding_allowed or args.lstm), lr=args.learning_rate
+        allow_padded_trials=(args.padding_allowed or args.lstm), lr=args.learning_rate, overlapping=overlapping
     )
     
     input_features = hyperparams.get("input_features", input_feature_lists[0])
@@ -841,6 +842,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         args.cache_limit,
         allow_padded_trials=args.padding_allowed,
         frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+        overlapping=overlapping,
         sample_rate=sample_rate,
         trials=train_trials
     )
@@ -857,6 +859,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         args.cache_limit,
         allow_padded_trials=args.padding_allowed,
         frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+        overlapping=overlapping,
         sample_rate=sample_rate,
         trials=validate_trials
     )
@@ -903,6 +906,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         args.cache_limit,
         allow_padded_trials=args.padding_allowed,
         frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+        overlapping=overlapping,
         sample_rate=sample_rate,
         trials=test_trials
     )
@@ -966,7 +970,8 @@ def process_args():
     parser.add_argument("--learning_rate",                  type=float,nargs="?",   help="Learning rate for model training",                default=0.01)
     parser.add_argument("--lstm",                                                   help="Use LSTM network",                                default=False, action='store_const', const=True)
     parser.add_argument("--tcn",                                                    help="Use TCN network",                                 default=False, action='store_const', const=True)
-    parser.add_argument("--stgcn",                                                  help="Use STGCN network",                                 default=False, action='store_const', const=True)
+    parser.add_argument("--stgcn",                                                  help="Use STGCN network",                               default=False, action='store_const', const=True)
+    parser.add_argument("--no_overlapping",                                            help="Do not use overlapping sliding windows",                 default=True, action='store_const', const=False)
     parser.add_argument("--resume",                                                 help="Pick-up from last run model",                     default=False, action='store_const', const=True)
     parser.add_argument("--checkpoint",                     type=Path, nargs="?",   help="Pick-up from a specific checkpoint",              default=None)
     parser.add_argument("--eval_only",                                              help="Load model provided with --checkpoint without continuing training and evaluate it.", default=False, action='store_const', const=True)

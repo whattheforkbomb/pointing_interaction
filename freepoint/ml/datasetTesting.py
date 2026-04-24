@@ -88,9 +88,9 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length)
 
 training_data_dirs = [
-    "G:/PhD/interaction_study_data/NewPointingData/AUGMENTED",
-    "G:/PhD/interaction_study_data/OldPointingData/AUGMENTED",
-    "G:/PhD/interaction_study_data/NonPointingData/AUGMENTED",
+    "E:/PhD/interaction_study_data/NewPointingData/AUGMENTED",
+    "E:/PhD/interaction_study_data/OldPointingData/AUGMENTED",
+    "E:/PhD/interaction_study_data/NonPointingData/AUGMENTED",
 ]
 # Load Trials - limited to right handed trials
 trials = PointingDatasetBuilder.__fetchtrials__(
@@ -112,9 +112,9 @@ print(f"Training trials, after Participant Exclusion: {len(train_trials)}, Trial
 print('\n###############################\n')
 
 train_trials = train_trials | validate_trials
-input_feature_lists = load_input_features(["G:/PhD/interaction_study_data/fingerless_noCyclops-input"], False)
+input_feature_lists = load_input_features(["E:/PhD/interaction_study_data/fingerless_noCyclops-input"], False)
 input_features = input_feature_lists[0]
-output_feature_list = load_output_features("G:/PhD/interaction_study_data/phase_oneHanded-output.txt", classification=True)
+output_feature_list = load_output_features("E:/PhD/interaction_study_data/phase_oneHanded-output.txt", classification=True)
 output_features = [x[0] for x in output_feature_list]
 # print(input_features, output_features)
 expected_length = 450
