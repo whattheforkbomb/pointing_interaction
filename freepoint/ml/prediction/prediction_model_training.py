@@ -83,7 +83,7 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
     labels = []
     output_start = 0
 
-    for i, (class_size, _) in enumerate(output_class_sizes):
+    for i, class_size in enumerate(output_class_sizes):
         output_end = output_start+class_size
         # print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes")
         output_group = unpacked_predictions[..., output_start:output_end]
@@ -110,7 +110,7 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
     return total_loss
 
 class GraphPointingPrediction(nn.Module):
-    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "hidden_size", "output_channels", "output_class_sizes", "mlp_hidden_size", "fusion_hidden_size", "learning_rate"])
+    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "hidden_size", "output_channels", "output_distribution", "output_class_sizes", "mlp_hidden_size", "fusion_hidden_size", "learning_rate"])
 
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):    
@@ -191,12 +191,12 @@ class GraphPointingPrediction(nn.Module):
                         self.__dict__[f"_{k}"] = v
                         if v:
                             self.__dict__[f"_output_channels"] = 4
-                            self.__dict__[f"_output_class_sizes"] = 2
-                            self.__dict__["_loss_func"] = [negative_log_likelihood_loss, negative_log_likelihood_loss]
+                            self.__dict__[f"_output_class_sizes"] = [2,2]
+                            self.__dict__["_loss_funcs"] = [negative_log_likelihood_loss, negative_log_likelihood_loss]
                         else:
                             self.__dict__[f"_output_channels"] = 2
-                            self.__dict__[f"_output_class_sizes"] = 1
-                            self.__dict__["_loss_func"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
+                            self.__dict__[f"_output_class_sizes"] = [1,1]
+                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
 
                     case _:
                         self.__dict__[f"_{k}"] = v
@@ -273,7 +273,7 @@ class GraphPointingPrediction(nn.Module):
 
 
 class TemporalGraphPointingPrediction(nn.Module):
-    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "hidden_size", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_channels", "output_class_sizes", "residual_blocks", "one_by_one_conv", "learning_rate"])
+    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "hidden_size", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_distribution", "output_channels", "output_class_sizes", "residual_blocks", "one_by_one_conv", "learning_rate"])
 
     @staticmethod
     def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):    
@@ -358,12 +358,12 @@ class TemporalGraphPointingPrediction(nn.Module):
                         self.__dict__[f"_{k}"] = v
                         if v:
                             self.__dict__[f"_output_channels"] = 4
-                            self.__dict__[f"_output_class_sizes"] = 2
-                            self.__dict__["_loss_func"] = [negative_log_likelihood_loss, negative_log_likelihood_loss]
+                            self.__dict__[f"_output_class_sizes"] = [2,2]
+                            self.__dict__["_loss_funcs"] = [negative_log_likelihood_loss, negative_log_likelihood_loss]
                         else:
                             self.__dict__[f"_output_channels"] = 2
-                            self.__dict__[f"_output_class_sizes"] = 1
-                            self.__dict__["_loss_func"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
+                            self.__dict__[f"_output_class_sizes"] = [1,1]
+                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
 
                     case _:
                         self.__dict__[f"_{k}"] = v
@@ -472,11 +472,11 @@ class LSTMPointingPrediction(nn.Module):
                         self.__dict__[f"_{k}"] = v
                         if v:
                             self.__dict__[f"_output_channels"] = 4
-                            self.__dict__[f"_output_class_sizes"] = 2
+                            self.__dict__[f"_output_class_sizes"] = [2,2]
                             self.__dict__["_loss_funcs"] = [negative_log_likelihood_loss, negative_log_likelihood_loss]
                         else:
                             self.__dict__[f"_output_channels"] = 2
-                            self.__dict__[f"_output_class_sizes"] = 1
+                            self.__dict__[f"_output_class_sizes"] = [1,1]
                             self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
                     case _:
                         self.__dict__[f"_{k}"] = v
@@ -608,11 +608,11 @@ class TCNPointingPrediction(nn.Module):
                         self.__dict__[f"_{k}"] = v
                         if v:
                             self.__dict__[f"_output_channels"] = 4
-                            self.__dict__[f"_output_class_sizes"] = 2
+                            self.__dict__[f"_output_class_sizes"] = [2,2]
                             self.__dict__["_loss_funcs"] = [negative_log_likelihood_loss, negative_log_likelihood_loss]
                         else:
                             self.__dict__[f"_output_channels"] = 2
-                            self.__dict__[f"_output_class_sizes"] = 1
+                            self.__dict__[f"_output_class_sizes"] = [1,1]
                             self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
                     case _:
                         self.__dict__[f"_{k}"] = v

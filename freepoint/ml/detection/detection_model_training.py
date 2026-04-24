@@ -278,7 +278,6 @@ class LSTMPointingRecognition(nn.Module):
                     case "input_features":
                         self.__dict__["_input_size"] = len(v)
                     case "output_class_sizes":
-                 
                         loss_funcs = []
                         output_channels = 0
                         for class_count, class_weights in v:

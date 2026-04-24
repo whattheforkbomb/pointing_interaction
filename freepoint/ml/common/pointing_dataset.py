@@ -769,8 +769,8 @@ class PointingDatasetBuilder():
                     sw_len = sw.shape[0]
                     if sw.shape[0] > 0:
                         if sw_len == window_len or allow_padded_trials:
-                            # if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
-                            sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
+                            if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
+                                sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
                         else:
                             warnings.append(f"{trial_key} - Sliding window is missing frames (Expect {window_len}, got {sw_len}) - sample: {j}, length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}, last valid frame: {last_valid_frame}")
                     else:
