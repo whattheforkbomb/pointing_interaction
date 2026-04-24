@@ -19,7 +19,7 @@ from pathlib import Path
 from collections import OrderedDict
 import numpy as np
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
-from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch, ModelKeys
+from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, negative_log_likelihood_loss, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch, ModelKeys, SpatialGCN, STGCN, STGCNTCNFusionHead, extract_pose_tensor, UPPER_BODY_SKELETON_EDGES, UPPER_BODY_SKELETON_JOINTS
 
 ## Torch ML
 ### Model
@@ -72,38 +72,61 @@ import scipy.stats as stats
 # 2:  Have model predict mean and variance for Gaussians representing the ray pitch and yaw, then use a loss function which samples from the prediction to see if the actual ray is likely.
 # Only downsides are that these will only produce unimodal distributions, but should help to cover spread due to pose uncertainty.
 
-def common_calc_loss(loss_func, predictions, labels, sequence_lengths, annotations, reporting_func):
+def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func, temporal=True):
     unpacked_labels, unpacked_predictions = unpack_batch(labels, predictions, sequence_lengths)
     # print(unpacked_labels.shape, unpacked_predictions.shape)
 
-    # unpacked_predictions = (unpacked_predictions * 360) - 180
+    # We want the total loss for each 'head' of the output
+    # We could weight each output if one is performing worse, but given we mirror the dataset, this should be fine.
+    total_loss = None
+    predictions = []
+    labels = []
+    output_start = 0
 
-    # With the batchless data, calculate the loss.
-    loss = loss_func(unpacked_predictions, unpacked_labels)
+    for i, (class_size, _) in enumerate(output_class_sizes):
+        output_end = output_start+class_size
+        # print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes")
+        output_group = unpacked_predictions[..., output_start:output_end]
+        # print(f"Extracted class data: {output_group.shape}")
+        if class_size == 1:
+            output_group = output_group.ravel() # remove output dim, as should only be 1D array
+
+        i_loss = loss_funcs[i](output_group, unpacked_labels[:, i] if class_size == 1 else unpacked_labels[:, i].long()) # should already be a long?
+        if total_loss is None:
+            total_loss = i_loss
+        else:
+            total_loss = total_loss + i_loss
+        output_start = output_end
+        
+        if reporting_func is not None:
+            predictions.append(output_group.cpu().numpy())
+            labels.append(unpacked_labels[:, i].cpu().numpy())
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
         unpacked_lengths = sequence_lengths.numpy() if sequence_lengths is not None else (np.zeros(len(annotations), dtype=int) + labels.shape[1])
-        reporting_func(unpacked_labels.cpu().numpy(), unpacked_predictions.cpu().numpy(), unpacked_lengths.tolist(), annotations)
+        reporting_func(unpacked_labels, predictions, unpacked_lengths.tolist(), annotations)
 
-    return loss
+    return total_loss
 
-## Feed Raw Joints, rays, and computed biomechanical values into different heads, the merge before classification.
-## - Will need a method for extracting the input features into these groups
-class MLPPointingPrediction(nn.Module):
-    _ALLOWED_KEYS = set(["input_features", "input_size", "depth", "output_distribution", "output_channels", "learning_rate"])
-    
+class GraphPointingPrediction(nn.Module):
+    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "hidden_size", "output_channels", "output_class_sizes", "mlp_hidden_size", "fusion_hidden_size", "learning_rate"])
+
     @staticmethod
-    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):    
         return [
             # parameter - ((sample_ranges), num_samples)
-            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(fl)).rvs()]),
-            ("depth", lambda hp: stats.randint(2, 5).rvs()),
+            ("window_size", lambda hp: 1),
+            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]),
+            ("hidden_size", lambda hp: 2**(stats.randint(4,8).rvs())),
+            ("mlp_hidden_size", lambda hp: 2**(stats.randint(4,8).rvs())),
+            ("fusion_hidden_size", lambda hp: 2**(stats.randint(4,8).rvs())),
             ("learning_rate", lambda hp: learning_rate)
-            # ("residual_blocks", lambda hp: False),
-            # ("one_by_one_conv", lambda hp: False)
         ]
     
+    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+        return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
+
     @property
     def packed(self):
         return False
@@ -113,91 +136,302 @@ class MLPPointingPrediction(nn.Module):
         return self._built
     
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
-        return common_calc_loss(self._loss_func, predictions, labels, sequence_lengths, annotations, reporting_func)
-
+        return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, None, annotations, reporting_func, temporal=False)
+    
     def from_hyperparams(self, **hyperparams):
         self._built = False
         self.optimiser = None
         invalid_params = []
+        self.provided_keys = set()
         for k, v in hyperparams.items():
-            if k in LSTMPointingPrediction._ALLOWED_KEYS:
+            if k in GraphPointingPrediction._ALLOWED_KEYS:
                 match k:
                     case "input_features":
                         self.__dict__["_input_size"] = len(v)
+                        # Need to identify the joints from the input features and define their indices and construct the edges map
+                        feature_set = set(v)
+                        provided_joints = set([j for j in UPPER_BODY_SKELETON_JOINTS if f"{j} X" in feature_set and f"{j} Y" in feature_set and f"{j} Z" in feature_set])
+                        self.__dict__["_joints"] = provided_joints
+                        self.__dict__["_edges"] = [edge for edge in UPPER_BODY_SKELETON_EDGES if edge[0] in provided_joints and edge[1] in provided_joints]
+                        
+                        # For each joint, which indices in the flat F dimension correspond to xyz
+                        joint_indices = {}
+                        feature_indices = {j: [] for j in provided_joints}
+                        joint_count = 0
+                        bio_feature_indices = []
+                        for idx, j in enumerate(v):
+                            joint_split = j.split(" ")
+
+                            joint = joint_split[0]
+                            if len(joint_split) > 1 and joint in provided_joints and joint_split[1] in ["X", "Y", "Z"]:
+                                feature_indices[joint].append(idx)
+                                if joint not in joint_indices:
+                                    joint_indices[joint] = joint_count
+                                    joint_count = joint_count + 1
+                            else:
+                                bio_feature_indices.append(idx)
+                        self.__dict__["_bio_feature_indices"] = bio_feature_indices
+                        self.__dict__["_joint_indices"] = joint_indices
+
+                        # Flattened pose indices, in joint order
+                        self.__dict__["_feature_indices"] = [
+                            idx
+                            for j in provided_joints
+                            for idx in feature_indices[j]
+                        ]
+                        # indices for non-joint data (angles, acceleration, distances, etc)
+                        self.provided_keys.add("_input_size")
+                        self.provided_keys.add("_joints")
+                        self.provided_keys.add("_edges")
+                        self.provided_keys.add("_feature_indices")
+                        self.provided_keys.add("_joint_indices")
+                        self.provided_keys.add("_bio_feature_indices")
+
                     case "output_distribution":
                         self.__dict__[f"_{k}"] = v
                         if v:
                             self.__dict__[f"_output_channels"] = 4
-                            self.__dict__["_loss_func"] = negative_log_likelihood_loss
+                            self.__dict__[f"_output_class_sizes"] = 2
+                            self.__dict__["_loss_func"] = [negative_log_likelihood_loss, negative_log_likelihood_loss]
                         else:
                             self.__dict__[f"_output_channels"] = 2
-                            self.__dict__["_loss_func"] = torch.nn.MSELoss()
+                            self.__dict__[f"_output_class_sizes"] = 1
+                            self.__dict__["_loss_func"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
+
                     case _:
                         self.__dict__[f"_{k}"] = v
+                        self.provided_keys.add(f"_{k}")
+
             else:
                 invalid_params.append(k)
-        
         if len(invalid_params) > 0:
             print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
-
-    def build_network(self, hyperparams = None):
-        if hyperparams is not None:
-            self.from_hyperparams(**hyperparams)
-
-        self.lstm = nn.LSTM(input_size=self._input_size, hidden_size=self._hidden_size,
-                            num_layers=self._lstm_layers, batch_first=True, device=self.device, bidirectional=False, dropout=self.dropout)
-
-        # init weights
-        for n, p in self.lstm.named_parameters():
-            match n:
-                case 'weight_ih':
-                    nn.init.xavier_uniform_(p)
-                case 'weight_hh':
-                    nn.init.orthogonal_(p)
-                case 'bias':
-                    nn.init.zeros_(p)
-                    p.data[self._hidden_size:2*self._hidden_size].fill_(1.0)
-
-        self.fc = nn.Linear(self._fcn_width, self._output_channels, device=self.device)
-        nn.init.constant_(self.fc.bias, -1.) # set to low constant to reduce chance of creating inf predictions
-        nn.init.normal_(self.fc.weight, mean=0., std=0.02)
-
-        if self._fcn_layers > 1:
-            hidden_to_fcn = nn.Linear(self._hidden_size, self._fcn_width, device=self.device)
-            nn.init.xavier_uniform_(hidden_to_fcn.weight)
-            nn.init.zeros_(hidden_to_fcn.bias)
-            seq = [hidden_to_fcn]
-            if self._fcn_layers > 2:
-                for _ in range(self._fcn_layers-2):
-                    fcn_layer = nn.Linear(self._fcn_width, self._fcn_width, device=self.device)
-                    nn.init.xavier_uniform_(fcn_layer.weight)
-                    nn.init.zeros_(fcn_layer.bias)
-                    seq.append(fcn_layer)
-            self.fc = nn.Sequential(*seq, self.fc)
-        
-        self.optimiser = optim.RMSprop(self.parameters(), lr=self._learning_rate)
-        self._built = True
+        # print(f"Using provided hyper-params: {self.provided_keys}")
 
     def __init__(self, output_distribution, dropout=0.2, device="cuda", **kwargs):
         super().__init__()
         self.optimiser = None
         self._built = False
-        self.window_size = None
-        self.name = "LSTM"
-        self.output_window_size = -1
+        self.name = "GNN"
         self.device = device
         self.dropout = dropout
-        self.from_hyperparams(**{"output_distribution": output_distribution} | kwargs)
+        self.from_hyperparams(**({"output_distribution": output_distribution} | kwargs))
 
-    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
-        return lambda df, trial_key, phase_frame_indices: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
+    def build_network(self, hyperparams = None):
+        if hyperparams is not None:
+            self.from_hyperparams(**hyperparams)
+        print(f"Building from hyper-params: {self.provided_keys}")
         
-    def forward(self, x, seq_lengths=None):
+        bio_feature_count = len(self._bio_feature_indices)
+
+        self.gnn = SpatialGCN(hidden=self._hidden_size, device=self.device)        
+        self.mlp = nn.Sequential([
+            nn.Linear(bio_feature_count, self._mlp_hidden_size, device=self.device),
+            nn.LeakyReLU(),
+            nn.Linear(self._mlp_hidden_size, self._hidden_size, device=self.device)
+        ])
+
+        self.fusion = nn.Sequential([
+            nn.Linear(self._hidden_size + self._hidden_size, self._fusion_hidden_size, device=self.device),
+            nn.ReLU(),
+            nn.Linear(self._fusion_hidden_size, self._output_channels, device=self.device)
+        ])
+
+        print(f"GNN Model")
+        print(f"  | Possible Joints: {UPPER_BODY_SKELETON_JOINTS}")
+        print(f"  | Model I/O       - In: (B x {self._input_size}), Out: ({self._output_channels})")
+        print(f"  | GNN I/O         - In Channel: 3, Out: {self._hidden_size}")
+        print(f"  | MLP I/O         - In Channel: {bio_feature_count}, Out: {self._hidden_size}")
+        print(f"  | Fusion Head I/O - In Channel: ({self._hidden_size} x {self._hidden_size}), Out: ({self._output_channels})")
+        print(f"  | Joints (N={len(self._joints)}): {self._joints}")
+        print(f"  | Biomechanical Measures ({len(self._bio_feature_indices)}): {self._bio_feature_indices}")
+        print(f"  | Feature Indices ({len(self._feature_indices)}): {self._feature_indices}")
+        print(f"  | Edges (N={len(self._edges)}): {self._edges}")
+        self.edge_index = torch.tensor([
+            [self._joint_indices[a], self._joint_indices[b]] for a, b in self._edges
+        ], device=self.device).T
+        print(f"  | Edge Index ({self.edge_index.shape}): {self.edge_index}")
+
+        self.optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
+        self._built = True
+
+    def forward(self, X, seq_lengths=None):
         assert self._built
         
-        return None
-    
+        pose = extract_pose_tensor(X, self._feature_indices, len(self._joints), temporal=False)
+        print(f"  | Extracted Pose - {pose.shape}, expecting (B x J x 3)")
+        h_skel = self.gnn(pose, self.edge_index)
+        B, J, _ = pose.shape
+        h_skel = h_skel.view(B, J, -1).mean(dim=1)
 
+        bio  = X[..., self._bio_feature_indices]
+        h_bio  = self.mlp(bio)
+
+        h_fusion = torch.cat([h_skel, h_bio], dim=-1)
+
+        return self.fusion(h_fusion)
+
+
+class TemporalGraphPointingPrediction(nn.Module):
+    _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "hidden_size", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_channels", "output_class_sizes", "residual_blocks", "one_by_one_conv", "learning_rate"])
+
+    @staticmethod
+    def get_hyperparameter_grid(feature_lists, expected_trial_length, sample_rate, learning_rate):    
+        window_lengths = np.linspace(10//sample_rate, 50//sample_rate, num=3, dtype=int) # pick between 0.1 - 0.5s for window size
+        return [
+            # parameter - ((sample_ranges), num_samples)
+            ("input_features", lambda hp, fl=feature_lists: fl[stats.randint(0, len(feature_lists)).rvs()]), 
+            ("window_size", lambda hp, win_lens=window_lengths: int(win_lens[stats.randint(0, len(win_lens)).rvs()])),
+            ("predicted_frames", lambda hp: 1), # this is dependent on the window size...
+            ("hidden_size", lambda hp: 2**(stats.randint(4,8).rvs())),
+            # ("depth", lambda hp: stats.randint(2, 5).rvs()),
+            # ("channel_base", lambda hp: 2**(stats.randint(6,9).rvs())),
+            ("kernel_size", lambda hp: stats.randint(6, 24).rvs()),
+            # ("dilation_base", lambda hp: stats.randint(2, 4).rvs()),
+            ("learning_rate", lambda hp: learning_rate)
+        ]
+    
+    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+        return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
+
+    @property
+    def packed(self):
+        return False
+    
+    @property
+    def built(self):
+        return self._built
+    
+    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
+        return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, None, annotations, reporting_func)
+    
+    def from_hyperparams(self, **hyperparams):
+        self._built = False
+        self.optimiser = None
+        invalid_params = []
+        self.provided_keys = set()
+        for k, v in hyperparams.items():
+            if k in TemporalGraphPointingPrediction._ALLOWED_KEYS:
+                match k:
+                    case "input_features":
+                        self.__dict__["_input_size"] = len(v)
+                        # Need to identify the joints from the input features and define their indices and construct the edges map
+                        feature_set = set(v)
+                        provided_joints = set([j for j in UPPER_BODY_SKELETON_JOINTS if f"{j} X" in feature_set and f"{j} Y" in feature_set and f"{j} Z" in feature_set])
+                        self.__dict__["_joints"] = provided_joints
+                        self.__dict__["_edges"] = [edge for edge in UPPER_BODY_SKELETON_EDGES if edge[0] in provided_joints and edge[1] in provided_joints]
+                        
+                        # For each joint, which indices in the flat F dimension correspond to xyz
+                        joint_indices = {}
+                        feature_indices = {j: [] for j in provided_joints}
+                        joint_count = 0
+                        bio_feature_indices = []
+                        for idx, j in enumerate(v):
+                            joint_split = j.split(" ")
+
+                            joint = joint_split[0]
+                            if len(joint_split) > 1 and joint in provided_joints and joint_split[1] in ["X", "Y", "Z"]:
+                                feature_indices[joint].append(idx)
+                                if joint not in joint_indices:
+                                    joint_indices[joint] = joint_count
+                                    joint_count = joint_count + 1
+                            else:
+                                bio_feature_indices.append(idx)
+                        self.__dict__["_bio_feature_indices"] = bio_feature_indices
+                        self.__dict__["_joint_indices"] = joint_indices
+
+                        # Flattened pose indices, in joint order
+                        self.__dict__["_feature_indices"] = [
+                            idx
+                            for j in provided_joints
+                            for idx in feature_indices[j]
+                        ]
+                        # indices for non-joint data (angles, acceleration, distances, etc)
+                        self.provided_keys.add("_input_size")
+                        self.provided_keys.add("_joints")
+                        self.provided_keys.add("_edges")
+                        self.provided_keys.add("_feature_indices")
+                        self.provided_keys.add("_joint_indices")
+                        self.provided_keys.add("_bio_feature_indices")
+
+                    case "output_distribution":
+                        self.__dict__[f"_{k}"] = v
+                        if v:
+                            self.__dict__[f"_output_channels"] = 4
+                            self.__dict__[f"_output_class_sizes"] = 2
+                            self.__dict__["_loss_func"] = [negative_log_likelihood_loss, negative_log_likelihood_loss]
+                        else:
+                            self.__dict__[f"_output_channels"] = 2
+                            self.__dict__[f"_output_class_sizes"] = 1
+                            self.__dict__["_loss_func"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
+
+                    case _:
+                        self.__dict__[f"_{k}"] = v
+                        self.provided_keys.add(f"_{k}")
+
+            else:
+                invalid_params.append(k)
+        if len(invalid_params) > 0:
+            print(f"Invalid parameters were given and ignored: {', '.join(invalid_params)}")
+        # print(f"Using provided hyper-params: {self.provided_keys}")
+
+    def __init__(self, output_distribution, dropout=0.2, device="cuda", **kwargs):
+        super().__init__()
+        self.optimiser = None
+        self._built = False
+        self.name = "ST-GCN"
+        self.device = device
+        self.dropout = dropout
+        self.from_hyperparams(**({"output_distribution": output_distribution} | kwargs))
+
+    def build_network(self, hyperparams = None):
+        if hyperparams is not None:
+            self.from_hyperparams(**hyperparams)
+        print(f"Building from hyper-params: {self.provided_keys}")
+        
+        # Take Joint features only, output to hidden layer size
+        self.stgcn = STGCN(hidden=self._hidden_size, device=self.device)
+
+        # dilation_size = self._dilation_base ** i
+        dilation_size = 1
+        padding = (self._kernel_size-1) # * dilation_size
+        bio_feature_count = len(self._bio_feature_indices)
+        # take biomechanics size 
+        self.tcn   = TCNBlockLayer(bio_feature_count, self._hidden_size, self._kernel_size, stride=1, dilation=dilation_size,
+                                     padding=padding, dropout=self.dropout, device=self.device)
+        
+        self.fusion = STGCNTCNFusionHead(self._hidden_size, self._hidden_size, self._output_channels, self._predicted_frames, device=self.device)
+
+        print(f"ST-GCN Model")
+        print(f"  | Possible Joints: {UPPER_BODY_SKELETON_JOINTS}")
+        print(f"  | Model I/O       - In: (B x {self._window_size} x {self._input_size}), Out: ({self._output_channels} x {self._predicted_frames})")
+        print(f"  | STGCN I/O       - In Channel: 3, Out: {self._hidden_size}")
+        print(f"  | TCN I/O         - In Channel: {bio_feature_count}, Out: {self._hidden_size}, Padding: {padding}, kernel: {self._kernel_size}")
+        print(f"  | Fusion Head I/O - In Channel: ({self._hidden_size} x {self._hidden_size}), Out: ({self._output_channels} x {self._predicted_frames})")
+        print(f"  | Joints (N={len(self._joints)}): {self._joints}")
+        print(f"  | Biomechanical Measures ({len(self._bio_feature_indices)}): {self._bio_feature_indices}")
+        print(f"  | Feature Indices ({len(self._feature_indices)}): {self._feature_indices}")
+        print(f"  | Edges (N={len(self._edges)}): {self._edges}")
+        self.edge_index = torch.tensor([
+            [self._joint_indices[a], self._joint_indices[b]] for a, b in self._edges
+        ], device=self.device).T
+        print(f"  | Edge Index ({self.edge_index.shape}): {self.edge_index}")
+
+        self.optimiser = optim.Adam(self.parameters(), lr=self._learning_rate)
+        self._built = True
+
+    def forward(self, X, seq_lengths=None):
+        assert self._built
+        
+        pose = extract_pose_tensor(X, self._feature_indices, len(self._joints))
+        # print(f"  | Extracted Pose - {pose.shape}, expecting (B x T x J x 3)")
+        h_skel = self.stgcn(pose, self.edge_index)
+
+        bio  = X[..., self._bio_feature_indices]
+        bio  = bio.transpose(1,2)
+        h_bio, padding_mask  = self.tcn(bio)
+
+        return self.fusion(h_skel, h_bio.transpose(1,2))
 
 class LSTMPointingPrediction(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_distribution", "learning_rate"])
@@ -210,7 +444,6 @@ class LSTMPointingPrediction(nn.Module):
             # "hidden_size": sorted(prng.choice(np.arange(8, 64, dtype=int), size=8, replace=False).tolist(), reverse=True),
             ("hidden_size", lambda hp: 2**(stats.randint(3,8).rvs())),
             ("lstm_layers", lambda hp: stats.randint(1, 4).rvs()),
-            ("fcn_layers", lambda hp: stats.randint(2, 8).rvs()),
             ("fcn_width", lambda hp: 2**(stats.randint(3,7).rvs())),
             ("learning_rate", lambda hp: learning_rate)
         ]
@@ -224,7 +457,7 @@ class LSTMPointingPrediction(nn.Module):
         return self._built
     
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
-        return common_calc_loss(self._loss_func, predictions, labels, sequence_lengths, annotations, reporting_func)
+        return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func)
     
     def from_hyperparams(self, **hyperparams):
         self._built = False
@@ -239,10 +472,12 @@ class LSTMPointingPrediction(nn.Module):
                         self.__dict__[f"_{k}"] = v
                         if v:
                             self.__dict__[f"_output_channels"] = 4
-                            self.__dict__["_loss_func"] = negative_log_likelihood_loss
+                            self.__dict__[f"_output_class_sizes"] = 2
+                            self.__dict__["_loss_funcs"] = [negative_log_likelihood_loss, negative_log_likelihood_loss]
                         else:
                             self.__dict__[f"_output_channels"] = 2
-                            self.__dict__["_loss_func"] = torch.nn.MSELoss()
+                            self.__dict__[f"_output_class_sizes"] = 1
+                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
                     case _:
                         self.__dict__[f"_{k}"] = v
             else:
@@ -269,22 +504,14 @@ class LSTMPointingPrediction(nn.Module):
                     nn.init.zeros_(p)
                     p.data[self._hidden_size:2*self._hidden_size].fill_(1.0)
 
-        self.fc = nn.Linear(self._fcn_width, self._output_channels, device=self.device)
         nn.init.constant_(self.fc.bias, -1.) # set to low constant to reduce chance of creating inf predictions
         nn.init.normal_(self.fc.weight, mean=0., std=0.02)
 
-        if self._fcn_layers > 1:
-            hidden_to_fcn = nn.Linear(self._hidden_size, self._fcn_width, device=self.device)
-            nn.init.xavier_uniform_(hidden_to_fcn.weight)
-            nn.init.zeros_(hidden_to_fcn.bias)
-            seq = [hidden_to_fcn]
-            if self._fcn_layers > 2:
-                for _ in range(self._fcn_layers-2):
-                    fcn_layer = nn.Linear(self._fcn_width, self._fcn_width, device=self.device)
-                    nn.init.xavier_uniform_(fcn_layer.weight)
-                    nn.init.zeros_(fcn_layer.bias)
-                    seq.append(fcn_layer)
-            self.fc = nn.Sequential(*seq, self.fc)
+        self.fc = nn.Sequential([
+            nn.Linear(self._hidden_size, self._fcn_width, device=self.device),
+            nn.LeakyRelu(),
+            nn.Linear(self._fcn_width, self._output_channels, device=self.device),
+        ])
         
         self.optimiser = optim.RMSprop(self.parameters(), lr=self._learning_rate)
         self._built = True
@@ -366,7 +593,7 @@ class TCNPointingPrediction(nn.Module):
         return self._built
     
     def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
-        return common_calc_loss(self._loss_func, predictions, labels, None, annotations, reporting_func)
+        return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, None, annotations, reporting_func)
     
     def from_hyperparams(self, **hyperparams):    
         self._built = False
@@ -381,10 +608,12 @@ class TCNPointingPrediction(nn.Module):
                         self.__dict__[f"_{k}"] = v
                         if v:
                             self.__dict__[f"_output_channels"] = 4
-                            self.__dict__["_loss_func"] = negative_log_likelihood_loss
+                            self.__dict__[f"_output_class_sizes"] = 2
+                            self.__dict__["_loss_funcs"] = [negative_log_likelihood_loss, negative_log_likelihood_loss]
                         else:
                             self.__dict__[f"_output_channels"] = 2
-                            self.__dict__["_loss_func"] = torch.nn.MSELoss()
+                            self.__dict__[f"_output_class_sizes"] = 1
+                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
                     case _:
                         self.__dict__[f"_{k}"] = v
             else:
@@ -493,10 +722,14 @@ def build_target_crosshairs(labels, predictions, sequence_lengths, annotations, 
     for i, annotation in enumerate(annotations):
         target = annotation[PointingDatasetBuilder.TARGET_INFO][:2]
         sequence_end = int(sequence_lengths[i])
-        sequence_yaw_true = labels[sequence_start:sequence_end, 0]
-        sequence_yaw_pred = predictions[sequence_start:sequence_end, 0]
-        sequence_pitch_true = labels[sequence_start:sequence_end, 1]
-        sequence_pitch_pred = predictions[sequence_start:sequence_end, 1]
+        sequence_yaw_true = labels[0][sequence_start:sequence_end]
+        sequence_yaw_pred = predictions[0][sequence_start:sequence_end]
+        if sequence_yaw_pred.ndim > 1:
+            sequence_yaw_pred = sequence_yaw_pred[:, 0]
+        sequence_pitch_true = labels[1][sequence_start:sequence_end]
+        sequence_pitch_pred = predictions[1][sequence_start:sequence_end]
+        if sequence_pitch_pred.ndim > 1:
+            sequence_pitch_pred = sequence_pitch_pred[:, 0]
         sequence_start = sequence_start + sequence_end
 
         # add the errors
@@ -749,6 +982,10 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
             model = LSTMPointingPrediction(output_distribution)
         case "TCN":
             model = TCNPointingPrediction(output_distribution)
+        case "STGCN":
+            model = TemporalGraphPointingPrediction(output_distribution)
+        case "GNN":
+            model = GraphPointingPrediction(output_distribution)
     
     def get_groups(a):
         match a.get(PointingDatasetBuilder.BEHAVIOUR_INFO, [None, None])[1]:
@@ -795,7 +1032,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         checkpoint_dir, args.cache_limit, get_features, frame_restrictions, 
         report_func=report_func, trials=train_validate_trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, 
         max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor, 
-        allow_padded_trials=args.padding_allowed, lr=args.learning_rate
+        allow_padded_trials=args.padding_allowed, lr=args.learning_rate, overlapping=args.overlapping, omit_nearby_windows=False
     )
     
     input_features = hyperparams.get("input_features", input_feature_lists[0])
@@ -819,6 +1056,8 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         hyperparams.get("window_size", -1), 
         args.cache_limit,
         allow_padded_trials=args.padding_allowed,
+        overlapping=args.overlapping,
+        omit_nearby_windows=False,
         frame_restrictions=frame_restrictions(hyperparams),
         sample_rate=sample_rate,
         trials=train_trials
@@ -836,6 +1075,8 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         hyperparams.get("window_size", -1), 
         args.cache_limit,
         allow_padded_trials=args.padding_allowed,
+        overlapping=args.overlapping,
+        omit_nearby_windows=False,
         frame_restrictions=frame_restrictions(hyperparams),
         sample_rate=sample_rate,
         trials=validate_trials
@@ -882,6 +1123,8 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         hyperparams.get("window_size", -1), 
         args.cache_limit,
         allow_padded_trials=args.padding_allowed,
+        overlapping=args.overlapping,
+        omit_nearby_windows=False,
         frame_restrictions=frame_restrictions(hyperparams),
         sample_rate=sample_rate,
         trials=test_trials
@@ -943,9 +1186,12 @@ def process_args():
     parser.add_argument("--learning_rate",                  type=float,nargs="?",   help="Learning rate for model training",                default=0.01)
     parser.add_argument("--lstm",                                                   help="Use LSTM network",                                default=False, action='store_const', const=True)
     parser.add_argument("--tcn",                                                    help="Use TCN network",                                 default=False, action='store_const', const=True)
+    parser.add_argument("--stgcn",                                                  help="Use STGCN network",                               default=False, action='store_const', const=True)
+    parser.add_argument("--gnn",                                                    help="Use GNN network",                               default=False, action='store_const', const=True)
     parser.add_argument("--distribution",                                           help="Predict distribution rather than point values",   default=False, action='store_const', const=True)
+    parser.add_argument("--overlapping",                                            help="Use overlapping sliding windows",                 default=False, action='store_const', const=True)
     parser.add_argument("--resume",                                                 help="Pick-up from last run model",                     default=False, action='store_const', const=True)
-    parser.add_argument("--checkpoint",                     type=Path, nargs="?",   help="Pick-up from a specific checkpoint",              default=None),
+    parser.add_argument("--checkpoint",                     type=Path, nargs="?",   help="Pick-up from a specific checkpoint",              default=None)
     parser.add_argument("--eval_only",                                              help="Load model provided with --checkpoint without continuing training and evaluate it.", default=False, action='store_const', const=True)
     args = parser.parse_args()
 
@@ -997,7 +1243,13 @@ def process_args():
         parser.print_help()
         exit(1)
 
-    architecture = "LSTM" if args.lstm or not args.tcn else "TCN"
+    architecture = "TCN"
+    if args.lstm:
+        architecture = "LSTM"
+    elif args.stgcn:
+        architecture = "STGCN"
+    elif args.gnn:
+        architecture = "GNN"
     expected_trial_length = 450
 
     if checkpoint_dir is None:

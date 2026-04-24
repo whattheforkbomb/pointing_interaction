@@ -557,7 +557,7 @@ class PointingDatasetBuilder():
         return trials if len(trials) > 0 else None
     
     @staticmethod
-    def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str, dict[str, int]], tuple[pd.DataFrame, dict[str, int]]] | None, allow_padded_trials: bool, feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, frame_restrictions=ANY_PHASE, overlapping: bool = True, progress=None, workers=16, log_file=None):
+    def parallel_sliding_window_generation(trials, window_size, gap_filling: Callable[[pd.DataFrame, str, dict[str, int]], tuple[pd.DataFrame, dict[str, int]]] | None, allow_padded_trials: bool, feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], predicted_frames = -1, resample = 1, trial_cache = OrderedDict(), cache_limit: int = 0, frame_restrictions=ANY_PHASE, overlapping: bool = False, omit_nearby_windows: bool = True, progress=None, workers=16, log_file=None):
         
         step_size = -1 if window_size == -1 else (window_size*resample)
         scaled_prediction_range = predicted_frames*resample if predicted_frames > 0 else predicted_frames
@@ -744,12 +744,17 @@ class PointingDatasetBuilder():
             all_possible_sliding_windows = sliding_window_view(sample_range, step_size)
 
             # based on the sample rate, pick the windows where the frame frequency matches the sample rate (e.g. frames [0, 5, 10, ...], [1, 6, 11, ...], ... for a sample rate of 5)
+
             for i in range(resample):
-                sliding_step = i
-                if not overlapping and scaled_prediction_range > 0:
+                sliding_step = step_size
+                if overlapping and scaled_prediction_range > 0:
                     sliding_step = scaled_prediction_range
-                resampled_windows = all_possible_sliding_windows[::step_size, sliding_step::resample]
+                resampled_windows = all_possible_sliding_windows[::sliding_step, i::resample]
                 for j in range(resampled_windows.shape[0]):
+                    # filter nearby resampled windows if we have many per trial
+                    if omit_nearby_windows and (resampled_windows.shape[0] > resample and j % resample == i):
+                        warnings.append(f"{trial_key} - Skipping window {j} for resample {i} as nearby frames already sampled")
+                        continue
                     # take window
                     sw = resampled_windows[j]
                     window_len = sw.shape[0]
@@ -764,8 +769,8 @@ class PointingDatasetBuilder():
                     sw_len = sw.shape[0]
                     if sw.shape[0] > 0:
                         if sw_len == window_len or allow_padded_trials:
-                            if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
-                                sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
+                            # if feature_extractor(df.loc[sw,:], trial_key)[0] is not None:
+                            sliding_windows.append((trial_key, trial_file, sw, trial_annotations))
                         else:
                             warnings.append(f"{trial_key} - Sliding window is missing frames (Expect {window_len}, got {sw_len}) - sample: {j}, length: {length}, first frame: {first_window_idx}, meta: {phase_frame_indices}, last valid frame: {last_valid_frame}")
                     else:
@@ -883,13 +888,14 @@ class PointingDatasetBuilder():
                  feature_extractor: Callable[[pd.DataFrame, str], tuple[np.ndarray, np.ndarray, np.ndarray]], 
                  predicted_frames: int = -1, window_size = 50, cache_limit = 1024, 
                  frame_restrictions=ANY_PHASE, sample_rate=1, limit=-1, flatten_sequences = False, allow_padded_trials = False,
-                 overlapping = True, restrictions: Callable[[str, dict[str, Any]], bool] | None = None, trials = None):
+                 overlapping = False, omit_nearby_windows = True, restrictions: Callable[[str, dict[str, Any]], bool] | None = None, trials = None):
         super().__init__()
         self.feature_extractor = feature_extractor
         self.gap_filling = gap_filling
         self.predicted_frames = predicted_frames if predicted_frames > 0 else -1
         self.sample_rate = sample_rate
         self.overlapping = overlapping
+        self.omit_nearby_windows = omit_nearby_windows
         self.windows = []
         self.feature_transformations = []
         self.window_size = window_size
@@ -904,7 +910,7 @@ class PointingDatasetBuilder():
         self.windows, dataset_breakdown, excluded_breakdown = PointingDatasetBuilder.parallel_sliding_window_generation(
             self.trials.items(), self.window_size, self.gap_filling, predicted_frames=self.predicted_frames, resample=self.sample_rate,
             allow_padded_trials=self.allow_padded_trials, feature_extractor=self.feature_extractor, trial_cache=self.cache, 
-            cache_limit=self.cache_limit, frame_restrictions=self.frame_restrictions, overlapping=self.overlapping, progress=progress_bar, 
+            cache_limit=self.cache_limit, frame_restrictions=self.frame_restrictions, overlapping=self.overlapping, omit_nearby_windows=self.omit_nearby_windows, progress=progress_bar, 
             workers=workers, log_file=log_file
         )
         

@@ -7,6 +7,7 @@ from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, root_mean_
 import math
 import traceback
 from pathlib import Path
+from functools import reduce
 
 # from torchsummary import summary
 
@@ -92,50 +93,6 @@ def unpack_batch(labels, predictions, sequence_lengths):
             # print(f"Removed padding - labels: {unbatched_labels.shape} - predictions: {unbatched_predictions.shape}")
 
     return unbatched_labels, unbatched_predictions
-
-
-def masked_global_average_pooling(features, mask):
-    """
-    features: [B, C, T]
-    mask:     [B, 1, T]  with 1=valid, 0=invalid
-    """
-    masked = features * mask          # [B, C, T]
-    summed = masked.sum(dim=-1)       # [B, C]
-    count = mask.sum(dim=-1).clamp_min(1e-8)  # [B, 1]
-    return summed / count             # [B, C]
-
-
-def masked_tcn_output(model_output, mask, receptive_field, predicted_frames):
-    """
-    features: [B, C, T]
-    tcn_mask: [B, 1, T]
-    receptive_field: integer for the TCN (how far back each frame depends on.)
-
-    returns: pooled features for last N frames: [B, C, N]
-    """
-    B, C, T = model_output.shape
-
-    out_indices = list(range(T-predicted_frames, T))
-    pooled = []
-
-    for t in out_indices:
-        # Valid region for this output timestep:
-        start = max(0, t - (receptive_field - 1))
-        end   = t + 1  # inclusive in slicing logic
-        
-        # Build mask selecting only the RF for this timestep
-        rf_mask = torch.zeros_like(mask)
-        rf_mask[:,:,start:end] = 1.0
-        
-        # Intersect with the propagated TCN mask
-        final_mask = rf_mask * mask
-        
-        pooled.append(
-            masked_global_average_pooling(model_output, final_mask)
-        )
-    
-    # Shape: list of [B, C] → [B, C, N]
-    return torch.stack(pooled, dim=-1)
 
 def pad_tailing(df, expected_sequence_length, index_cadence=1, dtype=np.float32):
     missing_rows = expected_sequence_length - df.shape[0]
@@ -286,7 +243,50 @@ def plot_stats(cms, tloss, vloss, output_dir):
     fig.savefig(join(output_dir, f"Losses.png"))
     plt.close(fig)
 
-# Model
+### Model
+## TCN
+def masked_global_average_pooling(features, mask):
+    """
+    features: [B, C, T]
+    mask:     [B, 1, T]  with 1=valid, 0=invalid
+    """
+    masked = features * mask          # [B, C, T]
+    summed = masked.sum(dim=-1)       # [B, C]
+    count = mask.sum(dim=-1).clamp_min(1e-8)  # [B, 1]
+    return summed / count             # [B, C]
+
+def masked_tcn_output(model_output, mask, receptive_field, predicted_frames):
+    """
+    features: [B, C, T]
+    tcn_mask: [B, 1, T]
+    receptive_field: integer for the TCN (how far back each frame depends on.)
+
+    returns: pooled features for last N frames: [B, C, N]
+    """
+    B, C, T = model_output.shape
+
+    out_indices = list(range(T-predicted_frames, T))
+    pooled = []
+
+    for t in out_indices:
+        # Valid region for this output timestep:
+        start = max(0, t - (receptive_field - 1))
+        end   = t + 1  # inclusive in slicing logic
+        
+        # Build mask selecting only the RF for this timestep
+        rf_mask = torch.zeros_like(mask)
+        rf_mask[:,:,start:end] = 1.0
+        
+        # Intersect with the propagated TCN mask
+        final_mask = rf_mask * mask
+        
+        pooled.append(
+            masked_global_average_pooling(model_output, final_mask)
+        )
+    
+    # Shape: list of [B, C] → [B, C, N]
+    return torch.stack(pooled, dim=-1)
+
 # derived from https://www.kaggle.com/code/ceshine/pytorch-temporal-convolutional-networks
 class TCNBlockLayer(nn.Module):
     '''
@@ -367,15 +367,53 @@ class TCNBlockLayer(nn.Module):
             out = (second_conv.unsqueeze(2)).squeeze(2)
             return out, None
 
-# ST-GCN
-def extract_pose_tensor(X, feature_indices, num_joints):
+## ST-GCN
+# Due to the torso being omitted, we add edges to the head, as these are expressed relative to the torso
+UPPER_BODY_SKELETON_EDGES = [
+    ("HEAD", "CYCLOPS"),
+    ("HEAD", "CHIN"),
+    ("HEAD", "LEFT_SHOULDER"),
+    ("LEFT_SHOULDER", "LEFT_ELBOW"),
+    ("LEFT_ELBOW", "LEFT_HAND"),
+    ("LEFT_HAND", "LEFT_INDEX_BASE"),
+    ("LEFT_INDEX_BASE", "LEFT_INDEX_TIP"),
+    ("LEFT_HAND", "LEFT_PINKY_BASE"),
+    ("LEFT_PINKY_BASE", "LEFT_PINKY_TIP"),
+    ("HEAD", "RIGHT_SHOULDER"),
+    ("RIGHT_SHOULDER", "RIGHT_ELBOW"),
+    ("RIGHT_ELBOW", "RIGHT_HAND"),
+    ("RIGHT_HAND", "RIGHT_INDEX_BASE"),
+    ("RIGHT_INDEX_BASE", "RIGHT_INDEX_TIP"),
+    ("RIGHT_HAND", "RIGHT_PINKY_BASE"),
+    ("RIGHT_PINKY_BASE", "RIGHT_PINKY_TIP"),
+    ("HEAD", "PELVIS"),
+]
+
+UPPER_BODY_SKELETON_JOINTS = reduce(lambda acc, edge: acc | set(edge), UPPER_BODY_SKELETON_EDGES, set())
+
+def extract_pose_tensor(X: np.ndarray, feature_indices, num_joints, temporal=True):
     """
-    X: [B, T, F]
-    return: [B, T, J, 3]
+    X: [B, T, F] o [B, F]
+    return: [B, T, J, 3] or [B, J, 3]
     """
-    B, T, _ = X.shape
-    pose = X[..., feature_indices]          # [B, T, J*3]
-    pose = pose.view(B, T, num_joints, 3)
+
+    if temporal:
+        if X.ndim > 2:
+            B, T, _ = X.shape
+            pose = X[..., feature_indices]          # [B, T, J*3]
+            pose = pose.view(B, T, num_joints, 3)
+        else:
+            T, _ = X.shape
+            pose = X[..., feature_indices]          # [T, J*3]
+            pose = pose.view(T, num_joints, 3)
+    else:
+        if X.ndim > 1:
+            B, _ = X.shape
+            pose = X[..., feature_indices]          # [B, J*3]
+            pose = pose.view(B, num_joints, 3)
+        else:
+            pose = X[feature_indices]               # [J*3]
+            pose = pose.view(num_joints, 3)
     return pose
 
 class SpatialGCN(nn.Module):
@@ -454,13 +492,12 @@ class STGCNTCNFusionHead(nn.Module):
 ### Training
 ## Training Util
 def negative_log_likelihood_loss(predictions, labels):
-    mean = predictions[..., :2] #[..., None]
+    mean = predictions[..., 0]
     
     # std.dev. for yaw and pitch
     # need to clone to avoid softplus interfering with backpropogation
-    sigma = predictions[..., 2:].clone() #[..., None]
+    sigma = predictions[..., 1].clone()
     # sigma = (sigma + 180) / 360
-    # ensure we always obtain a positive value for the std.dev
 
     # ensure std.dev is > 0
     sigma = F.softplus(sigma) + 1e-5
@@ -468,7 +505,7 @@ def negative_log_likelihood_loss(predictions, labels):
     sigma = torch.clamp(sigma, min=1e-6)
     
     normals = torch.distributions.Normal(mean, sigma)
-    return -normals.log_prob(labels).mean()
+    return -normals.log_prob(labels)
 
 def load_input_features(input_feature_list_paths, recurrent_model = False):
     def load_features_from_list(feature_list_path):
@@ -517,7 +554,8 @@ def load_output_features(output_feature_list_paths, classification=False):
 def halving_random_parameter_search(
     model, training_data_dirs, input_feature_lists, output_features, expected_trial_length,
     sample_rate, checkpoint_dir, cache_limit, feature_extractor, frame_restrictions, report_func=(None, None),
-    trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, halving_factor=1.5, allow_padded_trials=False, epsilon=5e-3, lr=2e-3, overlapping=True
+    trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, halving_factor=1.5, 
+    allow_padded_trials=False, epsilon=5e-3, lr=2e-3, overlapping=False, omit_nearby_windows=True
 ):
     model_tuning_dir = join(checkpoint_dir, "Tuning")
     if not isdir(model_tuning_dir):
@@ -628,6 +666,7 @@ def halving_random_parameter_search(
                     allow_padded_trials=allow_padded_trials,
                     frame_restrictions=frame_restrictions(hp),
                     overlapping=overlapping,
+                    omit_nearby_windows=omit_nearby_windows,
                     sample_rate=sample_rate,
                     trials=trials
                 )
