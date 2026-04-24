@@ -118,9 +118,9 @@ output_feature_list = load_output_features("G:/PhD/interaction_study_data/phase_
 output_features = [x[0] for x in output_feature_list]
 # print(input_features, output_features)
 expected_length = 450
-resample = 5
-window_size = 300 // resample
-predicted = 10
+resample = 1
+window_size = 300
+predicted = 200
 nan_strategy = lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_length, log=None, phase_frame_indices=phase_frame_indices)
 # exit()
 # Build dataset from training trials
@@ -134,7 +134,7 @@ train_dataset_builder = PointingDatasetBuilder(
     window_size, 
     8000,
     allow_padded_trials=False,
-    frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+    frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
     sample_rate=resample,
     trials=train_trials
 )
@@ -212,7 +212,7 @@ for idx, (train, test, fields) in enumerate(cv_folds):
     train_rand = None
     train_labels = {}
     with Progress() as p_bar:
-        t_task = p_bar.add_task("Checking Ratio of training trial labels")
+        t_task = p_bar.add_task("Checking Ratio of training trial labels", total=len(train))
 
         for t in train:
             f, l, s, annotations = train_dataset[t]
@@ -220,19 +220,19 @@ for idx, (train, test, fields) in enumerate(cv_folds):
             if behaviour not in train_labels:
                 train_labels[behaviour] = {}
             
-            if train_rand is None and behaviour in ["HIPFIRE", "OUTSTRETCHED", "PROXIMAL"]:
-                print("Random train pointing sample")
-                print(l.shape, annotations)
-                print(l)
+            # if train_rand is None and behaviour in ["HIPFIRE", "OUTSTRETCHED", "PROXIMAL"]:
+            #     print("Random train pointing sample")
+            #     print(l.shape, annotations)
+            #     print(l)
             
             for l_idx in range(l.shape[0]):
                 label = int(l[l_idx][0])
                 if label not in train_labels[behaviour]:
                     train_labels[behaviour][label] = 0
                 train_labels[behaviour][label] = train_labels[behaviour][label] + 1
-        p_bar.advance(t_task)
+            p_bar.advance(t_task)
     print(f"Training Output Label breakdown: {train_labels}")
-    train_rand = prng.randint(0, len(t))
+    train_rand = prng.randint(0, len(train))
     f, l, s, annotations = train_dataset[train_rand]
     print("Random train sample")
     print(l.shape, annotations)
@@ -241,7 +241,7 @@ for idx, (train, test, fields) in enumerate(cv_folds):
 
     test_labels = {}
     with Progress() as p_bar:
-        t_task = p_bar.add_task("Checking Ratio of validation trial labels")
+        t_task = p_bar.add_task("Checking Ratio of validation trial labels", total=len(train))
 
         for t in test:
             f, l, s, annotations = train_dataset[t]
@@ -254,7 +254,7 @@ for idx, (train, test, fields) in enumerate(cv_folds):
                 if label not in test_labels[behaviour]:
                     test_labels[behaviour][label] = 0
                 test_labels[behaviour][label] = test_labels[behaviour][label] + 1
-        p_bar.advance(t_task)
+            p_bar.advance(t_task)
     print(f"Validation Output Label breakdown: {test_labels}")
 
     print('\n###############################\n')
