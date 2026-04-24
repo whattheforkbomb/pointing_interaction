@@ -125,6 +125,28 @@ def main():
     #        so there's presently no way to check which frames belong to which trial, or how to line them up.
     #       That said, the idea is that we want to see that we have a low false-positive rate during rest and in non-pointing trials, but 
     #        successful detection of a pointing frame in the vast majority of trials
+    #       - Extend to check if hold detected within start or hold phase.
+    #       - What is the latency in the hit being detected
+
+    # test against `whole' system, not the model.
+    #   - Run against a trial, with no overlapping predicted frames
+    #   - Can include additional heuristics to reduce FP error
+
+    # Predicated on pointing data
+    #   - Success (TP) - hold detected in hold or start 
+    #       - Extend to ensure detected after start phase detected
+    #   - Failure (FN) - Didn't predict in start or hold
+    #   - Failure (FP) - Did the model detect hold in Null phases?
+    #   - Success (TN) - Didn't detect hold inside the null phases
+
+    # Predicated on Non-Pointing data
+    #   - Success - Didn't detect hold
+    #   - Failure - Detect Hold Phase
+
+    # Success Latency
+    #   - How delayed is the Hold phase hit after pointing starts
+
+    # Percentage of frames correctly labelled
     
     
     pass
