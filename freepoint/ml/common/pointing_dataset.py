@@ -467,6 +467,9 @@ class PointingDataset(Dataset):
             if len(labels.shape) > 1:
                 labels = labels.ravel()
             # print(f"Flattened - input: {features.shape}, labels: {labels.shape}")
+        annotations["FIRST_FRAME_IDX"] = first_frame_idx
+        annotations["LAST_FRAME_IDX"] = window[-1]
+        annotations["TRIAL_KEY"] = sample_key
         return (features, labels, seq_length, annotations)
         # return (features, labels, seq_length)
 
@@ -742,10 +745,10 @@ class PointingDatasetBuilder():
 
             # based on the sample rate, pick the windows where the frame frequency matches the sample rate (e.g. frames [0, 5, 10, ...], [1, 6, 11, ...], ... for a sample rate of 5)
             for i in range(resample):
-                sliding_step = resample
+                sliding_step = i
                 if not overlapping and scaled_prediction_range > 0:
                     sliding_step = scaled_prediction_range
-                resampled_windows = all_possible_sliding_windows[::step_size, i::sliding_step]
+                resampled_windows = all_possible_sliding_windows[::step_size, sliding_step::resample]
                 for j in range(resampled_windows.shape[0]):
                     # take window
                     sw = resampled_windows[j]

@@ -459,7 +459,7 @@ def main(root_dir: Path, plot_dir: Path):
                         if with_full_plots and plot_rows:
                             for trial, hold_phase_indices, annotation in plot_rows:
                                 if group_name in annotation and g in annotation[group_name] and feature in trial:
-                                    if hold_phase_index is not None:
+                                    if hold_phase_indices is not None:
                                         data_frames = trial.loc[hold_phase_indices, feature].values.reshape(-1)
                                     else:
                                         data_frames = trial[feature].values.reshape(-1)

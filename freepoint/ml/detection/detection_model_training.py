@@ -531,7 +531,7 @@ class TCNPointingRecognition(nn.Module):
 
 ####  Data loading and reporting  ####
 def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, confusion_matrix):
-    for i, (_, _, output_matrix, get_groups) in enumerate(confusion_matrix):
+    for i, (name, class_size, output_matrix, trial_level_metrics, get_groups) in enumerate(confusion_matrix):
         sequence_start = 0
         for j, annotation in enumerate(annotations):
             groups = get_groups(annotation)
@@ -542,14 +542,51 @@ def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotati
             for g in groups:
                 output_matrix[g]["ACTUAL"].extend(sequence_labels)
                 output_matrix[g]["PREDICTION"].extend(sequence_output)
+                trial_key = annotation["TRIAL_KEY"]
+                if trial_key not in trial_level_metrics[g]:
+                    trial_level_metrics[g][trial_key] = {
+                        "Any-hit": 0,
+                        "Window Any-hit": 0,
+                        "Frames": 0,
+                        "False-Positives": 0,
+                        "Pointing Window Count": 0
+                    }
+                match class_size:
+                    case 1:
+                        anyhit_labels = [1.]
+                    case 3 if "POINTING_PHASE_NUMERIC" in name:
+                        anyhit_labels = [2.]
+                    case 3 if not "POINTING_PHASE_NUMERIC" in name:
+                        anyhit_labels = [1.,2.]
+                    case 5:
+                        anyhit_labels = [2.,5.]
+                hit_indices = np.isin(sequence_labels, anyhit_labels)
+                fp_indices = (~hit_indices & np.isin(sequence_output, anyhit_labels))
+                fp_frames = np.sum(fp_indices)
+
+                trial_level_metrics[g][trial_key]["Frames"] = trial_level_metrics[g][trial_key]["Frames"] + sequence_labels.shape[0]
+
+                if fp_frames > 0:
+                    trial_level_metrics[g][trial_key]["False-Positives"] = trial_level_metrics[g][trial_key]["False-Positives"] + fp_frames
+                
+                pointing_present = np.any(sequence_labels[hit_indices])
+                if pointing_present:
+                    trial_level_metrics[g][trial_key]["Pointing Window Count"] = trial_level_metrics[g][trial_key]["Pointing Window Count"] + 1
+                    hit = np.any(sequence_labels[hit_indices] == sequence_output[hit_indices])
+
+                    if hit:
+                        trial_level_metrics[g][trial_key]["Window Any-hit"] = trial_level_metrics[g][trial_key]["Window Any-hit"] + 1
+                        trial_level_metrics[g][trial_key]["Any-hit"] = 1
+                
 
 def plot_phase_confusion_matrix(plot_dir, idx, plots):
     # reset
     if plot_dir is None:
-        for name, class_size, output_matrix, _ in plots:
+        for name, class_size, output_matrix, trial_level_metrics, _ in plots:
             for k in output_matrix.keys():
                 output_matrix[k]["ACTUAL"] = []
                 output_matrix[k]["PREDICTION"] = []
+                trial_level_metrics[k] = {}
         return
     
     if not isdir(plot_dir):
@@ -558,9 +595,11 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
     cmap = 'bone'
     norm = mpl.colors.Normalize(vmin=0., vmax=1.)
     overall_stats = ["Class,Behaviour,Precision,Recall,MacroF1-Score"]
+
+    ## Process Per-Frame Metrics and Confusion matrix
     fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, _ in plots]), nrows=len(plots), figsize=(16,9), sharex=True, sharey=True)
     fig.suptitle("Phase Confusion Matrices")
-    for i, (name, class_size, output_matrix, _) in enumerate(plots):
+    for i, (name, class_size, output_matrix, trial_level_metrics, _) in enumerate(plots):
         match class_size:
             case 1:
                 class_labels = ["NULL", "POINTING"]
@@ -627,6 +666,25 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
     fig.savefig(join(plot_dir, f"{idx}-ConfusionMatrix.png"))
     plt.close(fig)
 
+
+    ## Process Trial Level Metrics
+    fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, _ in plots]), nrows=len(plots), figsize=(16,9), sharex=True, sharey=True)
+    fig.suptitle("Phase Confusion Matrices")
+    for i, (name, class_size, output_matrix, trial_level_metrics, _) in enumerate(plots):
+        behaviour_trial_metrics = { k: {
+            "Average Per Window Hit": 0,
+            "Hits": [],
+            "Misses": [],
+            "False-Positive Rate": 0
+            } for k in trial_level_metrics.keys()
+        }
+        for tlm_g in trial_level_metrics.keys():
+            hits = []
+            misses = []
+            fp_rate = []
+            trial_count = []
+            for t_id, tlm in trial_level_metrics[tlm_g].items():
+                tlm["Any-hit"]
 
 # How to extract features and labels from the data
 def get_features(dataframe, in_features, out_features, expected_sequence_length, predicted_frames = -1, cadence=1, log=None):
@@ -804,7 +862,14 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
                 "PREDICTION": []
             }
         }
-        confusion_matrix.append((of, of_size, cm, get_groups))
+        tlm = {
+            "OVERALL": {},
+            "HIPFIRE": {},
+            "PROXIMAL": {},
+            "OUTSTRETCHED": {},
+            "NOT POINTING": {}
+        }
+        confusion_matrix.append((of, of_size, cm, tlm, get_groups))
 
     overlapping = not args.no_overlapping
     report_func = (
@@ -971,7 +1036,7 @@ def process_args():
     parser.add_argument("--lstm",                                                   help="Use LSTM network",                                default=False, action='store_const', const=True)
     parser.add_argument("--tcn",                                                    help="Use TCN network",                                 default=False, action='store_const', const=True)
     parser.add_argument("--stgcn",                                                  help="Use STGCN network",                               default=False, action='store_const', const=True)
-    parser.add_argument("--no_overlapping",                                            help="Do not use overlapping sliding windows",                 default=True, action='store_const', const=False)
+    parser.add_argument("--no_overlapping",                                         help="Do not use overlapping sliding windows",                 default=True, action='store_const', const=False)
     parser.add_argument("--resume",                                                 help="Pick-up from last run model",                     default=False, action='store_const', const=True)
     parser.add_argument("--checkpoint",                     type=Path, nargs="?",   help="Pick-up from a specific checkpoint",              default=None)
     parser.add_argument("--eval_only",                                              help="Load model provided with --checkpoint without continuing training and evaluate it.", default=False, action='store_const', const=True)

@@ -109,8 +109,22 @@ def main():
     # TODO
     #   For a given model, evaluate accuracy metrics.
     #   - Per-Frame Metrics (F1 Score, Precision, Recall) -- Necessary to understand how accurate the model is at classifying pointing phases
-    #   - Per Window Metrics (Any-Hit Rate vs False Positive Rate) -- While it would be good to have a model that is good per-frame
+    #   
+    #   - Per Window Metrics (Any-Hit Rate vs False Positive Rate) 
+    #       While it would be good to have a model that is good per-frame, this isn't strictly necessary for practical use.
+    #       In order to process a pointing gesture, what we need is to accurately detect at least 'one' valid pointing frame, with a low false-positive rate.
+    #       As such, for each window, we should evaluate:
+    #           - If a pointing frame was present, was a valid pointing prediction also made?
+    #           - What is the false-positive rate for the hold-phase?
+    #       A good model will have a low FP and detect at least one hold-phase per pointing gesture.
+    #       To complement this, we could also look at the start-phase accuracy. If this is good, we can use as a prior/predicate for detecting pointing
+    #        gestures, e.g. a hold-phase must be detected within x frames of a window containing >70% Start phase, or other similar heuristics.
     #       
+    #   - Per Trial Metrics -- Same as above, but looking at the whole trial
+    #       Not sure how feasible at the moment, since the dataset doesn't contain the trial id in the annotations, just the participant ID,
+    #        so there's presently no way to check which frames belong to which trial, or how to line them up.
+    #       That said, the idea is that we want to see that we have a low false-positive rate during rest and in non-pointing trials, but 
+    #        successful detection of a pointing frame in the vast majority of trials
     
     
     pass
