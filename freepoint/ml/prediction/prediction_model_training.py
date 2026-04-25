@@ -79,8 +79,8 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
     # We want the total loss for each 'head' of the output
     # We could weight each output if one is performing worse, but given we mirror the dataset, this should be fine.
     total_loss = None
-    predictions = []
-    labels = []
+    output_predictions = []
+    output_labels = []
     output_start = 0
 
     for i, class_size in enumerate(output_class_sizes):
@@ -99,13 +99,13 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         output_start = output_end
         
         if reporting_func is not None:
-            predictions.append(output_group.cpu().numpy())
-            labels.append(unpacked_labels[:, i].cpu().numpy())
+            output_predictions.append(output_group.cpu().numpy())
+            output_labels.append(unpacked_labels[:, i].cpu().numpy())
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
         unpacked_lengths = sequence_lengths.numpy() if sequence_lengths is not None else (np.zeros(len(annotations), dtype=int) + labels.shape[1])
-        reporting_func(unpacked_labels, predictions, unpacked_lengths.tolist(), annotations)
+        reporting_func(output_labels, output_predictions, unpacked_lengths.tolist(), annotations)
 
     return total_loss
 
