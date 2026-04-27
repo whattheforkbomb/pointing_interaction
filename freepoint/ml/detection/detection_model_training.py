@@ -23,7 +23,7 @@ from pathlib import Path
 from collections import OrderedDict
 import numpy as np
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
-from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch, ModelKeys, STGCN, STGCNTCNFusionHead, extract_pose_tensor, UPPER_BODY_SKELETON_EDGES, UPPER_BODY_SKELETON_JOINTS
+from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch, ModelKeys, STGCN, STGCNTCNFusionHead, extract_pose_tensor, UPPER_BODY_SKELETON_EDGES, UPPER_BODY_SKELETON_JOINTS, EASY_NON_POINTING, HARD_NON_POINTING
 
 ## Torch ML
 ### Model
@@ -193,7 +193,8 @@ class GraphPointingRecognition(nn.Module):
         self.name = "ST-GCN"
         self.device = device
         self.dropout = dropout
-        self.from_hyperparams(**({"output_class_sizes": output_class_sizes} | kwargs))
+        if output_class_sizes is not None:
+            self.from_hyperparams(**({"output_class_sizes": output_class_sizes} | kwargs))
 
     def build_network(self, hyperparams = None):
         if hyperparams is not None:
@@ -371,7 +372,8 @@ class LSTMPointingRecognition(nn.Module):
         self.output_window_size = -1
         self.device = device
         self.dropout = dropout
-        self.from_hyperparams(**({"output_class_sizes": output_class_sizes} | kwargs))
+        if output_class_sizes is not None:
+            self.from_hyperparams(**({"output_class_sizes": output_class_sizes} | kwargs))
 
 class TCNPointingRecognition(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "window_size", "predicted_frames", "channel_base", "kernel_size", "depth", "dilation_base", "dilation_base", "output_channels", "output_class_sizes", "residual_blocks", "one_by_one_conv", "learning_rate"])
@@ -478,7 +480,8 @@ class TCNPointingRecognition(nn.Module):
         self.name = "TCN"
         self.device = device
         self.dropout = dropout
-        self.from_hyperparams(**({"output_class_sizes": output_class_sizes} | kwargs))
+        if output_class_sizes is not None:
+            self.from_hyperparams(**({"output_class_sizes": output_class_sizes} | kwargs))
 
     def forward(self, x, mask=None, features_first=False):
         assert self._built
@@ -734,22 +737,6 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 
     return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length)
 
-EASY_NON_POINTING = set([
-    "WAVE", 
-    "CROSS-BODY-SHOULDER-STRETCH",
-    "CIRCLE-CLOCKWISE",
-    "CIRCLE-ANTICLOCKWISE",
-    "DRAW-INFINITY",
-    "ZIG-ZAG",
-    "CLAP",
-    "LIFT-ARMS"
-])
-
-HARD_NON_POINTING = set([
-    "PUSH-OUT",
-    "PULL-IN",
-    "REACH-FOR-OBJECT"
-])
 
 ### Program Setup and Start
 def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input_feature_lists, output_feature_list, skip_training, checkpoint_path, args):

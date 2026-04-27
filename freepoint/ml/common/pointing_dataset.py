@@ -515,7 +515,7 @@ class PointingDatasetBuilder():
     PARTICIPANT = "PARTICIPANT"
     ANNOTATIONS_FILE = "Annotations.json"
     DATASET_ID = "DATASET_ID"
-    POINTING_BEHAVIOURS = set(["PROXIMAL", "OUTSTRETCHED", "HIPFIRE"])
+    POINTING_BEHAVIOURS = set(["PROXIMAL", "OUTSTRETCHED", "HIPFIRE", "HIP_FIRE", "HIP-FIRE", "HIP FIRE"])
 
     ## Window restrictions
     HOLD_ONLY = "HOLD_ONLY"

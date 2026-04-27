@@ -37,6 +37,23 @@ class ModelKeys():
     MODEL_WEIGHTS = "model_state_dict"
     OPTIMISER_STATE = "optimizer_state_dict"
 
+EASY_NON_POINTING = set([
+    "WAVE", 
+    "CROSS-BODY-SHOULDER-STRETCH",
+    "CIRCLE-CLOCKWISE",
+    "CIRCLE-ANTICLOCKWISE",
+    "DRAW-INFINITY",
+    "ZIG-ZAG",
+    "CLAP",
+    "LIFT-ARMS"
+])
+
+HARD_NON_POINTING = set([
+    "PUSH-OUT",
+    "PULL-IN",
+    "REACH-FOR-OBJECT"
+])
+
 class json_serialize(json.JSONEncoder):
     def default(self, obj):
         if isinstance(obj, np.integer):
@@ -505,7 +522,7 @@ def negative_log_likelihood_loss(predictions, labels):
     sigma = torch.clamp(sigma, min=1e-6)
     
     normals = torch.distributions.Normal(mean, sigma)
-    return -normals.log_prob(labels).mean()
+    return -normals.log_prob(labels)
 
 def load_input_features(input_feature_list_paths, recurrent_model = False):
     def load_features_from_list(feature_list_path):

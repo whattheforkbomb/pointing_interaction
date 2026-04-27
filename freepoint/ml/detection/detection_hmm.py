@@ -521,7 +521,7 @@ args = parser.parse_args()
 input_feature_path = args.input_features
 input_features = load_input_features(input_feature_path, False)
 if len(input_features) < 1:
-    print(f"Not input features found at: {input_feature_path}")
+    print(f"No input features found at: {input_feature_path}")
     exit(2)
 
 output_feature_list = load_output_features(args.output_features, classification=True)

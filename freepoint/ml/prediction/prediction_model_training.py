@@ -83,6 +83,8 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
     output_labels = []
     output_start = 0
 
+    batched_loss = torch.zeros((len(annotations), len(output_class_sizes)), dtype=float)
+    # print(f"batch loss shape: {batched_loss.shape}")
     for i, class_size in enumerate(output_class_sizes):
         output_end = output_start+class_size
         # print(f"Getting outputs from {output_start} - {output_end} for label with {class_size} classes")
@@ -92,17 +94,19 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
             output_group = output_group.ravel() # remove output dim, as should only be 1D array
 
         i_loss = loss_funcs[i](output_group, unpacked_labels[:, i] if class_size == 1 else unpacked_labels[:, i].long()) # should already be a long?
-        if total_loss is None:
-            total_loss = i_loss
-        else:
-            print(f"Loss {total_loss}")
-            total_loss = total_loss + i_loss
-            print(f"Summed Loss {total_loss}")
-        output_start = output_end
+        batch_start_idx = 0
+        for j in range(len(annotations)):
+            batch_end_idx = batch_start_idx + (sequence_lengths[j] if sequence_lengths is not None else labels.shape[1])
+            batched_loss[j, i] = i_loss[batch_start_idx:batch_end_idx].sum()
+            batch_start_idx = batch_end_idx
         
         if reporting_func is not None:
             output_predictions.append(output_group.cpu().numpy())
             output_labels.append(unpacked_labels[:, i].cpu().numpy())
+
+        output_start = output_end
+
+    total_loss = batched_loss.sum(dim=1).mean()
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
