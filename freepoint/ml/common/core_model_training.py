@@ -505,7 +505,7 @@ def negative_log_likelihood_loss(predictions, labels):
     sigma = torch.clamp(sigma, min=1e-6)
     
     normals = torch.distributions.Normal(mean, sigma)
-    return -normals.log_prob(labels)
+    return -normals.log_prob(labels).mean()
 
 def load_input_features(input_feature_list_paths, recurrent_model = False):
     def load_features_from_list(feature_list_path):
