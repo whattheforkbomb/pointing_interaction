@@ -510,7 +510,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
             "Handed True Positives": [], 
             "Handed True Negatives": [], 
             "Handed False Positives": [], 
-            "Handed False Negatives": [], 
+            # "Handed False Negatives": [], 
             "Handed Frame-Level TP Rate": [],
             "Handed Frame-Level TN Rate": [],
             "Handed Frame-Level FP Rate": [],
@@ -593,6 +593,27 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                 # If pointing is not detected for the trial, treat as a miss
                 if not anyHit and not anyMiss:
                     anyMiss = True
+
+                trial_metrics["Behaviour"].append(behaviour)
+
+                trial_metrics["Any Hit"].append(anyHit)
+                trial_metrics["Any Miss"].append(anyMiss)
+
+                trial_metrics["True Positives"].append(trial_true_positive)
+                trial_metrics["True Negatives"].append(trial_true_negative)
+                trial_metrics["False Positives"].append(trial_false_positive)
+                trial_metrics["False Negatives"].append(trial_false_negative)
+
+                trial_metrics["Frame-Level TP Rate"].append(frame_true_positives / predicted_frame_count)
+                trial_metrics["Frame-Level TN Rate"].append(frame_true_negatives / predicted_frame_count)
+                trial_metrics["Frame-Level FP Rate"].append(frame_false_positives / predicted_frame_count)
+                trial_metrics["Frame-Level FN Rate"].append(frame_false_negatives / predicted_frame_count)
+                
+                trial_metrics["Handed Frame-Level TP Rate"].append(handed_frame_true_positives / predicted_frame_count)
+                trial_metrics["Handed Frame-Level TN Rate"].append(handed_frame_true_negatives / predicted_frame_count)
+                trial_metrics["Handed Frame-Level FP Rate"].append(handed_frame_false_positives / predicted_frame_count)
+                # trial_metrics["Handed Frame-Level FN Rate"].append(handed_frame_false_negatives / predicted_frame_count)
+
                 p_bar.advance(t_task)
 
 
