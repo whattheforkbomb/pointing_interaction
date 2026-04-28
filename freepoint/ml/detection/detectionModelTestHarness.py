@@ -74,22 +74,24 @@ class NetworkWrapper(DetectionModel):
             return predictions
         
 class PostHocHeuristics():
-    def apply_heuristics(self, prediction_labels, max_non_pointing_phase):
+    def apply_heuristics(self, prediction_labels):
         raise NotImplementedError("Please Implement this method")
 
 class NaiveModelHeuristics(PostHocHeuristics):
-    def __init__(self):
+    def __init__(self, max_non_pointing_phase):
         super().__init__()
+        self.max_non_pointing_phase = max_non_pointing_phase
+        print(f"Will accept pointing where predicted label is greater than: {self.max_non_pointing_phase}")
 
     # Find the first pointing frame
-    def apply_heuristics(self, prediction_labels, max_non_pointing_phase):
+    def apply_heuristics(self, prediction_labels):
         is_pointing = np.zeros(prediction_labels.shape[0])
         if prediction_labels.ndim == 1 or prediction_labels.shape[1] == 1:
             is_pointing[:] = np.rint(prediction_labels).astype(int)
         else:
             is_pointing[:] = np.argmax(prediction_labels, axis=1)
 
-        detected_pointing_phases = is_pointing[:] > max_non_pointing_phase
+        detected_pointing_phases = is_pointing[:] > self.max_non_pointing_phase
 
         pointing_event = np.nonzero(detected_pointing_phases)
         if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
@@ -139,7 +141,7 @@ class FreepointDetection():
 
         # TODO - setup queues for receiving input and for passing along labelled frames and detected gestures.
 
-    def detect_pointing(self, window, max_non_pointing_phase):
+    def detect_pointing(self, window):
         left_predictions = None
         right_predictions = None
 
@@ -176,8 +178,8 @@ class FreepointDetection():
         left_pointing = None
         right_pointing = None
         if left_predictions is not None and right_predictions is not None:
-            left_pointing = self.post_hoc_heuristics.apply_heuristics(left_predictions, max_non_pointing_phase)
-            right_pointing = self.post_hoc_heuristics.apply_heuristics(right_predictions, max_non_pointing_phase)
+            left_pointing = self.post_hoc_heuristics.apply_heuristics(left_predictions)
+            right_pointing = self.post_hoc_heuristics.apply_heuristics(right_predictions)
         else:
             print("Unable to make predictions with given input")
         
@@ -521,176 +523,178 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     print("\n########## Model Evaluation ##########\n")
 
     for wrapper_name, wrapper in [
-        ("Naive Model", FreepointDetection(models, NaiveModelHeuristics(), input_features, model_classes if model_classes < 5 else 3)),
+        ("Naive Model (Accept Pointing Events Only During Hold)", FreepointDetection(models, NaiveModelHeuristics(1), input_features, model_classes if model_classes < 5 else 3)),
+        ("Naive Model (Accept Pointing Events During Hold and Start)", FreepointDetection(models, NaiveModelHeuristics(0), input_features, model_classes if model_classes < 5 else 3) if model_classes > 2 else None),
         # ("Require Start Phase", FreepointDetection(models, NaiveModelHeuristics(), input_features, model_classes if model_classes < 5 else 3)),
     ]:
+        if wrapper is None:
+            # model is invalid
+            continue
         class_size = 2 if wrapper.class_sizes < 3 else wrapper.class_sizes
         print(f"Evaluating {wrapper_name} trial level performance")
-        for valid_pointing_phase in range(1, class_size):
-            pointing_phase_label = valid_pointing_detection_labels[-valid_pointing_phase]
-            max_non_pointing_phase = class_size-valid_pointing_phase
-            # evaluate post-hoc
-            trial_metrics = {
-                "Behaviour": [], # The type of gesture performed, for grouping
-                "Any Hit": [], # where the hold phase was correctly identified for at least one valid frame, or null for non-pointing gesture
-                "Any Miss": [], # where the hold phase was incorrectly identified for any invalid frame
-                "True Positives": [], # Where gesture detected, for valid frames only, for pointing gestures
-                "True Negatives": [], # Where gesture not detected, for any frame, for non-pointing gestures
-                "False Positives": [], # Where pointing is detected for invalid frames (non-pointing and rest frames in pointing gestures)
-                "False Negatives": [], # where pointing is not detected for a pointing gesture
-                "Frame-Level TP Rate": [],
-                "Frame-Level TN Rate": [],
-                "Frame-Level FP Rate": [],
-                "Frame-Level FN Rate": [],
-                # We could have pointing correctly labelled for the pointing/non-pointing hand, but then incorrectly detecting on the off-hand
-                # Same as above, but for where hold_detection in the offhand is treated as failure (more strict)
-                "Handed True Positives": [], 
-                "Handed True Negatives": [], 
-                "Handed False Positives": [], 
-                # "Handed False Negatives": [], 
-                "Handed Frame-Level TP Rate": [],
-                "Handed Frame-Level TN Rate": [],
-                "Handed Frame-Level FP Rate": [],
-                "Handed Frame-Level FN Rate": [],
-            }
-            print(f"-- where pointing detected during {pointing_phase_label} phase/s")
-            with Progress() as p_bar:
-                t_task = p_bar.add_task("Evaluating trial level performance", total=len(grouped_trial_windows))
-                w_task = p_bar.add_task("Processing input windows against model")
-                for trial in grouped_trial_windows.keys():
-                    frame_true_positives = 0
-                    frame_true_negatives = 0
-                    frame_false_positives = 0
-                    frame_false_negatives = 0
-                    handed_frame_true_positives = 0
-                    handed_frame_true_negatives = 0
-                    handed_frame_false_positives = 0
-                    predicted_frame_count = 0
-                    handed_trial_true_positive = False
-                    trial_true_positive = False
-                    trial_true_negative = False
-                    trial_false_positive = False
-                    handed_trial_false_positive = False
-                    trial_false_negative = False
-                    anyHit = False
-                    anyMiss = False
+        # evaluate post-hoc
+        trial_metrics = {
+            "Behaviour": [], # The type of gesture performed, for grouping
+            "Any Hit": [], # where the hold phase was correctly identified for at least one valid frame, or null for non-pointing gesture
+            "Any Miss": [], # where the hold phase was incorrectly identified for any invalid frame
+            "True Positives": [], # Where gesture detected, for valid frames only, for pointing gestures
+            "True Negatives": [], # Where gesture not detected, for any frame, for non-pointing gestures
+            "False Positives": [], # Where pointing is detected for invalid frames (non-pointing and rest frames in pointing gestures)
+            "False Negatives": [], # where pointing is not detected for a pointing gesture
+            "Frame-Level TP Rate": [],
+            "Frame-Level TN Rate": [],
+            "Frame-Level FP Rate": [],
+            "Frame-Level FN Rate": [],
+            # We could have pointing correctly labelled for the pointing/non-pointing hand, but then incorrectly detecting on the off-hand
+            # Same as above, but for where hold_detection in the offhand is treated as failure (more strict)
+            "Handed True Positives": [], 
+            "Handed True Negatives": [], 
+            "Handed False Positives": [], 
+            # "Handed False Negatives": [], 
+            "Handed Frame-Level TP Rate": [],
+            "Handed Frame-Level TN Rate": [],
+            "Handed Frame-Level FP Rate": [],
+            "Handed Frame-Level FN Rate": [],
+        }
+        with Progress() as p_bar:
+            t_task = p_bar.add_task("Evaluating trial level performance", total=len(grouped_trial_windows))
+            w_task = p_bar.add_task("Processing input windows against model")
+            for trial in grouped_trial_windows.keys():
+                frame_true_positives = 0
+                frame_true_negatives = 0
+                frame_false_positives = 0
+                frame_false_negatives = 0
+                handed_frame_true_positives = 0
+                handed_frame_true_negatives = 0
+                handed_frame_false_positives = 0
+                predicted_frame_count = 0
+                handed_trial_true_positive = False
+                trial_true_positive = False
+                trial_true_negative = False
+                trial_false_positive = False
+                handed_trial_false_positive = False
+                trial_false_negative = False
+                anyHit = False
+                anyMiss = False
 
-                    trial_annotations, trial_windows = grouped_trial_windows[trial]
-                    trial_windows = sorted(trial_windows, key=lambda x: x[0])
-                    p_bar.reset(w_task, total=len(trial_windows))
+                trial_annotations, trial_windows = grouped_trial_windows[trial]
+                trial_windows = sorted(trial_windows, key=lambda x: x[0])
+                p_bar.reset(w_task, total=len(trial_windows))
 
-                    behaviour = trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
-                    is_pointing_gesture = trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] in PointingDatasetBuilder.POINTING_BEHAVIOURS
-                    is_left_pointing_gesture = is_pointing_gesture and (trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "LEFT")
-                    is_right_pointing_gesture = is_pointing_gesture and (trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT")
-                        
-                    if len(trial_windows) < 1:
-                        print(f"Skipping {trial} as no windows generated")
-                        continue
+                behaviour = trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
+                is_pointing_gesture = trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1] in PointingDatasetBuilder.POINTING_BEHAVIOURS
+                is_left_pointing_gesture = is_pointing_gesture and (trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "LEFT")
+                is_right_pointing_gesture = is_pointing_gesture and (trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT")
+                    
+                if len(trial_windows) < 1:
+                    print(f"Skipping {trial} as no windows generated")
+                    continue
 
-                    # TODO - Use frame indices to determine TP latency
-                    for first_frame, last_frame, idx in trial_windows:
-                        input_window, ground_truth, _, annotations = dataset[idx]
-                        gt_left = np.zeros(ground_truth.shape[0])
-                        gt_right = np.zeros(ground_truth.shape[0])
-                        if ground_truth.ndim == 1 or ground_truth.shape[1] == 1:
-                            if model_classes == 5:
-                                gt_left[ground_truth[:]<3] = ground_truth[ground_truth[:]<3, 0]
-                                gt_right[ground_truth[:]>2] = ground_truth[(ground_truth[:]>2), 0]-2
+                # TODO - Use frame indices to determine TP latency
+                for first_frame, last_frame, idx in trial_windows:
+                    input_window, ground_truth, _, annotations = dataset[idx]
+                    gt_left = np.zeros(ground_truth.shape[0])
+                    gt_right = np.zeros(ground_truth.shape[0])
+                    if ground_truth.ndim == 1 or ground_truth.shape[1] == 1:
+                        if model_classes == 5:
+                            gt_left[ground_truth[:]<3] = ground_truth[ground_truth[:]<3, 0]
+                            gt_right[ground_truth[:]>2] = ground_truth[(ground_truth[:]>2), 0]-2
+                        else:
+                            if "mirror" in trial:
+                                gt_left[:] = ground_truth[:, 0]
                             else:
-                                if "mirror" in trial:
-                                    gt_left[:] = ground_truth[:, 0]
-                                else:
-                                    gt_right[:] = ground_truth[:, 0]
-                        else:
-                            gt_left[:] = ground_truth[:, 0]
-                            gt_right[:] = ground_truth[:, 1]
+                                gt_right[:] = ground_truth[:, 0]
+                    else:
+                        gt_left[:] = ground_truth[:, 0]
+                        gt_right[:] = ground_truth[:, 1]
+            
+                    left_pointing, right_pointing = wrapper.detect_pointing(input_window)
+                    predicted_frame_count = predicted_frame_count + np.max((left_pointing.raw_labels.shape[0], right_pointing.raw_labels.shape[0]))
+
+                    # check if a hold phase was present, if so, was a hold phase detected correctly, early, or not at all
+                    if is_left_pointing_gesture:
+                        anyHit, anyMiss, trial_true_positive, trial_false_positive, trial_false_negative, frame_true_positives, handed_frame_true_positives, frame_false_positives, handed_frame_false_positives, frame_false_negatives = pointing_detection(
+                                left_pointing, right_pointing, gt_left, anyHit, anyMiss, 
+                                trial_true_positive, trial_false_positive, trial_false_negative,
+                                frame_true_positives, handed_frame_true_positives, 
+                                frame_false_positives, handed_frame_false_positives, 
+                                frame_false_negatives,
+                                model_classes
+                            )
+                    elif is_right_pointing_gesture:
+                        anyHit, anyMiss, trial_true_positive, trial_false_positive, trial_false_negative, frame_true_positives, handed_frame_true_positives, frame_false_positives, handed_frame_false_positives, frame_false_negatives = pointing_detection(
+                                right_pointing, left_pointing, gt_right, anyHit, anyMiss, 
+                                trial_true_positive, trial_false_positive, trial_false_negative,
+                                frame_true_positives, handed_frame_true_positives, 
+                                frame_false_positives, handed_frame_false_positives, 
+                                frame_false_negatives,
+                                model_classes
+                            )
+                    else:
+                        # TN (No hold phase detected)
+                        # FP (Hold Phase detected)
+                        anyHit, anyMiss, trial_true_negative, trial_false_positive, frame_true_negatives, handed_frame_true_negatives, frame_false_positives, handed_frame_false_positives = non_pointing_detection(
+                                left_pointing, right_pointing, anyHit, anyMiss, 
+                                trial_true_negative, trial_false_positive, 
+                                frame_true_negatives, handed_frame_true_negatives, 
+                                frame_false_positives, handed_frame_false_positives, 
+                                model_classes
+                            )
+
+                    p_bar.advance(w_task)
                 
-                        left_pointing, right_pointing = wrapper.detect_pointing(input_window, max_non_pointing_phase)
-                        predicted_frame_count = predicted_frame_count + np.max((left_pointing.raw_labels.shape[0], right_pointing.raw_labels.shape[0]))
+                # If pointing is not detected for the trial, treat as a miss
+                if not anyHit and not anyMiss:
+                    anyMiss = True
 
-                        # check if a hold phase was present, if so, was a hold phase detected correctly, early, or not at all
-                        if is_left_pointing_gesture:
-                            anyHit, anyMiss, trial_true_positive, trial_false_positive, trial_false_negative, frame_true_positives, handed_frame_true_positives, frame_false_positives, handed_frame_false_positives, frame_false_negatives = pointing_detection(
-                                    left_pointing, right_pointing, gt_left, anyHit, anyMiss, 
-                                    trial_true_positive, trial_false_positive, trial_false_negative,
-                                    frame_true_positives, handed_frame_true_positives, 
-                                    frame_false_positives, handed_frame_false_positives, 
-                                    frame_false_negatives,
-                                    model_classes
-                                )
-                        elif is_right_pointing_gesture:
-                            anyHit, anyMiss, trial_true_positive, trial_false_positive, trial_false_negative, frame_true_positives, handed_frame_true_positives, frame_false_positives, handed_frame_false_positives, frame_false_negatives = pointing_detection(
-                                    right_pointing, left_pointing, gt_right, anyHit, anyMiss, 
-                                    trial_true_positive, trial_false_positive, trial_false_negative,
-                                    frame_true_positives, handed_frame_true_positives, 
-                                    frame_false_positives, handed_frame_false_positives, 
-                                    frame_false_negatives,
-                                    model_classes
-                                )
-                        else:
-                            # TN (No hold phase detected)
-                            # FP (Hold Phase detected)
-                            anyHit, anyMiss, trial_true_negative, trial_false_positive, frame_true_negatives, handed_frame_true_negatives, frame_false_positives, handed_frame_false_positives = non_pointing_detection(
-                                    left_pointing, right_pointing, anyHit, anyMiss, 
-                                    trial_true_negative, trial_false_positive, 
-                                    frame_true_negatives, handed_frame_true_negatives, 
-                                    frame_false_positives, handed_frame_false_positives, 
-                                    model_classes
-                                )
+                trial_metrics["Behaviour"].append(behaviour)
 
-                        p_bar.advance(w_task)
-                    
-                    # If pointing is not detected for the trial, treat as a miss
-                    if not anyHit and not anyMiss:
-                        anyMiss = True
+                trial_metrics["Any Hit"].append(anyHit)
+                trial_metrics["Any Miss"].append(anyMiss)
 
-                    trial_metrics["Behaviour"].append(behaviour)
+                trial_metrics["True Positives"].append(trial_true_positive)
+                trial_metrics["True Negatives"].append(trial_true_negative)
+                trial_metrics["False Positives"].append(trial_false_positive)
+                trial_metrics["False Negatives"].append(trial_false_negative)
 
-                    trial_metrics["Any Hit"].append(anyHit)
-                    trial_metrics["Any Miss"].append(anyMiss)
+                trial_metrics["Frame-Level TP Rate"].append(frame_true_positives / predicted_frame_count)
+                trial_metrics["Frame-Level TN Rate"].append(frame_true_negatives / predicted_frame_count)
+                trial_metrics["Frame-Level FP Rate"].append(frame_false_positives / predicted_frame_count)
+                trial_metrics["Frame-Level FN Rate"].append(frame_false_negatives / predicted_frame_count)
+                
+                trial_metrics["Handed Frame-Level TP Rate"].append(handed_frame_true_positives / predicted_frame_count)
+                trial_metrics["Handed Frame-Level TN Rate"].append(handed_frame_true_negatives / predicted_frame_count)
+                trial_metrics["Handed Frame-Level FP Rate"].append(handed_frame_false_positives / predicted_frame_count)
+                # trial_metrics["Handed Frame-Level FN Rate"].append(handed_frame_false_negatives / predicted_frame_count)
 
-                    trial_metrics["True Positives"].append(trial_true_positive)
-                    trial_metrics["True Negatives"].append(trial_true_negative)
-                    trial_metrics["False Positives"].append(trial_false_positive)
-                    trial_metrics["False Negatives"].append(trial_false_negative)
-
-                    trial_metrics["Frame-Level TP Rate"].append(frame_true_positives / predicted_frame_count)
-                    trial_metrics["Frame-Level TN Rate"].append(frame_true_negatives / predicted_frame_count)
-                    trial_metrics["Frame-Level FP Rate"].append(frame_false_positives / predicted_frame_count)
-                    trial_metrics["Frame-Level FN Rate"].append(frame_false_negatives / predicted_frame_count)
-                    
-                    trial_metrics["Handed Frame-Level TP Rate"].append(handed_frame_true_positives / predicted_frame_count)
-                    trial_metrics["Handed Frame-Level TN Rate"].append(handed_frame_true_negatives / predicted_frame_count)
-                    trial_metrics["Handed Frame-Level FP Rate"].append(handed_frame_false_positives / predicted_frame_count)
-                    # trial_metrics["Handed Frame-Level FN Rate"].append(handed_frame_false_negatives / predicted_frame_count)
-
-                    p_bar.advance(t_task)
+                p_bar.advance(t_task)
             
-            trial_count = len(trial_metrics["Behaviour"])
-            any_hit = np.array(trial_metrics["Any Hit"]).sum()
-            any_miss = np.array(trial_metrics["Any Miss"]).sum()
-            print(f'  | Any Hit:  {any_hit} ({(any_hit/trial_count)*100:.2f}) -- At least one pointing event detected during pointing')
-            print(f'  | Any Miss: {any_miss} ({(any_miss/trial_count)*100:.2f})')
+        trial_count = len(trial_metrics["Behaviour"])
+        any_hit = np.array(trial_metrics["Any Hit"]).sum()
+        any_miss = np.array(trial_metrics["Any Miss"]).sum()
+        print(f'  | Any Hit:  {any_hit} ({(any_hit/trial_count)*100:.2f}) -- At least one pointing event detected during pointing')
+        print(f'  | Any Miss: {any_miss} ({(any_miss/trial_count)*100:.2f})')
 
-            trial_true_positive = np.array(trial_metrics["True Positives"]).sum()
-            trial_true_negatives = np.array(trial_metrics["True Negatives"]).sum()
-            trial_false_positive = np.array(trial_metrics["False Positives"]).sum()
-            trial_false_negatives = np.array(trial_metrics["False Negatives"]).sum()
-            print(f'  | True Positives:  {trial_true_positive} ({(trial_true_positive/trial_count)*100:.2f}) -- Pointing event/s detected during pointing AND not at rest')
-            print(f'  | True Negatives:  {trial_true_negatives} ({(trial_true_negatives/trial_count)*100:.2f}) -- Pointing event not detected, where pointing did not occur')
-            print(f'  | False Positives: {trial_false_positive} ({(trial_false_positive/trial_count)*100:.2f}) -- Pointing event/s detected during rest or non-pointing gestures')
-            print(f'  | False Negatives: {trial_false_negatives} ({(trial_false_negatives/trial_count)*100:.2f}) -- No pointing event/s detected during pointing')
-            print()
+        trial_true_positive = np.array(trial_metrics["True Positives"]).sum()
+        trial_true_negatives = np.array(trial_metrics["True Negatives"]).sum()
+        trial_false_positive = np.array(trial_metrics["False Positives"]).sum()
+        trial_false_negatives = np.array(trial_metrics["False Negatives"]).sum()
+        
+        # TODO: Replace with console table
+        print(f'  | True Positives:  {trial_true_positive} ({(trial_true_positive/trial_count)*100:.2f}) -- Pointing event/s detected during pointing AND not at rest')
+        print(f'  | True Negatives:  {trial_true_negatives} ({(trial_true_negatives/trial_count)*100:.2f}) -- Pointing event not detected, where pointing did not occur')
+        print(f'  | False Positives: {trial_false_positive} ({(trial_false_positive/trial_count)*100:.2f}) -- Pointing event/s detected during rest or non-pointing gestures')
+        print(f'  | False Negatives: {trial_false_negatives} ({(trial_false_negatives/trial_count)*100:.2f}) -- No pointing event/s detected during pointing')
+        print()
 
-            # trial_metrics["Frame-Level TP Rate"].append(frame_true_positives / predicted_frame_count)
-            # trial_metrics["Frame-Level TN Rate"].append(frame_true_negatives / predicted_frame_count)
-            # trial_metrics["Frame-Level FP Rate"].append(frame_false_positives / predicted_frame_count)
-            # trial_metrics["Frame-Level FN Rate"].append(frame_false_negatives / predicted_frame_count)
-            
-            # trial_metrics["Handed Frame-Level TP Rate"].append(handed_frame_true_positives / predicted_frame_count)
-            # trial_metrics["Handed Frame-Level TN Rate"].append(handed_frame_true_negatives / predicted_frame_count)
-            # trial_metrics["Handed Frame-Level FP Rate"].append(handed_frame_false_positives / predicted_frame_count)
+        # trial_metrics["Frame-Level TP Rate"].append(frame_true_positives / predicted_frame_count)
+        # trial_metrics["Frame-Level TN Rate"].append(frame_true_negatives / predicted_frame_count)
+        # trial_metrics["Frame-Level FP Rate"].append(frame_false_positives / predicted_frame_count)
+        # trial_metrics["Frame-Level FN Rate"].append(frame_false_negatives / predicted_frame_count)
+        
+        # trial_metrics["Handed Frame-Level TP Rate"].append(handed_frame_true_positives / predicted_frame_count)
+        # trial_metrics["Handed Frame-Level TN Rate"].append(handed_frame_true_negatives / predicted_frame_count)
+        # trial_metrics["Handed Frame-Level FP Rate"].append(handed_frame_false_positives / predicted_frame_count)
 
 if __name__ == '__main__':
     checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit = process_args()
