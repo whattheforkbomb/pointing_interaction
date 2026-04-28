@@ -240,10 +240,11 @@ class GraphPointingRecognition(nn.Module):
         h_skel = self.stgcn(pose, self.edge_index)
 
         bio  = X[..., self._bio_feature_indices]
-        bio  = bio.transpose(1,2)
+        bio_transpose = (1,2) if len(X.shape) > 2 else (0,1)
+        bio  = bio.transpose(*bio_transpose)
         h_bio, padding_mask  = self.tcn(bio)
 
-        return self.fusion(h_skel, h_bio.transpose(1,2))
+        return self.fusion(h_skel, h_bio.transpose(*bio_transpose))
 
 class LSTMPointingRecognition(nn.Module):
     _ALLOWED_KEYS = set(["input_features", "input_size", "hidden_size", "lstm_layers", "fcn_layers", "fcn_width", "output_channels", "output_class_sizes", "learning_rate"])

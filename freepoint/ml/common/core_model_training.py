@@ -370,7 +370,7 @@ class TCNBlockLayer(nn.Module):
             first_conv, m = self.masked_conv(self.conv1, x, mask)
             second_conv, m = self.masked_conv(self.conv2, first_conv, m)
             # print(f"Block TCN Tensor shape: {x.shape}")
-            out = (second_conv.unsqueeze(2)).squeeze(2)
+            out = (second_conv.unsqueeze(-1)).squeeze(-1)
         # out = self.net(x)
         # res = x if self.downsample is None else self.downsample(x)
 
@@ -381,7 +381,7 @@ class TCNBlockLayer(nn.Module):
             first_conv = self.unmasked_conv(self.conv1, x)
             second_conv = self.unmasked_conv(self.conv2, first_conv)
             # print(f"Block TCN Tensor shape: {x.shape}")
-            out = (second_conv.unsqueeze(2)).squeeze(2)
+            out = (second_conv.unsqueeze(-1)).squeeze(-1)
             return out, None
 
 ## ST-GCN
@@ -465,24 +465,44 @@ class STGCN(nn.Module):
         pose: [B, T, J, 3]
         return: [B, T, hidden]
         """
-        B, T, J, _ = pose.shape
+        if len(pose.shape) > 3:
+            B, T, J, _ = pose.shape
 
-        # Flatten batch*time for spatial GCN
-        x = pose.reshape(B*T*J, -1)
+            # Flatten batch*time for spatial GCN
+            x = pose.reshape(B*T*J, -1)
 
-        x = self.gcn1(x, edge_index)
-        x = self.gcn2(x, edge_index)
+            x = self.gcn1(x, edge_index)
+            x = self.gcn2(x, edge_index)
 
-        # [B, T, J, C]
-        x = x.view(B, T, J, -1)
+            # [B, T, J, C]
+            x = x.view(B, T, J, -1)
 
-        # Temporal conv
-        x = x.permute(0, 3, 1, 2)      # [B, C, T, J]
-        x = self.tcn(x)
-        x = x.permute(0, 2, 3, 1)      # [B, T, J, C]
+            # Temporal conv
+            x = x.permute(0, 3, 1, 2)      # [B, C, T, J]
+            x = self.tcn(x)
+            x = x.permute(0, 2, 3, 1)      # [B, T, J, C]
 
-        # Pool joints
-        return x.mean(dim=2)
+            # Pool joints
+            return x.mean(dim=2)
+        else:
+            T, J, _ = pose.shape
+
+            # Flatten batch*time for spatial GCN
+            x = pose.reshape(T*J, -1)
+
+            x = self.gcn1(x, edge_index)
+            x = self.gcn2(x, edge_index)
+
+            # [T, J, C]
+            x = x.view(T, J, -1)
+
+            # Temporal conv
+            x = x.permute(2, 0, 1)      # [C, T, J]
+            x = self.tcn(x)
+            x = x.permute(1, 2, 0)      # [T, J, C]
+
+            # Pool joints
+            return x.mean(dim=1)
     
 class STGCNTCNFusionHead(nn.Module):
     def __init__(self, skel_dim, bio_dim, num_classes, predicted_frames=-1, device='cuda'):
@@ -502,7 +522,10 @@ class STGCNTCNFusionHead(nn.Module):
         h = torch.cat([h_skel, h_bio], dim=-1)
 
         if self.predicted_frames > 0:
-            h = h[:, -self.predicted_frames:]
+            if len(h_skel.shape) > 2:
+                h = h[:, -self.predicted_frames:]
+            else:
+                h = h[-self.predicted_frames:]
 
         return self.head(h)       # [B, T', num_classes]
 
