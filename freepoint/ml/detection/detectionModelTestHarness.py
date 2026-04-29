@@ -80,18 +80,17 @@ class NetworkWrapper(DetectionModel):
             return predictions
         
 class PostHocHeuristics():
-    def __init__(self, description):
+    def __init__(self, pointing_label:int, description:str):
+        self.pointing_label = pointing_label
         self.description = description
 
     def apply_heuristics(self, prediction_labels) -> PointingDetection:
         raise NotImplementedError("Please Implement this method")
 
 class NaiveModelHeuristics(PostHocHeuristics):
-    def __init__(self, max_non_pointing_phase):
-        super().__init__("Selecting the first detected pointing event, if any, in each processed window")
-        self.max_non_pointing_phase = max_non_pointing_phase
-        print(f"Will accept pointing where predicted label is greater than: {self.max_non_pointing_phase}")
-
+    def __init__(self, pointing_label:int):
+        super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window. Requires pointing class ({pointing_label}) to have greatest class probability.")
+        
     # Find the first pointing frame
     def apply_heuristics(self, prediction_labels) -> PointingDetection:
         is_pointing = np.zeros(prediction_labels.shape[0])
@@ -100,7 +99,7 @@ class NaiveModelHeuristics(PostHocHeuristics):
         else:
             is_pointing[:] = np.argmax(prediction_labels, axis=1)
 
-        detected_pointing_phases = is_pointing[:] > self.max_non_pointing_phase
+        detected_pointing_phases = is_pointing[:] == self.pointing_label
 
         pointing_event = np.nonzero(detected_pointing_phases)
         if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
@@ -108,9 +107,32 @@ class NaiveModelHeuristics(PostHocHeuristics):
         else:
             pointing_event = pointing_event[0][0]
 
-        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event) 
+        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
 
-class FreepointDetection():
+class PointingClassThresholdHeuristics(PostHocHeuristics):
+    def __init__(self, pointing_label:int, threshold:float):
+        super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window. Requires pointing class ({pointing_label}) to have greatest class probability and that the probability is above {threshold}.")
+        self.threshold = threshold
+
+    # Find the first pointing frame with a class probability exceeding the given threshold
+    def apply_heuristics(self, prediction_labels) -> PointingDetection:
+        is_pointing = np.zeros(prediction_labels.shape[0])
+        if prediction_labels.ndim == 1 or prediction_labels.shape[1] == 1:
+            is_pointing[:] = prediction_labels
+        else:
+            is_pointing[:] = prediction_labels[:, self.pointing_label] & (np.argmax(prediction_labels, axis=1) == self.pointing_label)
+
+        detected_pointing_phases = is_pointing[:] >= self.threshold
+
+        pointing_event = np.nonzero(detected_pointing_phases)
+        if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
+            pointing_event = None
+        else:
+            pointing_event = pointing_event[0][0]
+
+        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
+
+class FreePointDetection():
     @staticmethod
     def get_feature_indices(input_features: list[str]) -> list[int]:
         provided_joints = set([j for j in UPPER_BODY_SKELETON_JOINTS if f"{j} Y" in set(input_features)])
@@ -130,19 +152,14 @@ class FreepointDetection():
         mirrored_window[:, feature_indices] = -mirrored_window[:, feature_indices]
         return mirrored_window
     
-    def __init__(self, detection_models:list[DetectionModel], post_hoc_heuristics:PostHocHeuristics, input_features, class_sizes, buffer_len=2):
+    def __init__(self, detection_models:list[DetectionModel], post_hoc_heuristics:PostHocHeuristics, input_features, class_sizes):
         if len(detection_models) > 1:
             self.detection_model = None
             self.left_handed_detection_model = detection_models[0]
             self.right_handed_detection_model = detection_models[1]
             self.feature_indices = self.get_feature_indices(input_features)
-            # Track output from previous predictions
-            self.left_buffer = np.zeros(self.left_handed_detection_model.prediction_length*buffer_len)
-            self.right_buffer = np.zeros(self.right_handed_detection_model.prediction_length*buffer_len)
         else:
             self.detection_model = detection_models[0]
-            self.left_buffer = np.zeros(self.detection_model.prediction_length*buffer_len)
-            self.right_buffer = np.zeros(self.detection_model.prediction_length*buffer_len)
 
         self.post_hoc_heuristics = post_hoc_heuristics
         self.input_feature_count = len(input_features)
@@ -417,8 +434,6 @@ def load_model_and_dataset(checkpoint_dir, model_path, architecture, expected_tr
 
 # TODO
 #   For a given model, evaluate accuracy metrics.
-#   - Per-Frame Metrics (F1 Score, Precision, Recall) -- Necessary to understand how accurate the model is at classifying pointing phases
-#   
 #   - Per Window Metrics (Any-Hit Rate vs False Positive Rate) 
 #       While it would be good to have a model that is good per-frame, this isn't strictly necessary for practical use.
 #       In order to process a pointing gesture, what we need is to accurately detect at least 'one' valid pointing frame, with a low false-positive rate.
@@ -428,35 +443,10 @@ def load_model_and_dataset(checkpoint_dir, model_path, architecture, expected_tr
 #       A good model will have a low FP and detect at least one hold-phase per pointing gesture.
 #       To complement this, we could also look at the start-phase accuracy. If this is good, we can use as a prior/predicate for detecting pointing
 #        gestures, e.g. a hold-phase must be detected within x frames of a window containing >70% Start phase, or other similar heuristics.
-#       
-#   - Per Trial Metrics -- Same as above, but looking at the whole trial
-#       Not sure how feasible at the moment, since the dataset doesn't contain the trial id in the annotations, just the participant ID,
-#        so there's presently no way to check which frames belong to which trial, or how to line them up.
-#       That said, the idea is that we want to see that we have a low false-positive rate during rest and in non-pointing trials, but 
-#        successful detection of a pointing frame in the vast majority of trials
-#       - Extend to check if hold detected within start or hold phase.
-#       - What is the latency in the hit being detected
-
-# test against `whole' system, not the model.
-#   - Run against a trial, with no overlapping predicted frames
-#   - Can include additional heuristics to reduce FP error
-
-# Predicated on pointing data
-#   - Success (TP) - hold detected in hold or start 
-#       - Extend to ensure detected after start phase detected
-#   - Failure (FN) - Didn't predict in start or hold
-#   - Failure (FP) - Did the model detect hold in Null phases?
-#   - Success (TN) - Didn't detect hold inside the null phases
-
-# Predicated on Non-Pointing data
-#   - Success - Didn't detect hold
-#   - Failure - Detect Hold Phase
-
 # Success Latency
 #   - How delayed is the Hold phase hit after pointing starts
-
 def evaluate_detection(
-        model_name: str, model_builder:Callable[[Any], FreepointDetection], model_thresholds:list[Any], 
+        model_name: str, model_builder:Callable[[Any], FreePointDetection], model_thresholds:list[Any], 
         dataset:PointingDataset, trials:dict[str,tuple[dict[str,Any],list[tuple[int,int,int]]]], model_class_count: int, 
         p_bar:Progress, strict_evaluation_only=True
     ):
@@ -505,8 +495,8 @@ def evaluate_detection(
 
         return anyHit, true_positives, false_positives_i, handed_true_positives, handed_false_positives_i, handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate
     
-    #   - TN - Pointing not detected during non-pointing gestures
-    #   - FP (II) - Pointing detected in non-pointing gesture
+    # TN - Pointing not detected during non-pointing gestures
+    # FP (II) - Pointing detected in non-pointing gesture
     def non_pointing_detection_accuracy(
             left_hand:PointingDetection, right_hand:PointingDetection, hand:str,
             false_positives_ii:bool, handed_false_positives_ii:bool,
@@ -556,7 +546,7 @@ def evaluate_detection(
         windows_task = p_bar.add_task(f"Evaluating trial windows", total=None)
         for threshold_label, threshold in model_thresholds:
             model = model_builder(threshold)
-            trials_task = p_bar.reset(f"Evaluating model against threshold {threshold} - {model.description}", total=len(trials))
+            trials_task = p_bar.reset(f"Evaluating model against threshold {threshold_label} - {model.description}", total=len(trials))
             # evaluation_results[strictness_label][threshold_label] = {}
             threshold_metrics = {
                 # Trial metadata
@@ -769,6 +759,9 @@ def evaluate_detection(
             console.print(metrics_table)
             print()
 
+            # TODO - provide the computed results, not the raw data
+            evaluation_results[strictness_label][threshold_label] = threshold_metrics.copy()
+
             p_bar.advance(threshold_task)
         p_bar.remove_task(trials_task)
         p_bar.remove_task(windows_task)
@@ -785,7 +778,8 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     print("\n########## Model Evaluation ##########\n")
 
     model_configurations = [
-        ("Naive Model", lambda _: FreepointDetection(models, NaiveModelHeuristics(), input_features), [None], False),
+        ("Naive Model", lambda _: FreePointDetection(models, NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes), [("NA", None)], False),
+        ("Thresholded Naive Model", lambda t: FreePointDetection(models, PointingClassThresholdHeuristics(1 if model_classes < 3 else 2, t), input_features, model_classes), [(f">0.{i}", i*0.1) for i in range(1, 10)], True),
     ]
     with Progress(console=console) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
