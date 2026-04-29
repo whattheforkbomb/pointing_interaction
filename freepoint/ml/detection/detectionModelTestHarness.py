@@ -33,7 +33,6 @@ import matplotlib as mpl
 # from torchsummary import summary
 import torch
 
-
 console = Console()
 
 class PointingDetection():
@@ -789,7 +788,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     print("\n########## Model Evaluation ##########\n")
 
     model_configurations = [
-        # ("Naive Model", lambda _: FreePointDetection(models, NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes), [("NA", None)], False),
+        ("Naive Model", lambda _: FreePointDetection(models, NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes), [("NA", None)], False),
         ("Naive Threshold Model", lambda t: FreePointDetection(models, PointingClassThresholdHeuristics(1 if model_classes < 3 else 2, t), input_features, model_classes), [(f">0.{i}", i*0.1) for i in range(1, 10)], True),
     ]
     with Progress(console=console, expand=True) as p_bar:
