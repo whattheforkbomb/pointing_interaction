@@ -89,7 +89,7 @@ class PostHocHeuristics():
 
 class NaiveModelHeuristics(PostHocHeuristics):
     def __init__(self, pointing_label:int):
-        super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window. Requires pointing class ({pointing_label}) to have greatest class probability.")
+        super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window. Requires pointing class ({pointing_label}) to have greatest class probability")
         
     # Find the first pointing frame
     def apply_heuristics(self, prediction_labels) -> PointingDetection:
@@ -111,7 +111,7 @@ class NaiveModelHeuristics(PostHocHeuristics):
 
 class PointingClassThresholdHeuristics(PostHocHeuristics):
     def __init__(self, pointing_label:int, threshold:float):
-        super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window. Requires pointing class ({pointing_label}) to have greatest class probability and that the probability is above {threshold}.")
+        super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window. Requires pointing class ({pointing_label}) to have greatest class probability and that the probability is above {threshold}")
         self.threshold = threshold
 
     # Find the first pointing frame with a class probability exceeding the given threshold
@@ -120,7 +120,8 @@ class PointingClassThresholdHeuristics(PostHocHeuristics):
         if prediction_labels.ndim == 1 or prediction_labels.shape[1] == 1:
             is_pointing[:] = prediction_labels
         else:
-            is_pointing[:] = prediction_labels[:, self.pointing_label] & (np.argmax(prediction_labels, axis=1) == self.pointing_label)
+            pointing_class_most_likely = np.argmax(prediction_labels, axis=1) == self.pointing_label
+            is_pointing[pointing_class_most_likely] = prediction_labels[pointing_class_most_likely, self.pointing_label]
 
         detected_pointing_phases = is_pointing[:] >= self.threshold
 
@@ -164,8 +165,8 @@ class FreePointDetection():
         self.post_hoc_heuristics = post_hoc_heuristics
         self.input_feature_count = len(input_features)
         self.class_sizes = class_sizes
-        model_description = f"using an underlying 2 handed {self.detection_model.name} model" if self.detection_model is not None else f"using 2 underlying {self.left_handed_detection_model.name} models, one for each hand"
-        self.description = f"{self.post_hoc_heuristics.description}, using {model_description}"
+        model_description = f"using an underlying 2 handed {self.detection_model.model_name} model" if self.detection_model is not None else f"using 2 underlying (Left: {self.left_handed_detection_model.model_name}, Right: {self.right_handed_detection_model.model_name}) models, one for each hand"
+        self.description = f"{self.post_hoc_heuristics.description}\n\t{model_description}"
 
         # TODO - setup queues for receiving input and for passing along labelled frames and detected gestures.
 
@@ -454,7 +455,7 @@ def evaluate_detection(
     # FP (I) - Pointing detected in non-pointing phase of a pointing gesture (early or late detection)
     # FN - Pointing not detected during a pointing gesture
     def pointing_detection_accuracy(
-            on_hand:PointingDetection, off_hand:PointingDetection, gt:np.ndarray, accepted_gt_pointing_labels:list[int], anyHit:bool, 
+            on_hand:PointingDetection, off_hand:PointingDetection, gt:np.ndarray, accepted_gt_pointing_labels:list[int], anyHit:bool,
             true_positives:bool, false_positives_i:bool, handed_true_positives:bool, handed_false_positives_i:bool, 
             handed_frame_tp_rate:int, handed_frame_fp_rate:int, handed_frame_tn_rate:int, handed_frame_fn_rate:int
         ):
@@ -477,17 +478,18 @@ def evaluate_detection(
             (on_hand_non_pointing_frames & pointing_frames) & off_hand_non_pointing_frames
         )
 
-        if on_hand.pointing_event is not None and pointing_frames[on_hand.pointing_event]:
-            # Pointing is detected
-            anyHit = True
-            if not false_positives_i:
-                true_positives = True
-            if not handed_false_positives_i:
-                handed_true_positives = True
-        
-        if on_hand.pointing_event is not None and not (pointing_frames[on_hand.pointing_event]):
-            false_positives_i = True
-            true_positives = False
+        if on_hand.pointing_event is not None:
+            if pointing_frames[on_hand.pointing_event]:
+                # Pointing is detected
+                anyHit = True
+                if not false_positives_i:
+                    true_positives = True
+                if not handed_false_positives_i:
+                    handed_true_positives = True
+            
+            if not pointing_frames[on_hand.pointing_event]:
+                false_positives_i = True
+                true_positives = False
         
         if off_hand.pointing_event is not None:
             handed_false_positives_i = True
@@ -536,7 +538,7 @@ def evaluate_detection(
 
     evaluation_results = {}
     tasks = []
-    for strictness_label, accepted_gt_pointing_labels in strictness_levels[0] if strict_evaluation_only else strictness_levels:
+    for strictness_label, accepted_gt_pointing_labels in strictness_levels[:1] if strict_evaluation_only else strictness_levels:
         if model_class_count < 3:
             print("Skipping relaxed model evaluation as there are only 2 possible classes -- NULL Vs POINTING...")
         evaluation_results[strictness_label] = {}
@@ -546,11 +548,12 @@ def evaluate_detection(
         windows_task = p_bar.add_task(f"Evaluating trial windows", total=None)
         for threshold_label, threshold in model_thresholds:
             model = model_builder(threshold)
-            trials_task = p_bar.reset(f"Evaluating model against threshold {threshold_label} - {model.description}", total=len(trials))
+            p_bar.reset(trials_task, description=f"Evaluating model with threshold {threshold_label}\n\t{model.description}", total=len(trials))
             # evaluation_results[strictness_label][threshold_label] = {}
             threshold_metrics = {
                 # Trial metadata
                 "Behaviour": [], # The type of gesture performed, for grouping
+                "Observed Pointing Frames": [], # The number of pointing frames that could be predicted per trial
                 # How often do we successfully detect a gesture, independent of any erroneous predictions for the trial
                 "Any Hit": [], # where the hold phase was correctly identified for at least one valid frame, or null for non-pointing gesture
                 # Trial Level 'accuracy', only accounting for the 'on-hand'
@@ -576,6 +579,7 @@ def evaluate_detection(
                 
                 # Trial Meta
                 predicted_frame_count     = 0
+                pointing_frames           = 0
                 window_count              = 0
                 behaviour                 = trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
                 is_pointing_gesture       = behaviour in PointingDatasetBuilder.POINTING_BEHAVIOURS
@@ -641,6 +645,8 @@ def evaluate_detection(
                         gt_left[:] = ground_truth[:, 0]
                         gt_right[:] = ground_truth[:, 1]
                     
+                    pointing_frames = pointing_frames + np.sum(np.isin(ground_truth, accepted_gt_pointing_labels))
+                    
                     # evaluate the window accuracy
                     if is_left_pointing_gesture:
                         # use the left hand data
@@ -682,8 +688,9 @@ def evaluate_detection(
                         handed_true_negatives = True
 
                 threshold_metrics["Any Hit"].append(any_hit)
+                threshold_metrics["Observed Pointing Frames"].append(pointing_frames / predicted_frame_count)
 
-                threshold_metrics["True Positives"].append(true_negatives)
+                threshold_metrics["True Positives"].append(true_positives)
                 threshold_metrics["False Positives (I)"].append(false_positives_i)
                 threshold_metrics["False Positives (II)"].append(false_positives_ii)
                 threshold_metrics["True Negatives"].append(true_negatives)
@@ -705,14 +712,19 @@ def evaluate_detection(
             # Process threshold metrics
             trial_count = len(threshold_metrics["Behaviour"])
             any_hit = np.array(threshold_metrics["Any Hit"]).sum()
-            metrics_table = Table()
+            metrics_table = Table(title=f"{strictness_label} Evaluation For {model_name}, With Threshold: {threshold_label}")
             metrics_table.add_column("Metric")
             metrics_table.add_column("Value")
             metrics_table.add_column("Description")
+            possible_pointing_frames_to_detect = np.array(threshold_metrics["Observed Pointing Frames"])
+            possible_pointing_frames_to_detect_sd = possible_pointing_frames_to_detect.std()
+            possible_pointing_frames_to_detect = possible_pointing_frames_to_detect.mean()
             
-            metrics_table.add_row("Handed Accuracy", "", "Trial Level Accuracy For Hand Used In Gesture")
             metrics_table.add_row("Any Hit Count", f"{any_hit} ({(any_hit/trial_count)*100:.2f}%)", "At least one pointing event detected during pointing")
+            metrics_table.add_row("Observed Pointing Frames", f"{possible_pointing_frames_to_detect*100:.2f}% ({possible_pointing_frames_to_detect_sd:.2f})", "Average number of possible pointing frames that could be predicted, per trial")
 
+            metrics_table.add_section()
+            metrics_table.add_row("Handed Accuracy", "", "Trial Level Accuracy For Hand Used In Gesture")
             true_positives = np.array(threshold_metrics["True Positives"]).sum()
             true_negatives = np.array(threshold_metrics["True Negatives"]).sum()
             false_positives_i = np.array(threshold_metrics["False Positives (I)"]).sum()
@@ -751,13 +763,12 @@ def evaluate_detection(
             handed_fn_rate = np.array(threshold_metrics["Handed Frame-Level FN Rate"])
             handed_fn_rate_sd = handed_fn_rate.std()
             handed_fn_rate = handed_fn_rate.mean()
-            metrics_table.add_row("Handed TP Rate (SD)", f"{handed_tp_rate:.2f} ({handed_tp_rate_sd:.2f})", "Frame-Level true positive rate, mean and standard deviation")
-            metrics_table.add_row("Handed FP Rate (SD)", f"{handed_fp_rate:.2f} ({handed_fp_rate_sd:.2f})", "Frame-Level false positive rate, mean and standard deviation")
-            metrics_table.add_row("Handed TN Rate (SD)", f"{handed_tn_rate:.2f} ({handed_tn_rate_sd:.2f})", "Frame-Level true negative rate, mean and standard deviation")
-            metrics_table.add_row("Handed FN Rate (SD)", f"{handed_fn_rate:.2f} ({handed_fn_rate_sd:.2f})", "Frame-Level false negative rate, mean and standard deviation")
+            metrics_table.add_row("Handed TP Rate (SD)", f"{handed_tp_rate*100:.2f}% ({handed_tp_rate_sd:.2f})", "Frame-Level true positive rate, mean and standard deviation")
+            metrics_table.add_row("Handed TN Rate (SD)", f"{handed_tn_rate*100:.2f}% ({handed_tn_rate_sd:.2f})", "Frame-Level true negative rate, mean and standard deviation")
+            metrics_table.add_row("Handed FP Rate (SD)", f"{handed_fp_rate*100:.2f}% ({handed_fp_rate_sd:.2f})", "Frame-Level false positive rate, mean and standard deviation")
+            metrics_table.add_row("Handed FN Rate (SD)", f"{handed_fn_rate*100:.2f}% ({handed_fn_rate_sd:.2f})", "Frame-Level false negative rate, mean and standard deviation")
             
             console.print(metrics_table)
-            print()
 
             # TODO - provide the computed results, not the raw data
             evaluation_results[strictness_label][threshold_label] = threshold_metrics.copy()
@@ -778,17 +789,17 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     print("\n########## Model Evaluation ##########\n")
 
     model_configurations = [
-        ("Naive Model", lambda _: FreePointDetection(models, NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes), [("NA", None)], False),
-        ("Thresholded Naive Model", lambda t: FreePointDetection(models, PointingClassThresholdHeuristics(1 if model_classes < 3 else 2, t), input_features, model_classes), [(f">0.{i}", i*0.1) for i in range(1, 10)], True),
+        # ("Naive Model", lambda _: FreePointDetection(models, NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes), [("NA", None)], False),
+        ("Naive Threshold Model", lambda t: FreePointDetection(models, PointingClassThresholdHeuristics(1 if model_classes < 3 else 2, t), input_features, model_classes), [(f">0.{i}", i*0.1) for i in range(1, 10)], True),
     ]
-    with Progress(console=console) as p_bar:
+    with Progress(console=console, expand=True) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
         for model_name, model_builder, thresholds, strict_evaluation_only in model_configurations:
             strict_evaluation, relaxed_evaluation = evaluate_detection(model_name, model_builder, thresholds, dataset, grouped_trial_windows, model_classes, p_bar, strict_evaluation_only)
             p_bar.advance(mc_task)
             
             # TODO - Plot the strict and relaxed evaluation results.
-            #   - If keys are integers, plot ROC
+            #   - If keys are numbers, plot ROC
 
 if __name__ == '__main__':
     checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit = process_args()
