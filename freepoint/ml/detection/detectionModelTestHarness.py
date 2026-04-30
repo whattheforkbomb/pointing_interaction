@@ -97,7 +97,6 @@ class HMMWrapper(DetectionModel):
 
         return predictions[:-self.prediction_length]
 
-
 class NetworkWrapper(DetectionModel):
     def __init__(self, model: LSTMPointingRecognition | GraphPointingRecognition | TCNPointingRecognition, window_size, prediction_length, device='cuda:0'):
         super().__init__(model.name, window_size, prediction_length)
@@ -122,7 +121,11 @@ class NetworkWrapper(DetectionModel):
                 return predictions.numpy()
         else:
             return predictions
-        
+
+# TODO - Add decoder to handle two-handed predictions
+#   - Treat as is (false positive if predicted on both hands)
+#   - Take the first one and ignore the second (pick first one)
+#   - Dual detections cancel out
 class OutputDecoder():
     def __init__(self, pointing_label:int, description:str):
         self.pointing_label = pointing_label
@@ -233,7 +236,8 @@ class PointingClassThresholdHeuristics(OutputDecoder):
 
         return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
 
-# TODO - extend this to allow it to be configured such that only one hand is supported. This would reduce model size and required compute, while limiting use to just one hand, likely the dominant hand.
+# TODO
+# - Add pointing detection cool down, e.g. ignore subsequent pointing events if detected within x frames
 class FreePointDetection():
     @staticmethod
     def get_feature_indices(input_features: list[str]) -> list[int]:
@@ -653,7 +657,7 @@ def evaluate_detection(
 
         return false_positives_ii, handed_false_positives_ii, handed_frame_fp_rate, handed_frame_tn_rate
     
-    strictness_levels = [("Strict (HOLD only)", [model_class_count]), ("Relaxed (START & HOLD)", [model_class_count-1, model_class_count])]
+    strictness_levels = [("Strict (HOLD only)", [model_class_count-1]), ("Relaxed (START & HOLD)", [model_class_count-2, model_class_count-1])]
 
     evaluation_results = {}
     tasks = []
@@ -673,6 +677,7 @@ def evaluate_detection(
                 # Trial metadata
                 "Behaviour": [], # The type of gesture performed, for grouping
                 "Observed Pointing Frames": [], # The number of pointing frames that could be predicted per trial
+                "Is Pointing": [],
                 # How often do we successfully detect a gesture, independent of any erroneous predictions for the trial
                 "Any Hit": [], # where the hold phase was correctly identified for at least one valid frame, or null for non-pointing gesture
                 # Trial Level 'accuracy', only accounting for the 'on-hand'
@@ -702,6 +707,7 @@ def evaluate_detection(
                 window_count              = 0
                 behaviour                 = trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
                 is_pointing_gesture       = behaviour in PointingDatasetBuilder.POINTING_BEHAVIOURS
+                threshold_metrics["Is Pointing"].append(1 if is_pointing_gesture else 0)
                 hand = trial_annotations[PointingDatasetBuilder.POINTING_HAND]
                 is_left_pointing_gesture  = is_pointing_gesture and (hand == "LEFT")
                 is_right_pointing_gesture = is_pointing_gesture and (hand == "RIGHT")
@@ -831,6 +837,8 @@ def evaluate_detection(
 
             # Process threshold metrics
             trial_count = len(threshold_metrics["Behaviour"])
+            pointing_trial_count = np.array(threshold_metrics["Is Pointing"]).sum()
+            non_pointing_trial_count = trial_count - pointing_trial_count
             any_hit = np.array(threshold_metrics["Any Hit"]).sum()
             metrics_table = Table(title=f"{strictness_label} Evaluation For {model_name}, With Threshold: {threshold_label}")
             metrics_table.add_column("Metric")
@@ -850,11 +858,11 @@ def evaluate_detection(
             false_positives_i = np.array(threshold_metrics["False Positives (I)"]).sum()
             false_positives_ii = np.array(threshold_metrics["False Positives (II)"]).sum()
             false_negatives = np.array(threshold_metrics["False Negatives"]).sum()
-            metrics_table.add_row("True Positives", f"{true_positives} ({(true_positives/trial_count)*100:.2f}%)", "Pointing event/s detected during pointing gesture only")
-            metrics_table.add_row("True Negatives", f"{true_negatives} ({(true_negatives/trial_count)*100:.2f}%)", "Pointing event/s not detected during non-pointing gestures")
-            metrics_table.add_row("False Positives (I)", f"{false_positives_i} ({(false_positives_i/trial_count)*100:.2f}%)", "Pointing event/s detected early/late for pointing gesture")
-            metrics_table.add_row("False Positives (II)", f"{false_positives_ii} ({(false_positives_ii/trial_count)*100:.2f}%)", "Pointing event/s detected during non-pointing gestures")
-            metrics_table.add_row("False Negatives", f"{false_negatives} ({(false_negatives/trial_count)*100:.2f}%)", "Pointing event/s not detected during pointing gestures")
+            metrics_table.add_row("True Positives", f"{true_positives} ({(true_positives/pointing_trial_count)*100:.2f}%)", "Pointing event/s detected during pointing gesture only")
+            metrics_table.add_row("True Negatives", f"{true_negatives} ({(true_negatives/non_pointing_trial_count)*100:.2f}%)", "Pointing event/s not detected during non-pointing gestures")
+            metrics_table.add_row("False Positives (I)", f"{false_positives_i} ({(false_positives_i/pointing_trial_count)*100:.2f}%)", "Pointing event/s detected early/late for pointing gesture")
+            metrics_table.add_row("False Positives (II)", f"{false_positives_ii} ({(false_positives_ii/non_pointing_trial_count)*100:.2f}%)", "Pointing event/s detected during non-pointing gestures")
+            metrics_table.add_row("False Negatives", f"{false_negatives} ({(false_negatives/pointing_trial_count)*100:.2f}%)", "Pointing event/s not detected during pointing gestures")
 
             metrics_table.add_section()
             metrics_table.add_row("Two Handed Accuracy", "", "Trial Level Accuracy Using Predictions From Both Hands")
@@ -863,11 +871,11 @@ def evaluate_detection(
             handed_false_positives_i = np.array(threshold_metrics["Handed False Positives (I)"]).sum()
             handed_false_positives_ii = np.array(threshold_metrics["Handed False Positives (II)"]).sum()
             handed_false_negatives = np.array(threshold_metrics["Handed False Negatives"]).sum()
-            metrics_table.add_row("True Positives", f"{handed_true_positives} ({(handed_true_positives/trial_count)*100:.2f}%)", "Pointing event/s detected during pointing gesture only")
-            metrics_table.add_row("True Negatives", f"{handed_true_negatives} ({(handed_true_negatives/trial_count)*100:.2f}%)", "Pointing event/s not detected during non-pointing gestures")
-            metrics_table.add_row("False Positives (I)", f"{handed_false_positives_i} ({(handed_false_positives_i/trial_count)*100:.2f}%)", "Pointing event/s detected early/late for pointing gesture")
+            metrics_table.add_row("True Positives", f"{handed_true_positives} ({(handed_true_positives/pointing_trial_count)*100:.2f}%)", "Pointing event/s detected during pointing gesture only")
+            metrics_table.add_row("True Negatives", f"{handed_true_negatives} ({(handed_true_negatives/non_pointing_trial_count)*100:.2f}%)", "Pointing event/s not detected during non-pointing gestures")
+            metrics_table.add_row("False Positives (I)", f"{handed_false_positives_i} ({(handed_false_positives_i/non_pointing_trial_count)*100:.2f}%)", "Pointing event/s detected early/late for pointing gesture")
             metrics_table.add_row("False Positives (II)", f"{handed_false_positives_ii} ({(handed_false_positives_ii/trial_count)*100:.2f}%)", "Pointing event/s detected during non-pointing gestures")
-            metrics_table.add_row("False Negatives", f"{handed_false_negatives} ({(handed_false_negatives/trial_count)*100:.2f}%)", "Pointing event/s not detected during pointing gestures")
+            metrics_table.add_row("False Negatives", f"{handed_false_negatives} ({(handed_false_negatives/pointing_trial_count)*100:.2f}%)", "Pointing event/s not detected during pointing gestures")
 
             metrics_table.add_section()
             metrics_table.add_row("Frame-Level Accuracy", "", "Accuracy Of Model Pointing Detection at Frame Level, accounting for both hands")
@@ -902,17 +910,16 @@ def evaluate_detection(
 
     return evaluation_results.get(strictness_levels[0][0], None), evaluation_results.get(strictness_levels[1][0], None)
 
-# Percentage of frames correctly labelled
 def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit):
     models, grouped_trial_windows, dataset, input_features, model_classes = load_model_and_dataset(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit)
 
     print("\n########## Model Evaluation ##########\n")
 
     model_configurations = [
-        ("Require Start Model", lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhases(1 if model_classes < 3 else 2, *t), input_features, model_classes), [(f"{i} start frames out of {j} before pointing frame", (i*0.1, j)) for i in range(5,10) for j in range(10,20) if i<=j] if model_classes > 2 else None, True), # skip if model doesn't predict start phase
         ("Naive Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes), [("NA", None)], False),
-        ("Naive One-Handed Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes, one_handed = True), [("NA", None)] if model_classes < 5 else None, False), # skip if model predicts joint class for hand and phase
         ("Naive Threshold Model", lambda t: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(1 if model_classes < 3 else 2, t), input_features, model_classes), [(f">0.{i}", i*0.1) for i in range(1, 10)], True),
+        ("Require Start Model", lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhases(1 if model_classes < 3 else 2, *t), input_features, model_classes), [(f"{i} start frames out of {j} before pointing frame", (i, j)) for i in range(5,10) for j in range(10,20) if i<=j] if model_classes > 2 else None, True), # skip if model doesn't predict start phase
+        ("Naive One-Handed Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes, one_handed = True), [("NA", None)] if model_classes < 5 else None, False), # skip if model predicts joint class for hand and phase
     ]
     with Progress(console=console, expand=True) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))

@@ -82,7 +82,7 @@ class PointingDataset(Dataset):
             k_options = sorted(list(nests[k])) # order for reproducibility
             k_count = len(k_options)
             print(f"  | {k} Dataset has {k_count} participants")
-            print(f"     | Taking {round(test_ratio * k_count)} participants for testing")
+            print(f"    | Taking {round(test_ratio * k_count)} participants for testing")
             # This assumes at least three participants are present.
             # Given 10 participants, we can expect a 5 (train), 2 (validate), 3 (test) split, where the final model will be trained with a 7:3 split (adding the train an validate participants)
             
