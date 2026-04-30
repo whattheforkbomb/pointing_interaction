@@ -21,7 +21,7 @@ import json
 import numpy as np
 from collections import OrderedDict
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
-from ml.common.core_model_training import ModelKeys, load_input_features, load_output_features, unpack_batch, UPPER_BODY_SKELETON_JOINTS, EASY_NON_POINTING, HARD_NON_POINTING
+from ml.common.core_model_training import ModelKeys, load_input_features, load_output_features, unpack_batch, fill_nan, UPPER_BODY_SKELETON_JOINTS, EASY_NON_POINTING, HARD_NON_POINTING
 from ml.detection.detection_model_training import get_features, GraphPointingRecognition, LSTMPointingRecognition, TCNPointingRecognition
 
 ## Eval and plotting
@@ -32,6 +32,7 @@ import matplotlib as mpl
 ## Models
 # from torchsummary import summary
 import torch
+from hmmlearn.hmm import GaussianHMM
 
 console = Console()
 
@@ -51,7 +52,51 @@ class DetectionModel():
         raise NotImplementedError("Please Implement this method")
 
 class HMMWrapper(DetectionModel):
-    pass
+    def __init__(self, model_path:Path, window_size, prediction_length, covariance_type='diag'):
+        super().__init__("HMM", window_size, prediction_length)
+        self.model = None
+        if isfile(model_path) and "npz" in model_path.suffixes:
+            with np.load(model_path) as model_matrices:
+                initial_distribution = model_matrices.get("initial_distribution", None)
+                normalised_transition_matrix = model_matrices.get("normalised_transition_matrix", None)
+                means = model_matrices.get("means", None)
+                covariances = model_matrices.get("covariances", None)
+                self.input_size = means.shape[1]
+
+                self.model = GaussianHMM(
+                    n_components=len(initial_distribution),
+                    covariance_type=covariance_type,
+                    init_params='', params=''  # do not overwrite our estimates
+                )
+                self.startprob_ = initial_distribution
+                self.transmat_  = normalised_transition_matrix
+                self.means_     = means
+                self.covars_    = covariances
+
+    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+        return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
+
+    # Given a window of input frames, return class probabilities for predicted frames
+    def make_prediction(self, window):
+        def viterbi_decode(X):
+            logprob, states = self.model.decode(X, algorithm='viterbi')
+            return logprob, states
+        
+        def get_class_probabilities(X):
+            return self.model.predict_proba(X)
+        
+        assert window.shape[0] == self.window_size
+        assert window.shape[1] == self.input_size
+
+        # logprob, predictions = viterbi_decode(window)
+        predictions = get_class_probabilities(window)
+
+        # HMMs predict the state for each input frame in a sequence.
+        # Where the sequence starts can affect where it predicts, as such, we may want to give it more frames than we want predicted
+        # As such, we only take the prediction_length number of frames from the predictions
+
+        return predictions[:-self.prediction_length]
+
 
 class NetworkWrapper(DetectionModel):
     def __init__(self, model: LSTMPointingRecognition | GraphPointingRecognition | TCNPointingRecognition, window_size, prediction_length, device='cuda:0'):
@@ -108,21 +153,21 @@ class RequirePrecedingStartPhases(OutputDecoder):
 
     def decode_output(self, prediction_labels) -> PointingDetection:
         buffer_size = self.buffer.shape[0]
-        is_pointing = np.zeros(prediction_labels.shape[0])
+        predicted_pointing_class = np.zeros(prediction_labels.shape[0])
         # Will only be enabled if we have a start and hold phase to predict
         if prediction_labels.ndim == 1 or prediction_labels.shape[1] == 1:
-            is_pointing[:] = np.rint(prediction_labels).astype(int)
+            predicted_pointing_class[:] = np.rint(prediction_labels).astype(int)
         else:
-            is_pointing[:] = np.argmax(prediction_labels, axis=1)
+            predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
         
-        detected_pointing_phases = is_pointing[:] == self.pointing_label
+        detected_pointing_phases = predicted_pointing_class[:] == self.pointing_label
         
         # Find frames for which pointing was predicted and adjust for buffer length
-        hold_phase_indices = np.nonzero(detected_pointing_phases)[0].tolist() + buffer_size
+        hold_phase_indices = (np.nonzero(detected_pointing_phases)[0] + buffer_size).tolist()
         # Get buffer + current predictions
-        is_start = np.zeros(buffer_size, prediction_labels.shape[0])
+        is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
         is_start[:buffer_size] = self.buffer
-        is_start[buffer_size:] = prediction_labels > 0 # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
+        is_start[buffer_size:] = predicted_pointing_class > 0 # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
         # For each pointing prediction, validate that start_phase_threshold frames were predicted as start phase prior to it
         for idx in hold_phase_indices:
             start_count = np.sum(is_start[idx-buffer_size:idx])
@@ -223,7 +268,7 @@ class FreePointDetection():
         self.input_feature_count = len(input_features)
         self.class_sizes = class_sizes
         model_description = f"using an underlying 2 handed {self.detection_model.model_name} model" if self.detection_model is not None else f"using 2 underlying (Left: {self.left_handed_detection_model.model_name}, Right: {self.right_handed_detection_model.model_name}) models, one for each hand"
-        self.description = f"{self.output_decoder.description}\n\t{model_description}"
+        self.description = f"{self.left_output_decoder.description}\n\t{model_description}"
 
         # TODO - setup queues for receiving input and for passing along labelled frames and detected gestures.
 
@@ -395,8 +440,22 @@ def load_dataset(data_dirs, one_handed, input_features, output_features, expecte
     return test_trials, test_dataset, test_dataset_breakdown, test_excluded_breakdown
 
 ## Classical ML
-def load_hmm(model_path, hyper_params, args): # hidden markov model
-    pass
+def load_hmm(model_path, checkpoint_dir, output_class_sizes): # hidden markov model
+    model_params_path = join(checkpoint_dir, "hyperparams.json")
+    model_params = {}
+    if isfile(model_params_path):
+        with open(model_params_path, 'r') as model_params_file:
+            model_params = json.load(model_params_file)
+
+    if not isfile(model_path):
+        print(f"Unable to locate HMM model at: {model_path}")
+        return None
+    
+    # default to 1sec input with 0.2sec output
+    hmm = HMMWrapper(model_path, model_params.get("window_size", 20), model_params.get("predicted_frames", 4), model_params.get("covariance_type", "diag"))
+    assert hmm.model.n_components == output_class_sizes[0]
+    return hmm, model_params
+    
 
 def load_adt(model_path, hyper_params, args): # adaboosted decision tree
     pass
@@ -462,7 +521,7 @@ def load_model_and_dataset(checkpoint_dir, model_path, architecture, expected_tr
             case "LSTM" | "TCN" | "STGCN":
                 model, model_params = load_nn(model_path, checkpoint_dir, architecture, output_class_sizes)
             case "HMM":
-                model, model_params = load_hmm()
+                model, model_params = load_hmm(model_path, checkpoint_dir, output_class_sizes)
             case "ADT":
                 model, model_params = load_adt()
         models.append(model)
@@ -847,9 +906,9 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     print("\n########## Model Evaluation ##########\n")
 
     model_configurations = [
-        ("Naive Model", lambda _: FreePointDetection(models, NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes), [("NA", None)], False),
-        ("Require Start Model", lambda t: FreePointDetection(models, RequirePrecedingStartPhases(1 if model_classes < 3 else 2, *t), input_features, model_classes), [(f"{i} start frames out of {j} before pointing frame", i*0.1) for i in range(5,10) for j in range(10,20) if i<=j] if model_classes > 2 else None, True),
-        ("Naive Threshold Model", lambda t: FreePointDetection(models, PointingClassThresholdHeuristics(1 if model_classes < 3 else 2, t), input_features, model_classes), [(f">0.{i}", i*0.1) for i in range(1, 10)], True),
+        ("Require Start Model", lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhases(1 if model_classes < 3 else 2, *t), input_features, model_classes), [(f"{i} start frames out of {j} before pointing frame", (i*0.1, j)) for i in range(5,10) for j in range(10,20) if i<=j] if model_classes > 2 else None, True),
+        ("Naive Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes), [("NA", None)], False),
+        ("Naive Threshold Model", lambda t: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(1 if model_classes < 3 else 2, t), input_features, model_classes), [(f">0.{i}", i*0.1) for i in range(1, 10)], True),
     ]
     with Progress(console=console, expand=True) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
