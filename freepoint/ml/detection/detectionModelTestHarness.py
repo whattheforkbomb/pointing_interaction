@@ -173,7 +173,7 @@ class RequirePrecedingStartPhases(OutputDecoder):
             start_count = np.sum(is_start[idx-buffer_size:idx])
             # Remove pointing detections if there is less than the required number of the start phase being predicted
             if start_count < self.start_phase_threshold:
-                detected_pointing_phases[idx] = 0
+                detected_pointing_phases[idx-buffer_size] = 0
         
         # Update buffer with current start phase predictions
         self.buffer = np.array(is_start[:-buffer_size])
@@ -254,8 +254,8 @@ class FreePointDetection():
         mirrored_window[:, feature_indices] = -mirrored_window[:, feature_indices]
         return mirrored_window
     
-    def __init__(self, detection_models:list[DetectionModel], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes):
-        if len(detection_models) > 1:
+    def __init__(self, detection_models:list[DetectionModel], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, one_handed=False):
+        if len(detection_models) > 1 and not one_handed:
             self.detection_model = None
             self.left_handed_detection_model = detection_models[0]
             self.right_handed_detection_model = detection_models[1]
@@ -267,7 +267,8 @@ class FreePointDetection():
         self.right_output_decoder = output_decoder_builder()
         self.input_feature_count = len(input_features)
         self.class_sizes = class_sizes
-        model_description = f"using an underlying 2 handed {self.detection_model.model_name} model" if self.detection_model is not None else f"using 2 underlying (Left: {self.left_handed_detection_model.model_name}, Right: {self.right_handed_detection_model.model_name}) models, one for each hand"
+        self.one_handed = one_handed
+        model_description = f"using an underlying {'1' if one_handed else '2'} handed {self.detection_model.model_name} model" if self.detection_model is not None else f"using 2 underlying (Left: {self.left_handed_detection_model.model_name}, Right: {self.right_handed_detection_model.model_name}) models, one for each hand"
         self.description = f"{self.left_output_decoder.description}\n\t{model_description}"
 
         # TODO - setup queues for receiving input and for passing along labelled frames and detected gestures.
@@ -298,11 +299,11 @@ class FreePointDetection():
                     right_predictions[:, 1:] = predictions[3:]
                     right_predictions[:, 0] = np.max(predictions[:, [0,1,2]], dim=1)
                 case 3:
-                    left_predictions = predictions[:, :3]
-                    right_predictions = predictions[:, 3:]
+                    left_predictions = np.zeros(predictions.shape[0]) if self.one_handed else predictions[:, :3]
+                    right_predictions = predictions if self.one_handed else predictions[:, 3:]
                 case _:
-                    left_predictions = predictions[:, 0]
-                    right_predictions = predictions[:, 1]
+                    left_predictions = np.zeros(predictions.shape[0]) if self.one_handed else predictions[:, 0]
+                    right_predictions = predictions if self.one_handed else predictions[:, 1]
         
         # TODO - Ideally, once frames are labelled, post-hoc processing should be handled in another thread, processing off a queue.
         #   Detected pointing frames should then also be sent over queue to be processed for vector estimation
@@ -310,7 +311,8 @@ class FreePointDetection():
         right_pointing = None
         if left_predictions is not None and right_predictions is not None:
             # We have 2 of these in case there is an internal state to the decoder, that shouldn't be shared between hands
-            left_pointing = self.left_output_decoder.decode_output(left_predictions)
+            if not self.one_handed:
+                left_pointing = self.left_output_decoder.decode_output(left_predictions)
             right_pointing = self.right_output_decoder.decode_output(right_predictions)
         else:
             print("Unable to make predictions with given input")
@@ -755,7 +757,8 @@ def evaluate_detection(
                             gt_right[ground_truth[:]>2] = ground_truth[(ground_truth[:]>2), 0]-2
                         else:
                             if "mirror" in trial_key:
-                                gt_left[:] = ground_truth[:, 0]
+                                if not model.one_handed:
+                                    gt_left[:] = ground_truth[:, 0]
                             else:
                                 gt_right[:] = ground_truth[:, 0]
                     else:
@@ -906,8 +909,9 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     print("\n########## Model Evaluation ##########\n")
 
     model_configurations = [
-        ("Require Start Model", lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhases(1 if model_classes < 3 else 2, *t), input_features, model_classes), [(f"{i} start frames out of {j} before pointing frame", (i*0.1, j)) for i in range(5,10) for j in range(10,20) if i<=j] if model_classes > 2 else None, True),
+        ("Require Start Model", lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhases(1 if model_classes < 3 else 2, *t), input_features, model_classes), [(f"{i} start frames out of {j} before pointing frame", (i*0.1, j)) for i in range(5,10) for j in range(10,20) if i<=j] if model_classes > 2 else None, True), # skip if model doesn't predict start phase
         ("Naive Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes), [("NA", None)], False),
+        ("Naive One-Handed Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(1 if model_classes < 3 else 2), input_features, model_classes, one_handed = True), [("NA", None)] if model_classes < 5 else None, False), # skip if model predicts joint class for hand and phase
         ("Naive Threshold Model", lambda t: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(1 if model_classes < 3 else 2, t), input_features, model_classes), [(f">0.{i}", i*0.1) for i in range(1, 10)], True),
     ]
     with Progress(console=console, expand=True) as p_bar:
