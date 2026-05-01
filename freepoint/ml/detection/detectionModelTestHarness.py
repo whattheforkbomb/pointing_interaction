@@ -533,7 +533,7 @@ def load_model_and_dataset(checkpoint_dir, trials, model_path, architecture, exp
 
     lpocv_dataset, _lpocv_dataset_breakdown, _lpocv_excluded_breakdown = load_dataset(trials, input_features, output_feature_names, expected_trial_length, model_params, models[0])
 
-    return models, model_params, lpocv_dataset, input_features, pointing_class, using_joint_classes
+    return models, model_params, lpocv_dataset, input_features, output_class_sizes, pointing_class, using_joint_classes
 
 # TODO
 #   For a given model, evaluate accuracy metrics.
