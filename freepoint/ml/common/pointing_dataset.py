@@ -741,22 +741,28 @@ class PointingDatasetBuilder():
 
             # print(f"Searching for windows ({step_size}) in possible frames ({sample_range.shape[0]})")
             # compute every possible sliding window over the data. Not efficient (stated in docs) but will generate all valid windows, of different step sizes, which we can then select from.
-            all_possible_sliding_windows = sliding_window_view(sample_range, step_size)
 
             # based on the sample rate, pick the windows where the frame frequency matches the sample rate (e.g. frames [0, 5, 10, ...], [1, 6, 11, ...], ... for a sample rate of 5)
+            all_possible_sliding_windows = sliding_window_view(sample_range, step_size)
 
             for i in range(resample):
                 sliding_step = step_size
                 if overlapping and scaled_prediction_range > 0:
                     sliding_step = scaled_prediction_range
                 resampled_windows = all_possible_sliding_windows[::sliding_step, i::resample]
+
+                # drop half the frames
+                omitted_windows = np.zeros(resampled_windows.shape[0], dtype=bool)
+                if omit_nearby_windows and resampled_windows.shape[0] > resample:
+                    omitted_windows[np.arange(i%2, resampled_windows.shape[0], 2)] = True
+
                 for j in range(resampled_windows.shape[0]):
-                    # filter nearby resampled windows if we have many per trial
-                    if omit_nearby_windows and (resampled_windows.shape[0] > resample and j % resample == i):
+                    # filter nearby resampled windows if we have many per trial, unless it contains the gesture, namely the HOLD phase
+                    sw = resampled_windows[j]
+                    if omitted_windows[j] and not (sw[0] < first_hold_frame < sw[-1] or sw[0] < last_gesture_frame < sw[-1]):
                         warnings.append(f"{trial_key} - Skipping window {j} for resample {i} as nearby frames already sampled")
                         continue
                     # take window
-                    sw = resampled_windows[j]
                     window_len = sw.shape[0]
                     # we might generate windows that need padding (tailing), as such, we should ensure we trim them to a valid range.
                     sw = sw[sw[:]<last_valid_frame]
