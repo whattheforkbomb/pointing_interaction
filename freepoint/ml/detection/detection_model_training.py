@@ -618,7 +618,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                 prec, recall, fscore, _ = precision_recall_fscore_support(
                     output_matrix[k]["ACTUAL"], 
                     output_matrix[k]["PREDICTION"], 
-                    labels=[i for i in range(len(class_labels))], 
+                    labels=[0] if "NOT" in k else [i for i in range(len(class_labels))], 
                     average='macro'
                 )
                 overall_stats.append(f"{name},{k},{prec},{recall},{fscore}")
