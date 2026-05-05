@@ -960,13 +960,14 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     models, model_params, lpocv_dataset, input_features, model_classes, pointing_class, using_joint_classes = load_model_and_dataset(checkpoint_dir, train_trials | validate_trials, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit)
 
     grouped_trial_windows = group_windows_by_trial(lpocv_dataset)
-
     lpocv_fold_count = 3
     lpocv_folds = lpocv_dataset.nested_leavepout_split(
         lpocv_fold_count, 
         lambda a: a[PointingDatasetBuilder.DATASET_ID],
         lambda a: a[PointingDatasetBuilder.PARTICIPANT]
     )
+
+    # print(f"grouped_trial_windows ({len(grouped_trial_windows)}) - {grouped_trial_windows.keys()}")
 
     print("\n########## Model Evaluation ##########\n")
 
@@ -1007,7 +1008,8 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
 
                     p_bar.reset(lpocv_task, description=f"Evaluating against LPOCV Folds", total=lpocv_fold_count)
                     for fold_idx, (train_indices, validate_indices, fields) in enumerate(lpocv_folds):
-                        fold_grouped_trial_windows = {k:v for k, v in grouped_trial_windows.items() if k in fields}
+                        console.log(f"Fold-{fold_idx} | Train: {train_indices.shape}, Validate: {validate_indices.shape}, LPO Participants: {fields}")
+                        fold_grouped_trial_windows = { k: v for k, v in grouped_trial_windows.items() if k.split('_')[0] in fields }
                         assert len(fold_grouped_trial_windows) > 0
                         evaluation = evaluate_detection(model, using_joint_classes, pointing_class, lpocv_dataset, fold_grouped_trial_windows, p_bar, accepted_gt_pointing_labels)
                         trial_count = len(evaluation["Behaviour"])
