@@ -646,7 +646,6 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
     fig.savefig(join(plot_dir, f"{idx}-ConfusionMatrix.png"))
     plt.close(fig)
 
-
     ## Process Trial Level Metrics
     # fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, tlm, _ in plots]), nrows=len(plots), figsize=(16,9), sharex=True, sharey=True)
     # fig.suptitle("Phase Confusion Matrices")
@@ -855,48 +854,10 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     model.build_network()
     optimiser = model.optimiser
     padding = model.packed
-    nan_strategy = model.nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length)
-    
-    # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
     sample_rate = sample_rate if sample_rate else 1
     data_cache = OrderedDict()
-    train_dataset_builder = PointingDatasetBuilder(
-        args.training_data_dir,
-        data_cache,
-        nan_strategy,
-        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate) if (args.lstm or args.padding_allowed) else None, hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
-        hyperparams.get("predicted_frames", -1), 
-        hyperparams.get("window_size", -1), 
-        args.cache_limit,
-        allow_padded_trials=args.padding_allowed,
-        frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
-        overlapping=args.overlapping,
-        sample_rate=sample_rate,
-        trials=train_trials
-    )
-    with Progress() as p_bar:
-        train_dataset, train_dataset_breakdown, train_excluded_breakdown = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
-
-    validate_dataset_builder = PointingDatasetBuilder(
-        args.training_data_dir,
-        data_cache,
-        nan_strategy,
-        lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate) if (args.lstm or args.padding_allowed) else None, hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
-        hyperparams.get("predicted_frames", -1), 
-        hyperparams.get("window_size", -1), 
-        args.cache_limit,
-        allow_padded_trials=args.padding_allowed,
-        frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
-        overlapping=args.overlapping,
-        sample_rate=sample_rate,
-        trials=validate_trials
-    )
-    with Progress() as p_bar:
-        validate_dataset, validate_dataset_breakdown, validate_excluded_breakdown = validate_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
-
+    nan_strategy = model.nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length)
     collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hyperparams.get("window_size", -1), hyperparams.get('predicted_frames', -1))
-    train_loader = DataLoader(train_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(train_dataset))), collate_fn=collate_func)
-    validation_loader = DataLoader(validate_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(validate_dataset))), collate_fn=collate_func)
 
     print("  | {0} Model created with following HyperParams:\n{1}".format(architecture, '\n  |   '.join([f'{k}: {v if k != "input_features" else len(v)}' for k, v in hyperparams.items()])))
     # summary(model, (expected_sequence_length, len(hyperparams["input_features"])))
@@ -913,12 +874,48 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
     model.train(True)
 
-
     epoch_count = args.training_epochs
     checkpoint_dir_path = checkpoint_dir.as_posix()
     batch_err_log_path = f"{checkpoint_dir_path}/" if checkpoint_dir_path[-1] != '/' else checkpoint_dir_path
     test_batch_err_log_path = f"{batch_err_log_path}test_batch_err.log"
     if not skip_training:
+        # dataset construction (dataframes are loaded lazily (only when needed) and cached (can limit number loaded, exchanging mem usage for CPU))
+        train_dataset_builder = PointingDatasetBuilder(
+            args.training_data_dir,
+            data_cache,
+            nan_strategy,
+            lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate) if (args.lstm or args.padding_allowed) else None, hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
+            hyperparams.get("predicted_frames", -1), 
+            hyperparams.get("window_size", -1), 
+            args.cache_limit,
+            allow_padded_trials=args.padding_allowed,
+            frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+            overlapping=args.overlapping,
+            sample_rate=sample_rate,
+            trials=train_trials
+        )
+        with Progress() as p_bar:
+            train_dataset, train_dataset_breakdown, train_excluded_breakdown = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+
+        validate_dataset_builder = PointingDatasetBuilder(
+            args.training_data_dir,
+            data_cache,
+            nan_strategy,
+            lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate) if (args.lstm or args.padding_allowed) else None, hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
+            hyperparams.get("predicted_frames", -1), 
+            hyperparams.get("window_size", -1), 
+            args.cache_limit,
+            allow_padded_trials=args.padding_allowed,
+            frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+            overlapping=args.overlapping,
+            sample_rate=sample_rate,
+            trials=validate_trials
+        )
+        with Progress() as p_bar:
+            validate_dataset, validate_dataset_breakdown, validate_excluded_breakdown = validate_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+
+        train_loader = DataLoader(train_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(train_dataset))), collate_fn=collate_func)
+        validation_loader = DataLoader(validate_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(validate_dataset))), collate_fn=collate_func)
         _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, report_func=report_func, batch_err_log_dir=batch_err_log_path)
     else:
         output_dir = dirname(checkpoint_path)
@@ -934,7 +931,8 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         args.cache_limit,
         allow_padded_trials=args.padding_allowed,
         frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
-        overlapping=args.overlapping,
+        overlapping=True,
+        omit_nearby_windows=False,
         sample_rate=sample_rate,
         trials=test_trials
     )
@@ -944,11 +942,11 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     test_loader = DataLoader(test_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(test_dataset))), collate_fn=collate_func)
 
     model.eval()
+    # # disable gradients
+    # for param in model.parameters():
+    #     param.requires_grad_(False)
     average_test_loss = 1_000_000
     running_tloss = 0
-
-    # TODO - Testing as ensemble
-    # TODO - Trial level accuracy
 
     with torch.no_grad(), Progress() as p_bar:
         t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
@@ -976,7 +974,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
 
     report_func[0](output_dir, "Test")
     average_test_loss = running_tloss / (i+1)
-    print(f"    | Loss - test: {average_test_loss:.6f}")
+    print(f"    | Loss - test: {average_test_loss:.4f}")
     open(join(output_dir, "TestLoss.csv"), 'w').write(f"Test,{average_test_loss}\n")
 
 def process_args():

@@ -133,6 +133,28 @@ class OutputDecoder():
 
     def decode_output(self, prediction_labels) -> PointingDetection:
         raise NotImplementedError("Please Implement this method")
+    
+# Cannot do as a decoder, at present...
+# class HandedPointingWrapper(OutputDecoder):
+#     def __init__(self, pointing_label:int, strategy:str, decoder:OutputDecoder):
+#         super().__init__(pointing_label, decoder.description)
+#         self.strategy = strategy
+#         self._inner_decoder = decoder
+#         match self.strategy:
+#             case "CANCEL":
+#                 self.description = f"Accept pointing gestures when detected only for one hand"
+#             case "FIRST":
+#                 self.description = f"Accept the first pointing gesture, ignoring detections from the second hand"
+
+#     def decode_output(self, prediction_labels) -> PointingDetection:
+#         prediction = self._inner_decoder.decode_output(prediction_labels)
+#         match self.strategy:
+#             case "CANCEL":
+
+#             case "FIRST":
+
+#             case _:
+#                 return prediction
 
 class OverlappingPredictionEnsemble(OutputDecoder):
     '''
@@ -286,8 +308,9 @@ class FreePointDetection():
             left_win = self.mirror_input(window, self.feature_indices)
 
             # TODO - Make this run each hand concurrently
-            left_predictions = self.left_handed_detection_model.make_prediction(left_win)
-            assert left_predictions.shape[0] == self.left_handed_detection_model.prediction_length
+            if not self.one_handed:
+                left_predictions = self.left_handed_detection_model.make_prediction(left_win)
+                assert left_predictions.shape[0] == self.left_handed_detection_model.prediction_length
             right_predictions = self.right_handed_detection_model.make_prediction(right_win)
             assert left_predictions.shape[0] == self.left_handed_detection_model.prediction_length
         else:
@@ -313,7 +336,7 @@ class FreePointDetection():
         #   Detected pointing frames should then also be sent over queue to be processed for vector estimation
         left_pointing = None
         right_pointing = None
-        if left_predictions is not None and right_predictions is not None:
+        if (left_predictions is not None or not self.one_handed) and right_predictions is not None:
             # We have 2 of these in case there is an internal state to the decoder, that shouldn't be shared between hands
             if not self.one_handed:
                 left_pointing = self.left_output_decoder.decode_output(left_predictions)
@@ -649,6 +672,7 @@ def evaluate_detection(
         "Behaviour": [], # The type of gesture performed, for grouping
         "Observed Pointing Frames": [], # The number of pointing frames that could be predicted per trial
         "Is Pointing": [],
+        "Predicted Frames": [],
         # How often do we successfully detect a gesture, independent of any erroneous predictions for the trial
         "Any Hit": [], # where the hold phase was correctly identified for at least one valid frame, or null for non-pointing gesture
         # Trial Level 'accuracy', only accounting for the 'on-hand'
@@ -922,7 +946,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     trials = PointingDatasetBuilder.__fetchtrials__(model_args.training_data_dir, limit=trial_limit) #, restrictions = right_handed_data if one_handed else None)
 
     train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
-        trials, model_args.split/100.0,
+        trials, 0.3,
         lambda a: a[PointingDatasetBuilder.DATASET_ID],
         lambda a: a[PointingDatasetBuilder.PARTICIPANT]
     )
@@ -960,7 +984,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
             if thresholds is None:
                 console.print(f"Skipping {model_name} as it is not applicable for the underlying model")
                 continue
-            for strictness_level, accepted_gt_pointing_labels in strict_eval if strict_evaluation_only else relaxed_eval:
+            for strictness_level, accepted_gt_pointing_labels in [strict_eval] if strict_evaluation_only else [strict_eval, relaxed_eval]:
                 if len(accepted_gt_pointing_labels) > pointing_class:
                     console.print(f"Skipping {strictness_level} evaluation as there are no start phases in the ground truth")
                     continue
