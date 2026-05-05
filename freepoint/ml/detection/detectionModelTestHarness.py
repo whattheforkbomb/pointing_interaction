@@ -447,7 +447,7 @@ def load_dataset(trials, input_features, output_features, expected_trial_length,
         lambda df, _: get_features(df, input_features, output_features, model_params.get("window_size", expected_trial_length // model_args.resample) if (model_args.lstm or model_args.padding_allowed) else None, model_params.get("predicted_frames", -1), cadence=model_args.resample), 
         model_params.get("predicted_frames", -1), 
         model_params.get("window_size", -1), 
-        5000,
+        12000,
         allow_padded_trials=model_args.padding_allowed,
         frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
         overlapping=True,
@@ -531,7 +531,7 @@ def load_model_and_dataset(checkpoint_dir, trials, model_path, architecture, exp
     output_feature_names = [x[0] for x in output_features]
     output_class_sizes = [x[1] for x in output_features] # drop the weights
 
-    pointing_class = 3
+    pointing_class = 2
     using_joint_classes = output_feature_names[0] in ["HANDED_IS_POINTING_PHASE", "HANDED_POINTING_PHASE_NUMERIC"]
     if output_class_sizes[0] == 2 or (output_class_sizes[0] == 3 and using_joint_classes):
         pointing_class = 1
@@ -663,7 +663,7 @@ def evaluate_detection(
     
     evaluation_results = {}
     
-    trials_task = p_bar.add_task(f"Processing Trials", total=None)
+    trials_task = p_bar.add_task(f"Processing Trials", total=len(trials))
     windows_task = p_bar.add_task(f"Evaluating Trial Windows", total=None)
     
     # evaluation_results[threshold_label] = {}
@@ -738,6 +738,7 @@ def evaluate_detection(
 
         # process trial windows in order
         trial_windows = sorted(trial_windows, key=lambda x: x[0])
+        p_bar.reset(windows_task, total=len(trial_windows))
         for window_start_frame, wind_end_frame, window_idx in trial_windows:
             model_in, ground_truth, _length, _annotations = dataset[window_idx]
             left_pointing_event, right_pointing_event = model.detect_pointing(model_in)
@@ -831,6 +832,7 @@ def evaluate_detection(
     # Process threshold metrics
     
     p_bar.remove_task(windows_task)
+    p_bar.remove_task(trials_task)
 
     return evaluation_results.copy()
 
@@ -841,7 +843,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     metrics_table.add_column("Metric")
     metrics_table.add_column("Value")
     metrics_table.add_column("Description")
-    predicted_frames = evaluation_results["Predicted Frames"].sum()
+    predicted_frames = np.array(evaluation_results["Predicted Frames"]).sum()
     possible_pointing_frames_to_detect = np.array(evaluation_results["Observed Pointing Frames"]).sum()
     
     metrics_table.add_row("Any Hit Count", f"{any_hit} ({(any_hit/trial_count)*100:.2f}%)", "At least one pointing event detected during pointing")
@@ -974,9 +976,9 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     relaxed_eval = ("Relaxed (START & HOLD)", [pointing_class, pointing_class-1])
 
     model_configurations = [
-        ("Require Start Model", lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhases(pointing_class, *t), input_features, model_classes), [(f"{i} start frames out of {j} before pointing frame", (i, j)) for i in range(1,5) for j in range(5,10) if i<=j] if pointing_class > 1 else None, True), # skip if model doesn't predict start phase
         ("Naive Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_classes), [("NA", None)], False),
         ("Naive Threshold Model", lambda t: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(pointing_class, t), input_features, model_classes), [(f">0.{i}", i*0.1) for i in range(1, 10)], True),
+        ("Require Start Model", lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhases(pointing_class, *t), input_features, model_classes), [(f"{i} start frames out of {j} before pointing frame", (i, j)) for i in range(1,5) for j in range(5,10) if i<=j] if pointing_class > 1 else None, True), # skip if model doesn't predict start phase
         ("Naive One-Handed Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_classes, one_handed = True), [("NA", None)] if using_joint_classes else None, False), # skip if model predicts joint class for hand and phase
     ]
     metrics_path = join(checkpoint_dir, "ModelConfigMetrics-LPOCV.csv")
@@ -1003,9 +1005,10 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                     lpocv_evaluations = []
                     metrics_csv = [model_name, strictness_level, threshold_label]
 
-                    lpocv_task = p_bar.reset(lpocv_task, description=f"Evaluating against LPOCV Folds", total=lpocv_fold_count)
+                    p_bar.reset(lpocv_task, description=f"Evaluating against LPOCV Folds", total=lpocv_fold_count)
                     for fold_idx, (train_indices, validate_indices, fields) in enumerate(lpocv_folds):
                         fold_grouped_trial_windows = {k:v for k, v in grouped_trial_windows.items() if k in fields}
+                        assert len(fold_grouped_trial_windows) > 0
                         evaluation = evaluate_detection(model, using_joint_classes, pointing_class, lpocv_dataset, fold_grouped_trial_windows, p_bar, accepted_gt_pointing_labels)
                         trial_count = len(evaluation["Behaviour"])
                         pointing_trials = np.array(evaluation["Is Pointing"]).sum()
