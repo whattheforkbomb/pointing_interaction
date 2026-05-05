@@ -619,7 +619,8 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                     output_matrix[k]["ACTUAL"], 
                     output_matrix[k]["PREDICTION"], 
                     labels=[0] if "NOT" in k else [i for i in range(len(class_labels))], 
-                    average='macro'
+                    average='macro',
+                    zero_division=0
                 )
                 overall_stats.append(f"{name},{k},{prec},{recall},{fscore}")
             else:
