@@ -861,6 +861,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     fpr = false_positives / trial_count
     false_negatives = np.array(evaluation_results["False Negatives"]).sum()
     fnr = false_negatives/pointing_trial_count
+    accuracy = ((true_positives + true_negatives) / trial_count)*100
     metrics_table.add_row("True Positives", f"{true_positives} ({(tpr)*100:.2f}%)", "Pointing event/s detected during pointing gesture only")
     metrics_table.add_row("True Negatives", f"{true_negatives} ({(tnr)*100:.2f}%)", "Pointing event/s not detected during non-pointing gestures")
     metrics_table.add_row("False Positives", f"{false_positives} ({(fpr)*100:.2f}%)", "Pointing event/s detected early/late for pointing gesture")
@@ -882,6 +883,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     handed_fpr = handed_false_positives / trial_count
     handed_false_negatives = np.array(evaluation_results["Handed False Negatives"]).sum()
     handed_fnr = handed_false_negatives/pointing_trial_count
+    handed_accuracy = ((handed_true_positives + handed_true_negatives) / trial_count)*100
     metrics_table.add_row("True Positives", f"{handed_true_positives} ({(handed_tpr)*100:.2f}%)", "Pointing event/s detected during pointing gesture only")
     metrics_table.add_row("True Negatives", f"{handed_true_negatives} ({(handed_tnr)*100:.2f}%)", "Pointing event/s not detected during non-pointing gestures")
     metrics_table.add_row("False Positives", f"{handed_false_positives} ({(handed_fpr)*100:.2f}%)", "Pointing event/s detected early/late for pointing gesture")
@@ -906,6 +908,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     return {
         "Any Hit Count": any_hit,
         # one handed
+        "Accuracy": accuracy,
         "True Positive rate": tpr,
         "False Positive Rate": fpr,
         "False Positive Rate (I)": fpr_i,
@@ -913,6 +916,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "True Negative Rate": tnr,
         "False Negative Rate": fnr,
         # two handed
+        "Handed Accuracy": handed_accuracy,
         "Handed True Positive rate": handed_tpr,
         "Handed False Positive Rate": handed_fpr,
         "Handed False Positive Rate (I)": handed_fpr_i,
@@ -975,6 +979,10 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
         ("Naive Threshold Model", lambda t: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(pointing_class, t), input_features, model_classes), [(f">0.{i}", i*0.1) for i in range(1, 10)], True),
         ("Naive One-Handed Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_classes, one_handed = True), [("NA", None)] if using_joint_classes else None, False), # skip if model predicts joint class for hand and phase
     ]
+    metrics_path = join(checkpoint_dir, "ModelConfigMetrics-LPOCV.csv")
+    with open(metrics_path, 'w') as metrics_file:
+        metrics_file.write("Config Name,Strictness,Threshold,Accuracy,True Positive Rate,True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Negative Rate,Handed Accuracy,Handed True Positive Rate,Handed True Negative Rate,Handed False Positive Rate,Handed False Positive Rate (I),Handed False Positive Rate (II),Handed False Negative Rate")
+
     with Progress(console=console, expand=True) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
         threshold_task = p_bar.add_task("Evaluating current model configuration against thresholds", total=None)
@@ -993,6 +1001,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                 for threshold_label, threshold in thresholds:
                     model = model_builder(threshold)
                     lpocv_evaluations = []
+                    metrics_csv = [model_name, strictness_level, threshold_label]
 
                     lpocv_task = p_bar.reset(lpocv_task, description=f"Evaluating against LPOCV Folds", total=lpocv_fold_count)
                     for fold_idx, (train_indices, validate_indices, fields) in enumerate(lpocv_folds):
@@ -1010,35 +1019,85 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                         k: np.array([l[k] for l in lpocv_evaluations]) for k in lpocv_evaluations[0].keys()
                     }
 
-                    performance = lpocv_metrics["Handed True Positive Rate"].mean() / (1-lpocv_metrics["Handed False Positive Rate"].mean()) # we want a high TPR, and low FPR.
                     metrics_table = Table(title=f"Evaluation For {model_name} with {threshold_label} - {strictness_level}")
                     metrics_table.add_column("Metric")
                     metrics_table.add_column("Value")
                     metrics_table.add_column("Description")
-                    metrics_table.add_row("Any Hit Count", f"{lpocv_metrics['Any Hit Count'].mean():.2f}% ({lpocv_metrics['Any Hit Count'].std():.2f})", "At least one pointing event detected during pointing")
-                    metrics_table.add_row("TPR / 1 - FPR", f"{performance}", "Ratio of True Positive Rate against inverse of False Positive Rate")
+                    any_hit_mean = lpocv_metrics['Any Hit Count'].mean()
+                    any_hit_std = lpocv_metrics['Any Hit Count'].std()
+                    performance = lpocv_metrics["Handed True Positive Rate"].mean() / (1-lpocv_metrics["Handed False Positive Rate"].mean()) # we want a high TPR, and low FPR.
+                    metrics_table.add_row("Any Hit Count", f"{any_hit_mean:.2f}% ({any_hit_std:.2f})", "At least one pointing event detected during pointing")
+                    metrics_table.add_row("TPR / 1 - FPR", f"{performance:.2f}", "Ratio of True Positive Rate against inverse of False Positive Rate")
+                    
+                    trial_accuracy_mean = lpocv_metrics['Accuracy'].mean()
+                    trial_accuracy_std = lpocv_metrics['Accuracy'].std()
+                    trial_tp_mean = lpocv_metrics['True Positive Rate'].mean()
+                    trial_tp_std = lpocv_metrics['True Positive Rate'].std()
+                    trial_tn_mean = lpocv_metrics['True Negative Rate'].mean()
+                    trial_tn_std = lpocv_metrics['True Negative Rate'].std()
+                    trial_fp_mean = lpocv_metrics['False Positive Rate'].mean()
+                    trial_fp_std = lpocv_metrics['False Positive Rate'].std()
+                    trial_fpi_mean = lpocv_metrics['False Positive Rate (I)'].mean()
+                    trial_fpi_std = lpocv_metrics['False Positive Rate (I)'].std()
+                    trial_fpii_mean = lpocv_metrics['False Positive Rate (II)'].mean()
+                    trial_fpii_std = lpocv_metrics['False Positive Rate (II)'].std()
+                    trial_fn_mean = lpocv_metrics['False Negative Rate'].mean()
+                    trial_fn_std = lpocv_metrics['False Negative Rate'].std()
+                    metrics_csv.extend([trial_accuracy_mean, trial_tp_mean, trial_tn_mean, trial_fp_mean, trial_fpi_mean, trial_fpii_mean, trial_fn_mean])
+
                     metrics_table.add_section()
                     metrics_table.add_row("One Handed Accuracy", "", "Trial Level Accuracy For Hand Used In Gesture")
-                    metrics_table.add_row("True Positives", f"{lpocv_metrics['True Positive Rate'].mean():.2f}% ({lpocv_metrics['True Positive Rate'].std():.2f})", "Pointing event/s detected during pointing gesture only")
-                    metrics_table.add_row("True Negatives", f"{lpocv_metrics['True Negative Rate'].mean():.2f}% ({lpocv_metrics['True Negative Rate'].std():.2f})", "Pointing event/s not detected during non-pointing gestures")
-                    metrics_table.add_row("False Positives", f"{lpocv_metrics['False Positive Rate'].mean():.2f}% ({lpocv_metrics['False Positive Rate'].std():.2f})", "Pointing event/s detected early/late for pointing gesture")
-                    metrics_table.add_row("False Positives (I)", f"{lpocv_metrics['False Positive Rate (I)'].mean():.2f}% ({lpocv_metrics['False Positive Rate (I)'].std():.2f})", "Pointing event/s detected early/late for pointing gesture")
-                    metrics_table.add_row("False Positives (II)", f"{lpocv_metrics['False Positive Rate (II)'].mean():.2f}% ({lpocv_metrics['False Positive Rate (II)'].std():.2f})", "Pointing event/s detected during non-pointing gestures")
-                    metrics_table.add_row("False Negatives", f"{lpocv_metrics['False Negative Rate'].mean():.2f}% ({lpocv_metrics['False Negative Rate'].std():.2f})", "Pointing event/s not detected during pointing gestures")
+                    metrics_table.add_row("Accuracy", f"{trial_accuracy_mean:.2f}% ({trial_accuracy_std:.2f})", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
+                    metrics_table.add_row("True Positives", f"{trial_tp_mean:.2f}% ({trial_tp_std:.2f})", "Pointing event/s detected during pointing gesture only")
+                    metrics_table.add_row("True Negatives", f"{trial_tn_mean:.2f}% ({trial_tn_std:.2f})", "Pointing event/s not detected during non-pointing gestures")
+                    metrics_table.add_row("False Positives", f"{trial_fp_mean:.2f}% ({trial_fp_std:.2f})", "Pointing event/s detected early/late for pointing gesture")
+                    metrics_table.add_row("False Positives (I)", f"{trial_fpi_mean:.2f}% ({trial_fpi_std:.2f})", "Pointing event/s detected early/late for pointing gesture")
+                    metrics_table.add_row("False Positives (II)", f"{trial_fpii_mean:.2f}% ({trial_fpii_std:.2f})", "Pointing event/s detected during non-pointing gestures")
+                    metrics_table.add_row("False Negatives", f"{trial_fn_mean:.2f}% ({trial_fn_std:.2f})", "Pointing event/s not detected during pointing gestures")
+
+                    handed_trial_accuracy_mean = lpocv_metrics['Handed Accuracy'].mean()
+                    handed_trial_accuracy_std = lpocv_metrics['Handed Accuracy'].std()
+                    handed_trial_tp_mean = lpocv_metrics['Handed True Positive Rate'].mean()
+                    handed_trial_tp_std = lpocv_metrics['Handed True Positive Rate'].std()
+                    handed_trial_tn_mean = lpocv_metrics['Handed True Negative Rate'].mean()
+                    handed_trial_tn_std = lpocv_metrics['Handed True Negative Rate'].std()
+                    handed_trial_fp_mean = lpocv_metrics['Handed False Positive Rate'].mean()
+                    handed_trial_fp_std = lpocv_metrics['Handed False Positive Rate'].std()
+                    handed_trial_fpi_mean = lpocv_metrics['Handed False Positive Rate (I)'].mean()
+                    handed_trial_fpi_std = lpocv_metrics['Handed False Positive Rate (I)'].std()
+                    handed_trial_fpii_mean = lpocv_metrics['Handed False Positive Rate (II)'].mean()
+                    handed_trial_fpii_std = lpocv_metrics['Handed False Positive Rate (II)'].std()
+                    handed_trial_fn_mean = lpocv_metrics['Handed False Negative Rate'].mean()
+                    handed_trial_fn_std = lpocv_metrics['Handed False Negative Rate'].std()
+                    metrics_csv.extend([handed_trial_accuracy_mean, handed_trial_tp_mean, handed_trial_tn_mean, handed_trial_fp_mean, handed_trial_fpi_mean, handed_trial_fpii_mean, handed_trial_fn_mean])
+
                     metrics_table.add_section()
                     metrics_table.add_row("Two Handed Accuracy", "", "Trial Level Accuracy Of Model Pointing Detection at Frame Level, accounting for both hands")
-                    metrics_table.add_row("True Positives", f"{lpocv_metrics['Handed True Positive Rate'].mean():.2f}% ({lpocv_metrics['Handed True Positive Rate'].std():.2f})", "Pointing event/s detected during pointing gesture only")
-                    metrics_table.add_row("True Negatives", f"{lpocv_metrics['Handed True Negative Rate'].mean():.2f}% ({lpocv_metrics['Handed True Negative Rate'].std():.2f})", "Pointing event/s not detected during non-pointing gestures")
-                    metrics_table.add_row("False Positives", f"{lpocv_metrics['Handed False Positive Rate'].mean():.2f}% ({lpocv_metrics['Handed False Positive Rate'].std():.2f})", "Pointing event/s detected early/late for pointing gesture")
-                    metrics_table.add_row("False Positives (I)", f"{lpocv_metrics['Handed False Positive Rate (I)'].mean():.2f}% ({lpocv_metrics['Handed False Positive Rate (I)'].std():.2f})", "Pointing event/s detected early/late for pointing gesture")
-                    metrics_table.add_row("False Positives (II)", f"{lpocv_metrics['Handed False Positive Rate (II)'].mean():.2f}% ({lpocv_metrics['Handed False Positive Rate (II)'].std():.2f})", "Pointing event/s detected during non-pointing gestures")
-                    metrics_table.add_row("False Negatives", f"{lpocv_metrics['Handed False Negative Rate'].mean():.2f}% ({lpocv_metrics['Handed False Negative Rate'].std():.2f})", "Pointing event/s not detected during pointing gestures")
+                    metrics_table.add_row("Accuracy", f"{handed_trial_accuracy_mean:.2f}% ({handed_trial_accuracy_std:.2f})", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
+                    metrics_table.add_row("True Positives", f"{handed_trial_tp_mean:.2f}% ({handed_trial_tp_std:.2f})", "Pointing event/s detected during pointing gesture only")
+                    metrics_table.add_row("True Negatives", f"{handed_trial_tn_mean:.2f}% ({handed_trial_tn_std:.2f})", "Pointing event/s not detected during non-pointing gestures")
+                    metrics_table.add_row("False Positives", f"{handed_trial_fp_mean:.2f}% ({handed_trial_fp_std:.2f})", "Pointing event/s detected early/late for pointing gesture")
+                    metrics_table.add_row("False Positives (I)", f"{handed_trial_fpi_mean:.2f}% ({handed_trial_fpi_std:.2f})", "Pointing event/s detected early/late for pointing gesture")
+                    metrics_table.add_row("False Positives (II)", f"{handed_trial_fpii_mean:.2f}% ({handed_trial_fpii_std:.2f})", "Pointing event/s detected during non-pointing gestures")
+                    metrics_table.add_row("False Negatives", f"{handed_trial_fn_mean:.2f}% ({handed_trial_fn_std:.2f})", "Pointing event/s not detected during pointing gestures")
+
+                    frame_tp_mean = lpocv_metrics['Frame-Level True Positive Rate'].mean()
+                    frame_tp_std = lpocv_metrics['Frame-Level True Positive Rate'].std()
+                    frame_tn_mean = lpocv_metrics['Frame-Level True Negative Rate'].mean()
+                    frame_tn_std = lpocv_metrics['Frame-Level True Negative Rate'].std()
+                    frame_fp_mean = lpocv_metrics['Frame-Level False Positive Rate'].mean()
+                    frame_fp_std = lpocv_metrics['Frame-Level False Positive Rate'].std()
+                    frame_fn_mean = lpocv_metrics['Frame-Level False Negative Rate'].mean()
+                    frame_fn_std = lpocv_metrics['Frame-Level False Negative Rate'].std()
+                    
                     metrics_table.add_section()
-                    metrics_table.add_row("TP Rate (SD)", f"{lpocv_metrics['Frame-Level True Positive Rate'].mean():.2f}% ({lpocv_metrics['Frame-Level True Positive Rate'].std():.2f})", "Frame-Level true positive rate, mean and standard deviation")
-                    metrics_table.add_row("FP Rate (SD)", f"{lpocv_metrics['Frame-Level True Negative Rate'].mean():.2f}% ({lpocv_metrics['Frame-Level True Negative Rate'].std():.2f})", "Frame-Level true negative rate, mean and standard deviation")
-                    metrics_table.add_row("TN Rate (SD)", f"{lpocv_metrics['Frame-Level False Positive Rate'].mean():.2f}% ({lpocv_metrics['Frame-Level False Positive Rate'].std():.2f})", "Frame-Level false positive rate, mean and standard deviation")
-                    metrics_table.add_row("FN Rate (SD)", f"{lpocv_metrics['Frame-Level False Negative Rate'].mean():.2f}% ({lpocv_metrics['Frame-Level False Negative Rate'].std():.2f})", "Frame-Level false negative rate, mean and standard deviation")
+                    metrics_table.add_row("TP Rate (SD)", f"{frame_tp_mean:.2f}% ({frame_tp_std:.2f})", "Frame-Level true positive rate, mean and standard deviation")
+                    metrics_table.add_row("FP Rate (SD)", f"{frame_tn_mean:.2f}% ({frame_tn_std:.2f})", "Frame-Level true negative rate, mean and standard deviation")
+                    metrics_table.add_row("TN Rate (SD)", f"{frame_fp_mean:.2f}% ({frame_fp_std:.2f})", "Frame-Level false positive rate, mean and standard deviation")
+                    metrics_table.add_row("FN Rate (SD)", f"{frame_fn_mean:.2f}% ({frame_fn_std:.2f})", "Frame-Level false negative rate, mean and standard deviation")
                     console.print(metrics_table)
+                    with open(metrics_path, 'a') as metrics_file:
+                        metrics_file.write(f"{','.join(metrics_csv)}\n")
 
                     lpocv_metrics["Performance"] = performance
                     if len(accepted_gt_pointing_labels) == 0 & performance > best_model_score:
