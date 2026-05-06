@@ -602,7 +602,7 @@ train_dataset_builder = PointingDatasetBuilder(
     cache_limit,
     frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
     sample_rate=sample_rate,
-    trials=trials
+    trials=train_trials | validate_trials
 )
 collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, window_size, -1)
 

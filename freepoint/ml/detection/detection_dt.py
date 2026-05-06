@@ -18,10 +18,12 @@ import matplotlib.pyplot as plt
 from torch.utils.data import DataLoader, SubsetRandomSampler
 from sklearn.ensemble import AdaBoostClassifier, GradientBoostingClassifier, RandomForestClassifier
 from sklearn.model_selection import cross_val_score
-from sklearn.metrics import ConfusionMatrixDisplay
+from sklearn.metrics import ConfusionMatrixDisplay, precision_recall_fscore_support
+import matplotlib.pyplot as plt
+import matplotlib as mpl
 
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
-from ml.common.core_model_training import load_input_features, pad_tailing, fill_nan
+from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, fill_nan
 
 
 # Ada - creates models for misclassified data
@@ -33,63 +35,13 @@ from ml.common.core_model_training import load_input_features, pad_tailing, fill
 #   Window and sample rate will need to be tuned, e.g. the hold and NA phases may look similar due to lack of movement.
 #   Will need to be fast enough to execute with a sliding window over real-time.
 
-def load_output_features(output_feature_list_paths, classification=False):
-    output_features = []
-    if output_feature_list_paths:
-        if isfile(output_feature_list_paths):
-            with open(output_feature_list_paths, 'r') as output_features_file:
-                for line in output_features_file:
-                    output_feature = line.rstrip("\n")
-                    if classification:
-                        output_feature, class_count = output_feature.split(":")
-                        class_count = class_count.split(",")
-                        output_feature = (output_feature, int(class_count[0]), [float(x) for x in class_count[1:]])
-                    output_features.append(output_feature)
-        else:
-            print("Unable to locate output features file")
-    return output_features
-
 HANDED_NUMERIC_PHASE_LABELS = [
     "NULL",
     "LEFT_START",
     "LEFT_HOLD",
     "RIGHT_START",
     "RIGHT_HOLD"
-]
-
-def confusion_matrix(y_true, y_pred, classes):
-    confusion_matrices = []
-    if len(y.shape) > 1:
-        for i in y_true.shape[1]:
-            class_count = len(classes)
-            # cm = np.zeros((class_count, class_count))
-            # for j, k in ((j, k) for j in range(class_count) for k in range(class_count)):
-            #     c_true = classes[i][j]
-            #     c_pred = classes[i][k]
-            #     cm[j,k] = np.sum((y_true[:, i] == c_true) & (y_pred[:, i] == c_pred))
-
-            conf_mat = ConfusionMatrixDisplay.from_predictions(
-                y_true[:, i], 
-                y_pred[:, i],
-                labels=[i for i in range(class_count)],
-                display_labels=classes,
-                values_format=".2f",
-                normalize="pred"
-            )
-            confusion_matrices.append(conf_mat)
-    else:
-        class_count = len(classes)
-        conf_mat = ConfusionMatrixDisplay.from_predictions(
-            y_true, 
-            y_pred,
-            labels=[i for i in range(class_count)],
-            display_labels=classes,
-            values_format=".2f",
-            normalize="pred"
-        )
-        confusion_matrices.append(conf_mat)
-    return confusion_matrices
-    
+] 
 
 # def pad_tailing(df, expected_sequence_length, index_cadence=1, dtype=np.float32):
 #     missing_rows = expected_sequence_length - df.shape[0]
@@ -155,6 +107,7 @@ def confusion_matrix(y_true, y_pred, classes):
     
 #     return df, phase_frame_indices
 
+# How to extract features and labels from the data
 def get_features(dataframe, in_features, out_features, expected_sequence_length, predicted_frames = -1, cadence=1, log=None):
     # shape_logs = []
     # # filtered_dataframe = dataframe
@@ -226,14 +179,118 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 
     return (input_frame.loc[:, in_features].values, output_frame.values, sequence_length)
 
+def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, confusion_matrix):
+    (_, _, output_matrix, get_groups) = confusion_matrix
+    sequence_start = 0
+    for j, annotation in enumerate(annotations):
+        groups = get_groups(annotation)
+        sequence_end = int(sequence_lengths[j])
+        sequence_labels = labels[sequence_start:sequence_end]
+        sequence_output = predictions[sequence_start:sequence_end]
+        if len(sequence_output) != len(sequence_labels):
+            print(sequence_lengths, sequence_start, sequence_end)
+            print(sequence_output, predictions)
+            print(sequence_labels, labels)
+            assert len(sequence_output) == len(sequence_labels)
+        sequence_start = sequence_start + sequence_end
+        for g in groups:
+            output_matrix[g]["ACTUAL"].extend(sequence_labels)
+            output_matrix[g]["PREDICTION"].extend(sequence_output)
 
-# Program Start
+def plot_phase_confusion_matrix(plot_dir, idx, plots):
+    # reset
+    if plot_dir is None:
+        name, class_size, output_matrix, _ = plots
+        for k in output_matrix.keys():
+            output_matrix[k]["ACTUAL"] = []
+            output_matrix[k]["PREDICTION"] = []
+        return
+    
+    if not isdir(plot_dir):
+        mkdir(plot_dir)
+
+    cmap = 'bone'
+    norm = mpl.colors.Normalize(vmin=0., vmax=1.)
+    overall_stats = ["Class,Behaviour,Precision,Recall,MacroF1-Score"]
+    (name, class_size, output_matrix, _) = plots
+    fig, axes = plt.subplots(ncols=len(output_matrix), nrows=1, figsize=(16,9), sharex=True, sharey=True)
+    fig.suptitle("Phase Confusion Matrices")
+    class_labels = ["NULL", "LEFT_START", "LEFT_HOLD", "RIGHT_START", "RIGHT_HOLD"]
+    match class_size:
+        case 1:
+            class_labels = ["NULL", "POINTING"]
+        case 3 if "POINTING_PHASE_NUMERIC" in name:
+            class_labels = ["NULL", "START", "HOLD"]
+        case 3 if not "POINTING_PHASE_NUMERIC" in name:
+            class_labels = ["NULL", "LEFT_POINTING", "RIGHT_POINTING"]
+        case 5:
+            class_labels = ["NULL", "LEFT_START", "LEFT_HOLD", "RIGHT_START", "RIGHT_HOLD"]
+    for j, k in enumerate(output_matrix.keys()):
+        if type(axes) is np.ndarray:
+            if len(axes.shape) == 1:
+                ax = axes[j]
+            else:
+                ax = axes[0, j]
+            ax.set_title(k)
+        else: 
+            ax = axes
+            ax.set_title("Overall")
+
+        predictions_present = len(output_matrix[k]["ACTUAL"]) > 0 and len(output_matrix[k]["PREDICTION"]) > 0
+        if predictions_present:
+            print(class_labels, [i for i in range(len(class_labels))])
+            conf_mat = ConfusionMatrixDisplay.from_predictions(
+                output_matrix[k]["ACTUAL"], 
+                output_matrix[k]["PREDICTION"],
+                labels=[i for i in range(len(class_labels))],
+                display_labels=class_labels,
+                values_format=".2f",
+                normalize="true",
+                colorbar=False,
+                cmap=cmap,
+                xticks_rotation="vertical",
+                im_kw={'cmap': cmap, 'norm': norm}
+            )
+            conf_mat.plot(ax=ax, colorbar=False, cmap=cmap, im_kw={'cmap': cmap, 'norm': norm}, xticks_rotation='vertical')
+            prec, recall, fscore, _ = precision_recall_fscore_support(
+                output_matrix[k]["ACTUAL"], 
+                output_matrix[k]["PREDICTION"], 
+                labels=[i for i in range(len(class_labels))], 
+                average='macro'
+            )
+            overall_stats.append(f"{name},{k},{prec},{recall},{fscore}")
+        else:
+            # plt.setp(ax, xlim=(0,1.), ylim=(0,1.))
+            # ax.set_aspect(aspect='equal', anchor='C', adjustable='box')
+            ax.text(0.5, 0.5, "N/A")
+
+            ax.set_xlabel("Predicted Label")
+            # ax.set_ylabel("True Label")
+
+            ax.get_xaxis().set_ticks([])
+            ax.get_yaxis().set_ticks([])
+
+        if j == 0:
+            ax.set_ylabel(f"{name} - {ax.get_ylabel()}")
+        # ax.get_images()[0].set_clim(0, 1)
+
+    fig.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, cax=None, orientation='vertical', location='right', fraction=.1)
+
+    # Log Stats
+    with open(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), 'w') as overall_err_stats_file:
+        overall_err_stats_file.write("\n".join(overall_stats))
+
+    fig.savefig(join(plot_dir, f"{idx}-ConfusionMatrix.png"))
+    plt.close(fig)
+    
+## Program Start
 data_cache = OrderedDict()
 parser = ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
 parser.add_argument("-d", "--training_data_dir",        type=Path, nargs="+",   help="Path to directory containing training data.")
 parser.add_argument("-i", "--input_features",           type=Path, nargs="?",   help="Paths to files containing input features",        default=None)
 parser.add_argument("-o", "--output_features",          type=Path, nargs="?",   help="Path to file containing output features",         default=None)
 parser.add_argument("-e", "--export_dir",               type=Path, nargs="?",   help="Path to directory to save checkpoints",           default=None)
+parser.add_argument("-1", "--one_handed",               default=False, action='store_const', const=True, help="Restrict data to just one handed")
 parser.add_argument("-c", "--cache_limit",              type=int,               help="Size of cache for trial data.",                   default=6000)
 # parser.add_argument("-r", "--resample",                 type=int,  nargs="?",   help="Factor with which to downsample data.",           default=None)
 args = parser.parse_args()
@@ -241,11 +298,11 @@ args = parser.parse_args()
 input_feature_path = args.input_features
 input_features = load_input_features(input_feature_path, False)
 if len(input_features) < 1:
-    print(f"Not input features found at: {input_feature_path}")
+    print(f"No input features found at: {input_feature_path}")
     exit(2)
 
-output_features = load_output_features(args.output_features, classification=True)
-if len(output_features) < 1:
+output_feature_list = load_output_features(args.output_features, classification=True)
+if len(output_feature_list) < 1:
     parser.exit(1, f"Unable to locate output features at given path: {args.output_features}")
 
 if args.export_dir is None or not isdir(args.export_dir):
@@ -253,7 +310,13 @@ if args.export_dir is None or not isdir(args.export_dir):
     parser.print_help()
     exit(1)
 
-output_features = [x[0] for x in output_features]
+output_features = [x[0] for x in output_feature_list][0]
+output_weights = np.array([x[-1] for x in output_feature_list][0])
+# output_weights = output_weights - np.min(output_weights)
+# output_weights = output_weights + 1
+# max_weight = np.max(output_weights)
+# output_weights = output_weights / max_weight
+print(f"Loaded scaled output weights: {output_weights}")
 
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 
@@ -264,65 +327,73 @@ model_output_path = join(output_path, "model.pkl")
 metrics_output_path = join(output_path, "metrics")
 if not isdir(metrics_output_path):
     mkdir(metrics_output_path)
+dataset_builder_logfile = join(output_path, "dataset_builder_logs.tsv")
 
-training_data_dir = args.training_data_dir
+training_data_dirs = args.training_data_dir
 cache_limit = args.cache_limit
-resample = 5 # 20Hz
-window_size = 5
-predicted_frames = 1 # only want to label the last frame
-expected_sequence_length = 350
 
-trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, restrictions = None)
-dataset_builder = PointingDatasetBuilder(
-    training_data_dir, 
-    data_cache,
-    lambda df, trial_key, pfi: fill_nan(df, input_features, output_features, expected_sequence_length, None, phase_frame_indices=pfi),
-    lambda df, trial_key: get_features(df, input_features, output_features, None, predicted_frames, resample), 
-    predicted_frames=predicted_frames,
-    window_size=window_size, 
-    cache_limit=cache_limit,
-    frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
-    sample_rate=resample,
-    flatten_sequences=True,
-    trials=trials
+trials = PointingDatasetBuilder.__fetchtrials__(
+    training_data_dirs,
+    restrictions=None if not args.one_handed else lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT"#, 
+    # limit=1000
 )
-collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_sequence_length//resample, window_size, predicted_frames, flattened=True)
+train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
+    trials, 0.3, 
+    lambda a: a[PointingDatasetBuilder.DATASET_ID],
+    lambda a: a[PointingDatasetBuilder.PARTICIPANT]
+)
 
-dataset = None
+sample_rate = 5
+window_size = 100 // sample_rate
+predicted_frames = 5
+expected_trial_length = 450
+trials = train_trials | validate_trials
+train_dataset_builder = PointingDatasetBuilder(
+    training_data_dirs, 
+    data_cache,
+    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
+    lambda df, trial_key: get_features(df, input_features, output_features, None, predicted_frames, sample_rate), 
+    predicted_frames, 
+    window_size,
+    cache_limit,
+    overlapping=True,
+    omit_nearby_windows=True,
+    flatten_sequences=True,
+    frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
+    sample_rate=sample_rate,
+    trials=train_trials | validate_trials
+)
+# collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, window_size, predicted_frames, True)
+
 print("Preparing Dataset")
+train_dataset = None
 with Progress() as p_bar: 
-    dataset = dataset_builder.build(progress_bar=p_bar)
+    train_dataset, train_dataset_breakdown, __ignore = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+    # dataset_breakdown_ppstr = json.dumps(train_dataset_breakdown, indent=1)
+    print(f"Training Dataset breakdown:\n{train_dataset_breakdown}")
 
-if dataset is None:
+if train_dataset is None:
     print("Unable to successfully load the dataset")
     exit(1)
 
 # split dataset 80:20, to get train - test subsets
 # Additionally, stratify the data so that the same ratio of hand pointing behaviours are seen
 print("Splitting into subsets")
-print(f"dataset found {len(dataset)} windows")
-train_indices, test_indices = next(dataset.train_test_split(0.8, [
-    lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
-    # lambda a: "TRUE" if a[PointingDatasetBuilder.DOMINANT_HAND] == a[PointingDatasetBuilder.POINTING_HAND] else "FALSE"
-]))
+train_sample_count = len(train_dataset)
+print(f"dataset found {train_sample_count} windows")
 
 # Unable to pass generator, or partially train, must provide the full set of data...
 print("Fetching subsets")
-batch_size = 128
-train_dataloader = DataLoader(dataset, batch_size, sampler=SubsetRandomSampler(train_indices), collate_fn=collate_func)
-train_subset_x = np.zeros((train_indices.shape[0], len(input_features) * window_size))
-train_subset_y = np.zeros(train_indices.shape[0])
+train_subset_x = np.zeros((train_sample_count, len(input_features) * window_size))
+train_subset_y = np.zeros(train_sample_count)
 
 with Progress() as p_bar:
-    c_task = p_bar.add_task(f"Building training input and output matrices: ", total=len(train_dataloader))
-    for i, (x, y, size, meta, dropped) in enumerate(train_dataloader):
+    c_task = p_bar.add_task(f"Building training input and output matrices: ", total=len(train_sample_count))
+    for i, (x, y, size, meta, dropped) in range(train_sample_count):
+        x, y, size, meta = train_dataset[i]
         print(f"processing {i}, {x.shape}, {y.shape}")
-        start = batch_size*i
-        end = start+batch_size
-        if end > train_subset_y.shape[0]:
-            end = train_subset_y.shape[0]
-        train_subset_x[start:end, :] = x.numpy()[:,...]
-        train_subset_y[start:end] = y.numpy().ravel()
+        train_subset_x[i, :] = x[:,...]
+        train_subset_y[i] = y.ravel()
         p_bar.advance(c_task, 1)
 print(train_subset_x.shape, train_subset_y.shape)
     
@@ -331,39 +402,106 @@ ab_classifier_model = AdaBoostClassifier()
 print("Training AdaBoost Classifier")
 ab_classifier_model = ab_classifier_model.fit(train_subset_x, train_subset_y)
 del train_subset_x
+data_cache.clear()
+del train_dataset
 del train_subset_y
 
-test_dataloader = DataLoader(dataset, batch_size, sampler=SubsetRandomSampler(test_indices), collate_fn=collate_func)
-test_subset_x = np.zeros((test_indices.shape[0], len(input_features) * window_size))
-test_subset_y = np.zeros(test_indices.shape[0])
+test_dataset_builder = PointingDatasetBuilder(
+    training_data_dirs, 
+    data_cache,
+    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
+    lambda df, trial_key: get_features(df, input_features, output_features, None, predicted_frames, sample_rate), 
+    predicted_frames,
+    window_size,
+    cache_limit,
+    overlapping=True,
+    omit_nearby_windows=False,
+    flatten_sequences=True,
+    frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
+    sample_rate=sample_rate,
+    trials=test_trials
+)
+# collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, window_size, predicted_frames, True)
+
+print("Preparing Dataset")
+test_dataset = None
+with Progress() as p_bar: 
+    test_dataset, test_dataset_breakdown, __ignore = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+    # dataset_breakdown_ppstr = json.dumps(test_dataset_breakdown, indent=1)
+    print(f"Testing Dataset breakdown:\n{test_dataset_breakdown}")
+
+if test_dataset is None:
+    print("Unable to successfully load the test dataset")
+    exit(1)
+test_sample_count = len(test_dataset)
+print(f"dataset found {test_sample_count} windows")
+test_subset_x = np.zeros((test_sample_count, len(input_features) * window_size))
+test_subset_y = np.zeros(test_sample_count)
 
 with Progress() as p_bar:
-    c_task = p_bar.add_task(f"Building testing input and output matrices: ", total=len(train_dataloader))
-    for i, (x, y, size, meta, dropped) in enumerate(test_dataloader):
-        # print(f"processing {i}, {x.shape}, {y.shape}")
-        start = batch_size*i
-        end = start+batch_size
-        if end > test_subset_y.shape[0]:
-            end = test_subset_y.shape[0]
-        test_subset_x[start:end, :] = x.numpy()[:,...]
-        test_subset_y[start:end] = y.numpy().ravel()
+    c_task = p_bar.add_task(f"Building testing input and output matrices: ", total=test_sample_count)
+    for i, (x, y, size, meta, dropped) in range(test_sample_count):
+        x, y, size, meta = test_dataset[i]
+        print(f"processing {i}, {x.shape}, {y.shape}")
+        test_subset_x[i, :] = x[:,...]
+        test_subset_y[i] = y.ravel()
         p_bar.advance(c_task, 1)
 
 print(test_subset_x.shape, test_subset_y.shape)
 score = ab_classifier_model.score(test_subset_x, test_subset_y)
 print(f"Model Accuracy = {score}")
 
+def get_groups(a):
+    groups = ["OVERALL"]
+    match a.get(PointingDatasetBuilder.BEHAVIOUR_INFO, [None, "NOT POINTING"])[1]:
+        case "HIPFIRE" | "HIP-FIRE":
+            groups.append("HIPFIRE")
+        case "PROXIMAL":
+            groups.append("PROXIMAL")
+        case "OUTSTRETCHED":
+            groups.append("OUTSTRETCHED")
+        case _:
+            groups.append("NOT POINTING")
+    return groups
+
+confusion_matrix_list = []
+for of, of_size, _ in output_feature_list:
+    cm = {
+        "OVERALL": {
+            "ACTUAL": [],
+            "PREDICTION": []
+        },
+        "HIPFIRE": {
+            "ACTUAL": [],
+            "PREDICTION": []
+        },
+        "PROXIMAL": {
+            "ACTUAL": [],
+            "PREDICTION": []
+        },
+        "OUTSTRETCHED": {
+            "ACTUAL": [],
+            "PREDICTION": []
+        },
+        "NOT POINTING": {
+            "ACTUAL": [],
+            "PREDICTION": []
+        }
+    }
+    confusion_matrix_list.append((of, of_size, cm, get_groups))
+confusion_matrix_list = confusion_matrix_list[0]
+report_func = (
+    lambda plot_dir, idx, cm=confusion_matrix_list: plot_phase_confusion_matrix(plot_dir, idx, cm),
+    lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix_list: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
+)
 
 # y_true = np.zeroslike(test_subset_y)
 y_pred = ab_classifier_model.predict(test_subset_x)
-confusions = confusion_matrix(test_subset_y, y_pred, HANDED_NUMERIC_PHASE_LABELS)
-fig, axes = plt.subplots(ncols=1, nrows=1, figsize=(16,9))
-# axis_labels = ["Left Hand", "Right Hand"]
-for i, cm in enumerate(confusions):
-    cm.plot(ax = axes[0, i])
-    # axes[0, i].set_title(axis_labels[i])
+for i in range(y_pred.shape[0]):
+    tinputs, tlabels, tseq_lengths, tannotations = test_dataset[i]
+    report_func[1](tlabels, y_pred[i], tseq_lengths, tannotations)
 
-fig.savefig(join(metrics_output_path, "ConfusionMatrix.png"))
+report_func[0](metrics_output_path, "TestConfusion")
 
 with open(f'{metrics_output_path}_Metrics.txt', 'w') as metrics_file:
     metrics_file.write(f"Model Accuracy = {score}\n")
