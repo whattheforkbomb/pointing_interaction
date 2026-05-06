@@ -139,7 +139,10 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
 
     # trim output size to predicted frames, if set
     if predicted_frames > 0:
-        output_frame = output_frame.iloc[-predicted_frames:, :]
+        if output_frame.ndim > 1:
+            output_frame = output_frame.iloc[-predicted_frames:, :]
+        else:
+            output_frame = output_frame.iloc[-predicted_frames:]
 
     # float64_cols = list(input_frame.select_dtypes(include='float32'))
     # if len(float64_cols) > 0:
