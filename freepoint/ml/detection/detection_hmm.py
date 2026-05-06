@@ -586,7 +586,6 @@ match len(output_weights):
         OUTPUT_FEATURES = NP_OUTPUT_FEATURES
         transition_matrix = NP_transition_matrix
 
-
 # input_feature_path = "D:/TRAD_ML_FEATURES/position_motion.txt"
 sample_rate = 5
 window_size = 300 // sample_rate

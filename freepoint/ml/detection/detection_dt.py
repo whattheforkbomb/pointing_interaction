@@ -391,7 +391,7 @@ train_subset_x = np.zeros((train_sample_count, len(input_features) * window_size
 train_subset_y = np.zeros(train_sample_count)
 
 with Progress() as p_bar:
-    c_task = p_bar.add_task(f"Building training input and output matrices: ", total=len(train_sample_count))
+    c_task = p_bar.add_task(f"Building training input and output matrices: ", total=train_sample_count)
     for i, (x, y, size, meta, dropped) in range(train_sample_count):
         x, y, size, meta = train_dataset[i]
         print(f"processing {i}, {x.shape}, {y.shape}")
@@ -443,7 +443,7 @@ test_subset_y = np.zeros(test_sample_count)
 
 with Progress() as p_bar:
     c_task = p_bar.add_task(f"Building testing input and output matrices: ", total=test_sample_count)
-    for i, (x, y, size, meta, dropped) in range(test_sample_count):
+    for i in range(test_sample_count):
         x, y, size, meta = test_dataset[i]
         print(f"processing {i}, {x.shape}, {y.shape}")
         test_subset_x[i, :] = x[:,...]
