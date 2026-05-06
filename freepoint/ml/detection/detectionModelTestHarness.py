@@ -919,7 +919,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "False Negative Rate": fnr,
         # two handed
         "Handed Accuracy": handed_accuracy,
-        "Handed True Positive rate": handed_tpr,
+        "Handed True Positive Rate": handed_tpr,
         "Handed False Positive Rate": handed_fpr,
         "Handed False Positive Rate (I)": handed_fpr_i,
         "Handed False Positive Rate (II)": handed_fpr_ii,
