@@ -451,7 +451,7 @@ def load_dataset(trials, input_features, output_features, expected_trial_length,
         allow_padded_trials=model_args.padding_allowed,
         frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
         overlapping=True,
-        omit_nearby_windows=True,
+        omit_nearby_windows=False,
         sample_rate=model_args.resample,
         trials=trials
     )
@@ -837,7 +837,7 @@ def evaluate_detection(
 
     return evaluation_results.copy()
 
-def process_evaluation(evaluation_results, model_config_label, trial_count, pointing_trial_count, log):
+def process_evaluation(evaluation_results, model_config_label, trial_count, pointing_trial_count, log=True):
     non_pointing_trial_count = trial_count - pointing_trial_count
     any_hit = np.array(evaluation_results["Any Hit"]).sum()
     metrics_table = Table(title=f"Evaluation For {model_config_label}")
@@ -1025,7 +1025,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                         trial_count = len(evaluation["Behaviour"])
                         pointing_trials = np.array(evaluation["Is Pointing"]).sum()
                         
-                        processed_evaluation = process_evaluation(evaluation, f"{model_name} with {threshold_label} - {strictness_level}", trial_count, pointing_trials, False)
+                        processed_evaluation = process_evaluation(evaluation, f"{model_name} with {threshold_label} - {strictness_level}", trial_count, pointing_trials)
                         lpocv_evaluations.append(processed_evaluation)
 
                         p_bar.advance(lpocv_task)
@@ -1112,7 +1112,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                     metrics_table.add_row("FN Rate (SD)", f"{frame_fn_mean:.2f}% ({frame_fn_std:.2f})", "Frame-Level false negative rate, mean and standard deviation")
                     console.print(metrics_table)
                     with open(metrics_path, 'a') as metrics_file:
-                        metrics_file.write(f"{','.join(metrics_csv)}\n")
+                        metrics_file.write(f"{','.join([str(m) for m in metrics_csv])}\n")
 
                     lpocv_metrics["Performance"] = performance
                     if len(accepted_gt_pointing_labels) == 0 & performance > best_model_score:
@@ -1159,7 +1159,8 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     print(f"\nExcluded Test Data Breakdown:\n{dataset_excluded_breakdown_ppstr}")
 
     test_group_windows = group_windows_by_trial(test_dataset)
-    evaluate_detection(best_model_config[0], best_model_config[1], )
+    test_metrics = evaluate_detection(best_model_config[0], best_model_config[1], 2)
+    processed_evaluation = process_evaluation(evaluation, f"{model_name} with {threshold_label} - {strictness_level}", trial_count, pointing_trials)
 
 
 if __name__ == '__main__':
