@@ -738,6 +738,7 @@ def evaluate_detection(
 
         # process trial windows in order
         trial_windows = sorted(trial_windows, key=lambda x: x[0])
+        assert len(trial_windows) > 0
         p_bar.reset(windows_task, total=len(trial_windows))
         for window_start_frame, wind_end_frame, window_idx in trial_windows:
             model_in, ground_truth, _length, _annotations = dataset[window_idx]
@@ -911,7 +912,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "Any Hit Count": any_hit,
         # one handed
         "Accuracy": accuracy,
-        "True Positive rate": tpr,
+        "True Positive Rate": tpr,
         "False Positive Rate": fpr,
         "False Positive Rate (I)": fpr_i,
         "False Positive Rate (II)": fpr_ii,

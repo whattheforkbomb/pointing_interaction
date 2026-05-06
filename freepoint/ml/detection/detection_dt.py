@@ -341,14 +341,14 @@ trials = PointingDatasetBuilder.__fetchtrials__(
     # limit=1000
 )
 train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
-    trials, 0.3, 
+    trials, 0.2, 
     lambda a: a[PointingDatasetBuilder.DATASET_ID],
     lambda a: a[PointingDatasetBuilder.PARTICIPANT]
 )
 
 sample_rate = 5
 window_size = 100 // sample_rate
-predicted_frames = 5
+predicted_frames = 1
 expected_trial_length = 450
 trials = train_trials | validate_trials
 train_dataset_builder = PointingDatasetBuilder(
@@ -364,7 +364,7 @@ train_dataset_builder = PointingDatasetBuilder(
     flatten_sequences=True,
     frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
     sample_rate=sample_rate,
-    trials=train_trials | validate_trials
+    trials=train_trials
 )
 # collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, window_size, predicted_frames, True)
 
@@ -396,7 +396,7 @@ with Progress() as p_bar:
         x, y, size, meta = train_dataset[i]
         print(f"processing {i}, {x.shape}, {y.shape}")
         train_subset_x[i, :] = x[:,...]
-        train_subset_y[i] = y.ravel()
+        train_subset_y[i] = y[0]
         p_bar.advance(c_task, 1)
 print(train_subset_x.shape, train_subset_y.shape)
     
@@ -447,7 +447,7 @@ with Progress() as p_bar:
         x, y, size, meta = test_dataset[i]
         print(f"processing {i}, {x.shape}, {y.shape}")
         test_subset_x[i, :] = x[:,...]
-        test_subset_y[i] = y.ravel()
+        test_subset_y[i] = y[0]
         p_bar.advance(c_task, 1)
 
 print(test_subset_x.shape, test_subset_y.shape)
