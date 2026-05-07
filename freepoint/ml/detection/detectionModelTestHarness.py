@@ -693,7 +693,7 @@ def evaluate_detection(
         "Handed Frame-Level FP Rate": [],
         "Handed Frame-Level FN Rate": [],
     }
-    for trial_key, (trial_annotations, trial_windows) in trials.items():        
+    for trial_key, (trial_annotations, trial_windows) in trials.items():
         # Trial Meta
         predicted_frame_count     = 0
         pointing_frames           = 0
@@ -937,11 +937,13 @@ def plot_ROC(evaluation):
     pass
 
 def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit):
-    def group_windows_by_trial(dataset, window_indices=None):
+    def group_windows_by_trial(dataset, fields=None):
         grouped_test_trials = {} # {t: (a[1], []) for t, a in test_trials.items()}
 
-        for idx in (window_indices if window_indices is not None else range(len(dataset))):
+        for idx in range(len(dataset)):
             trial_key, _file, window, annotations = dataset.data[idx]
+            if trial_key.split("_")[0] not in fields:
+                continue
             window_start_idx = window[0]
             window_end_idx = window[-1]
             resample_idx = annotations["Resample"]
@@ -978,7 +980,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
         lpocv_task = p_bar.add_task("Grouping Windows in LPO folds by trial key and resample idx", total=None)
         for fold_idx, (train_indices, validate_indices, fields) in enumerate(lpocv_folds):
             console.log(f"Fold-{fold_idx} | Train: {train_indices.shape}, Validate: {validate_indices.shape}, LPO Participants: {fields}")
-            fold_grouped_trial_windows = group_windows_by_trial(lpocv_dataset, validate_indices)
+            fold_grouped_trial_windows = group_windows_by_trial(lpocv_dataset, fields)
             grouped_trial_lpocv_folds.append(fold_grouped_trial_windows)
             p_bar.update(lpocv_task, total=lpocv_fold_count, completed=fold_idx+1, refresh=True)
 
