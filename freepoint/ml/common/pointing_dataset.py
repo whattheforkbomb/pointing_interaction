@@ -20,7 +20,7 @@ import torch
 from torch.utils.data import Dataset
 # from torchvision.transforms import Compose, ToTensor
 # from torch.utils 
-from sklearn.model_selection import StratifiedGroupKFold, StratifiedShuffleSplit
+# from sklearn.model_selection import StratifiedGroupKFold, StratifiedShuffleSplit
 
 def pad_leading(df, expected_sequence_length, dtype=np.float32, log=None):
     missing_rows = expected_sequence_length - df.shape[0]
@@ -526,8 +526,9 @@ class PointingDatasetBuilder():
     ANY_PHASE = "ANY_PHASE"
 
     @staticmethod
-    def __fetchtrials__(data_dirs: list[str], limit: int = -1, restrictions: Callable[[str, dict[str, Any]], bool] | None = None):
+    def __fetchtrials__(data_dirs: list[str], limit: float = -1., restrictions: Callable[[str, dict[str, Any]], bool] | None = None):
         trials = {}
+        prng = np.random.RandomState(123456)
         for data_dir in data_dirs:
             dataset_id = Path(dirname(data_dir)).stem
             if not isdir(data_dir):
@@ -545,14 +546,31 @@ class PointingDatasetBuilder():
             
             if data_annotations is None:
                 continue
+
             trial_files = listdir(data_dir)
-            if limit > 0:
-                trial_files = trial_files[0:limit]
-            
+            participant_grouped_trials = {}
             for trial_key in trial_files:
-                include_trial = restrictions is None or restrictions(trial_key, data_annotations[trial_key])
-                if include_trial:
-                    trials[trial_key] = (join(data_dir, trial_key), data_annotations[trial_key] | {PointingDatasetBuilder.CLUSTER: data_annotations[trial_key][PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: trial_key.split('_')[0], PointingDatasetBuilder.HOLD_FRAMES: [data_annotations[trial_key].get(PointingDatasetBuilder.FIRST_HOLD_FRAME, 0), data_annotations[trial_key].get(PointingDatasetBuilder.LAST_HOLD_FRAME, 0)], PointingDatasetBuilder.DATASET_ID: dataset_id})
+                trial_annotations = data_annotations[trial_key]
+                participant = trial_key.split('_')[0]
+                if participant not in participant_grouped_trials:
+                    participant_grouped_trials[participant] = []
+
+                if restrictions is None or restrictions(trial_key, trial_annotations):
+                    participant_grouped_trials[participant].append(trial_key)
+                
+            for p in participant_grouped_trials.keys():
+                p_trials = participant_grouped_trials[p]
+                trial_count = len(p_trials)
+
+                if limit > 0:
+                    p_trial_indices = prng.choice(np.arange(trial_count), int(trial_count*limit), replace=False)
+                else:
+                    p_trial_indices = np.arange(trial_count)
+                
+                for pt_idx in p_trial_indices:
+                    trial_key = p_trials[pt_idx]
+                    trial_annotations = data_annotations[trial_key]
+                    trials[trial_key] = (join(data_dir, trial_key), trial_annotations | {PointingDatasetBuilder.CLUSTER: trial_annotations[PointingDatasetBuilder.TARGET_INFO][0:2], PointingDatasetBuilder.PARTICIPANT: trial_key.split('_')[0], PointingDatasetBuilder.HOLD_FRAMES: [trial_annotations.get(PointingDatasetBuilder.FIRST_HOLD_FRAME, 0), trial_annotations.get(PointingDatasetBuilder.LAST_HOLD_FRAME, 0)], PointingDatasetBuilder.DATASET_ID: dataset_id})
 
         return trials if len(trials) > 0 else None
     

@@ -113,7 +113,9 @@ class NetworkWrapper(DetectionModel):
         # we can ignore using padding/packing as there is not need to batch process the input.
         predictions = self.model(win)
         predictions = torch.sigmoid(predictions)
-    
+
+        assert predictions.shape[0] == self.prediction_length
+
         if predictions is not None:
             if 'cuda' in self.device:
                 return predictions.cpu().numpy()
@@ -319,14 +321,17 @@ class FreePointDetection():
             if len(self.class_sizes) > 1:
                 left_size = self.class_sizes[0]
                 right_size = self.class_sizes[1]
+                # print(f"splitting model output - Left: {left_size}, Right: {right_size}")
                 if left_size > 2:
                     left_predictions = np.zeros((predictions.shape[0], left_size)) if self.one_handed else predictions[:, :left_size]
                 else:
                     left_predictions = np.zeros(predictions.shape[0]) if self.one_handed else predictions[:, 0]
+                # print(f"Left Predictions: {left_predictions.shape}")
                 if self.one_handed:
                     right_predictions = predictions 
                 else:
-                    right_predictions = predictions[:, left_size:] if right_size > 3 else predictions[:, left_size]
+                    right_predictions = predictions[:, left_size:] if right_size > 2 else predictions[:, left_size]
+                # print(f"Right Predictions: {right_predictions.shape}")
                     
             else:
                 # joint labels (5 classes)
@@ -440,7 +445,7 @@ def process_args():
 
     expected_trial_length = 450
 
-    return checkpoint_dir, checkpoint_path, architecture, expected_trial_length, input_feature_lists, output_features, model_args, args.trial_limit
+    return checkpoint_dir, checkpoint_path, architecture, expected_trial_length, input_feature_lists, output_features, model_args, -1 if args.trial_limit < 0 else args.trial_limit/100.
 
 def load_dataset(trials, input_features, output_features, expected_trial_length, model_params, model):
     # right_handed_data = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT"
@@ -1004,7 +1009,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
 
     # grouped_trial_windows = group_windows_by_trial(lpocv_dataset)
 
-    lpocv_fold_count = 3
+    lpocv_fold_count = 1
     console.log(f"Generating {lpocv_fold_count} LPOCV folds")
     lpocv_folds = lpocv_dataset.nested_leavepout_split(
         lpocv_fold_count, 
