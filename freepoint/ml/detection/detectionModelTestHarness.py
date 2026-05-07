@@ -887,7 +887,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     predicted_frames = np.array(evaluation_results["Predicted Frames"]).sum()
     possible_pointing_frames_to_detect = np.array(evaluation_results["Observed Pointing Frames"]).sum()
     
-    metrics_table.add_row("Any Hit Count", f"{any_hit} ({(any_hit/trial_count)*100:.2f}%)", "At least one pointing event detected during pointing")
+    metrics_table.add_row("Any Hit Count", f"{any_hit} ({(any_hit/pointing_trial_count)*100:.2f}%)", "At least one pointing event detected during pointing")
     metrics_table.add_row("Observed Pointing Frames", f"{possible_pointing_frames_to_detect} ({(possible_pointing_frames_to_detect/predicted_frames)*100:.2f}%)", "Possible pointing frames that could be predicted")
 
     metrics_table.add_section()
