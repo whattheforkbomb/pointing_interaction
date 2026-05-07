@@ -774,14 +774,18 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
 
     restrictions = []
     if args.one_handed:
+        print("Restricting data to only right handed")
         restrictions.append(right_handed_data)
         
     if args.moderate_nonpointing:
+        print("Restricting data to only non-pointing gestures moderately similar to pointing")
         restrictions.append(moderate_non_pointing_data)
     elif args.easy_nonpointing:
+        print("Restricting data to only non-pointing gestures not similar to pointing")
         restrictions.append(easy_non_pointing_data)
 
     trials = PointingDatasetBuilder.__fetchtrials__(args.training_data_dir, restrictions = None if len(restrictions) < 1 else lambda _, trial_annotations, restrictions=restrictions: trials_filter(trial_annotations, restrictions))
+    print(f"Found {len(trials)} Trials")
     train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
         trials, args.split/100.0,
         lambda a: a[PointingDatasetBuilder.DATASET_ID],
@@ -1066,7 +1070,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
                     else:
                         vprediction = model(vinputs)
 
-                    _vloss = model.calc_loss(vprediction, vlabels, vseq_lengths if model.packed else None, vannotations, report_func[1])
+                    _vloss = model.calc_loss(vprediction, vlabels, vseq_lengths if model.packed else None, vannotations, lpocv_build_func)
                     p_bar.advance(v_task, advance=1)
         lpocv_plot_func(output_dir, "LPOCV")
 
@@ -1077,7 +1081,7 @@ def process_args():
     parser.add_argument("-i", "--input_features",           type=Path, nargs="+",   help="Paths to files containing input features",        default=None)
     parser.add_argument("-o", "--output_features",          type=Path, nargs="?",   help="Path to file containing output features",         default=None)
     parser.add_argument("-e", "--export_dir",               type=Path, nargs="?",   help="Path to directory to save checkpoints",           default=None)
-    parser.add_argument("-s", "--split",                    type=int,  nargs="?",   help="Percentage of trials for testing.",               default=30)
+    parser.add_argument("-s", "--split",                    type=int,  nargs="?",   help="Percentage of trials for testing.",               default=20)
     parser.add_argument("-c", "--cache_limit",              type=int,               help="Size of cache for trial data.",                   default=1024)
     parser.add_argument("-b", "--batch_size",               type=int,               help="Size of batches for training",                    default=128)
     parser.add_argument("-r", "--resample",                 type=int,  nargs="?",   help="Factor with which to downsample data.",           default=None)
