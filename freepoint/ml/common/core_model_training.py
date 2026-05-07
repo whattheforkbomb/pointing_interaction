@@ -880,7 +880,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
 
 def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path: Path|None = None, plot_dir = None, epsilon = 5e-3, patience = None, report_func=(None, None), batch_err_log_dir=None):
     first_epoch_num = 0
-    if last_checkpoint_path is not None:
+    if last_checkpoint_path is not None and checkpoint_dir is not None:
         # checkpoint_dir = dirname(last_checkpoint_path)
         first_epoch_num = int(last_checkpoint_path.stem[7:]) + 1
         validation_logs_pth = join(checkpoint_dir, "VLoss.csv")
@@ -917,76 +917,79 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
         #   We want to have an understanding of the trial-level accuracy, e.g. for a given trial, does it detect the hold-phase occurs, and how often does it incorrectly predict pointing?
         #   The reason being, practical application would only need to evaluate the pointing direction once during the gesture, while hopefully not processing pointing when it does not occur.
 
-        with torch.no_grad(), Progress() as p_bar:
-            v_task = p_bar.add_task(f"    | Evaluating Model On Validation Data.", total=len(datasets[1]))
-            for i, vdata in enumerate(datasets[1]):
-                vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
-                if len(vdropped) > 0:
-                    print(f"{len(vdropped)} trials were dropped from the batch, check logs for cause - {vdropped}")
-                    if validation_batch_err_log_path is not None and isdir(dirname(validation_batch_err_log_path)):
-                        with open(validation_batch_err_log_path, 'a') as batch_err_log_file:
-                            batch_err_log_file.writelines(vdropped)
+        if datasets[1] is not None:
+            with torch.no_grad(), Progress() as p_bar:
+                v_task = p_bar.add_task(f"    | Evaluating Model On Validation Data.", total=len(datasets[1]))
+                for i, vdata in enumerate(datasets[1]):
+                    vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
+                    if len(vdropped) > 0:
+                        print(f"{len(vdropped)} trials were dropped from the batch, check logs for cause - {vdropped}")
+                        if validation_batch_err_log_path is not None and isdir(dirname(validation_batch_err_log_path)):
+                            with open(validation_batch_err_log_path, 'a') as batch_err_log_file:
+                                batch_err_log_file.writelines(vdropped)
 
-                vinputs = vinputs.to("cuda:0")
-                vlabels = vlabels.to("cuda:0")
+                    vinputs = vinputs.to("cuda:0")
+                    vlabels = vlabels.to("cuda:0")
 
-                if model.packed:
-                    vprediction = model(vinputs, vseq_lengths)
-                else:
-                    vprediction = model(vinputs)
+                    if model.packed:
+                        vprediction = model(vinputs, vseq_lengths)
+                    else:
+                        vprediction = model(vinputs)
 
-                vloss = model.calc_loss(vprediction, vlabels, vseq_lengths if model.packed else None, vannotations, report_func[1])
-                running_vloss += vloss.item()
-                p_bar.advance(v_task, advance=1)
-                
-        
-        avg_vloss = running_vloss / (i + 1)
-        print(f'    | LOSS - training: {avg_loss:.6f}, validation: {avg_vloss:.6f}')
-        
-        if checkpoint_dir is not None:
-            with open(join(checkpoint_dir, f'VLoss.csv'), 'a') as validation_logs:
-                validation_logs.write(f"E{epoch_number},{avg_vloss:.6f}\n")
-
-        # Track best performance, and save the model's state
-        if avg_vloss < best_vloss:
-            best_vloss = avg_vloss
-
-            if plot_dir is not None and report_func[0] is not None:
-                report_func[0](plot_dir, f"V{epoch_number}")
-
-            if checkpoint_dir is not None:
-                old_checkpoints = sorted(
-                    [d for d in listdir(checkpoint_dir) if d.endswith(".pt") or d.endswith('.pt2')], 
-                    key=lambda f: int(f[7:-4 if f.endswith('.pt2') else -3])
-                )
-                if len(old_checkpoints) > 3:
-                    for old_chkpt in old_checkpoints[:-3]:
-                        remove(join(checkpoint_dir, old_chkpt))
-                model_path = f'model-V{epoch_number}.pt2'
-                torch.save({
-                    ModelKeys.MODEL_WEIGHTS: model.state_dict(),
-                    ModelKeys.OPTIMISER_STATE: optimizer.state_dict(),
-                    ModelKeys.EPOCH_NUM: epoch_number
-                }, join(checkpoint_dir, model_path))
+                    vloss = model.calc_loss(vprediction, vlabels, vseq_lengths if model.packed else None, vannotations, report_func[1])
+                    running_vloss += vloss.item()
+                    p_bar.advance(v_task, advance=1)
                     
-        last_vloss.append(avg_vloss)
-        if patience is not None and len(last_vloss) >= patience:
-            min_loss_idx = np.nanargmin(last_vloss)
-            # if the min loss is the first loss
-            if min_loss_idx == 0:
-                min_loss = last_vloss[min_loss_idx]
-                print(f"    | Early Exit, None of the last {patience} runs have improved (Best loss: {min_loss:.4f}).")
-                break
-            else:
-                min_loss = last_vloss[min_loss_idx]
-                oldest_loss = last_vloss[0]
-                loss_diff = oldest_loss - min_loss
-                # Check if the loss difference is below epsilon
-                if loss_diff < epsilon:
-                    print(f"    | Early Exit, None of the last {patience} runs have improved on the oldest loss by more than {epsilon} (Oldest Loss: {oldest_loss:.4f}, Best loss: {min_loss:.4f}, Diff: {loss_diff}).")
+            
+            avg_vloss = running_vloss / (i + 1)
+            print(f'    | LOSS - training: {avg_loss:.6f}, validation: {avg_vloss:.6f}')
+        
+            if checkpoint_dir is not None:
+                with open(join(checkpoint_dir, f'VLoss.csv'), 'a') as validation_logs:
+                    validation_logs.write(f"E{epoch_number},{avg_vloss:.6f}\n")
+
+            # Track best performance, and save the model's state
+            if avg_vloss < best_vloss:
+                best_vloss = avg_vloss
+
+                if plot_dir is not None and report_func[0] is not None:
+                    report_func[0](plot_dir, f"V{epoch_number}")
+
+                if checkpoint_dir is not None:
+                    old_checkpoints = sorted(
+                        [d for d in listdir(checkpoint_dir) if d.endswith(".pt") or d.endswith('.pt2')], 
+                        key=lambda f: int(f[7:-4 if f.endswith('.pt2') else -3])
+                    )
+                    if len(old_checkpoints) > 3:
+                        for old_chkpt in old_checkpoints[:-3]:
+                            remove(join(checkpoint_dir, old_chkpt))
+                    model_path = f'model-V{epoch_number}.pt2'
+                    torch.save({
+                        ModelKeys.MODEL_WEIGHTS: model.state_dict(),
+                        ModelKeys.OPTIMISER_STATE: optimizer.state_dict(),
+                        ModelKeys.EPOCH_NUM: epoch_number
+                    }, join(checkpoint_dir, model_path))
+                    
+            last_vloss.append(avg_vloss)
+            if patience is not None and len(last_vloss) >= patience:
+                min_loss_idx = np.nanargmin(last_vloss)
+                # if the min loss is the first loss
+                if min_loss_idx == 0:
+                    min_loss = last_vloss[min_loss_idx]
+                    print(f"    | Early Exit, None of the last {patience} runs have improved (Best loss: {min_loss:.4f}).")
                     break
-                
-            # trim loss buffer to patience length - 1
-            last_vloss = last_vloss[1:patience+1]
+                else:
+                    min_loss = last_vloss[min_loss_idx]
+                    oldest_loss = last_vloss[0]
+                    loss_diff = oldest_loss - min_loss
+                    # Check if the loss difference is below epsilon
+                    if loss_diff < epsilon:
+                        print(f"    | Early Exit, None of the last {patience} runs have improved on the oldest loss by more than {epsilon} (Oldest Loss: {oldest_loss:.4f}, Best loss: {min_loss:.4f}, Diff: {loss_diff}).")
+                        break
+                    
+                # trim loss buffer to patience length - 1
+                last_vloss = last_vloss[1:patience+1]
+        else:
+            print(f'    | LOSS - training: {avg_loss:.6f}')
 
     return best_vloss, checkpoint_dir

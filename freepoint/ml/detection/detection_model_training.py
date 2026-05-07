@@ -1,5 +1,5 @@
 import sys
-from os.path import isdir, realpath, dirname, join, basename
+from os.path import isdir, realpath, dirname, join, basename, isfile
 script_root = dirname(dirname(dirname(realpath(__file__))))
 sys.path.insert(1, script_root)
 
@@ -10,7 +10,7 @@ import argparse
 import datetime
 from rich.progress import Progress
 from datetime import datetime
-from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, precision_recall_fscore_support
+from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, precision_recall_fscore_support, balanced_accuracy_score
 import matplotlib.pyplot as plt
 import matplotlib as mpl
 from typing import Callable
@@ -22,6 +22,7 @@ from os import getpid, mkdir, listdir
 from pathlib import Path
 from collections import OrderedDict
 import numpy as np
+import pandas as pd
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, save_logs, fill_nan, drop_nan, halving_random_parameter_search, train_model, TCNBlockLayer, unpack_batch, ModelKeys, STGCN, STGCNTCNFusionHead, extract_pose_tensor, UPPER_BODY_SKELETON_EDGES, UPPER_BODY_SKELETON_JOINTS, EASY_NON_POINTING, HARD_NON_POINTING
 
@@ -559,7 +560,7 @@ def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotati
                 #         trial_level_metrics[g][trial_key]["Any-hit"] = 1
                 
 
-def plot_phase_confusion_matrix(plot_dir, idx, plots):
+def plot_phase_confusion_matrix(plot_dir, idx, plots, lpocv_average=False):
     # reset
     if plot_dir is None:
         for name, class_size, output_matrix, trial_level_metrics, _ in plots:
@@ -574,7 +575,8 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
 
     cmap = 'bone'
     norm = mpl.colors.Normalize(vmin=0., vmax=1.)
-    overall_stats = ["Class,Behaviour,Precision,Recall,MacroF1-Score"]
+    overall_stats_labels = ["Class","Behaviour","Accuracy","Precision","Recall","MacroF1-Score"]
+    overall_stats = []
 
     ## Process Per-Frame Metrics and Confusion matrix
     fig, axes = plt.subplots(ncols=np.max([len(cm.keys()) for n, c, cm, tlm, _ in plots]), nrows=len(plots), figsize=(16,9), sharex=True, sharey=True)
@@ -589,6 +591,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                 class_labels = ["NULL", "LEFT_POINTING", "RIGHT_POINTING"]
             case 5:
                 class_labels = ["NULL", "LEFT_START", "LEFT_HOLD", "RIGHT_START", "RIGHT_HOLD"]
+        output_stats = []
         for j, k in enumerate(output_matrix.keys()):
             if type(axes) is np.ndarray:
                 if len(axes.shape) == 1:
@@ -615,6 +618,7 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                     im_kw={'cmap': cmap, 'norm': norm}
                 )
                 conf_mat.plot(ax=ax, colorbar=False, cmap=cmap, im_kw={'cmap': cmap, 'norm': norm}, xticks_rotation='vertical')
+                accuracy = balanced_accuracy_score(output_matrix[k]["ACTUAL"], output_matrix[k]["PREDICTION"])
                 prec, recall, fscore, _ = precision_recall_fscore_support(
                     output_matrix[k]["ACTUAL"], 
                     output_matrix[k]["PREDICTION"], 
@@ -622,7 +626,14 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
                     average='macro',
                     zero_division=0
                 )
-                overall_stats.append(f"{name},{k},{prec},{recall},{fscore}")
+                output_stats.append({
+                    overall_stats_labels[0]: name,
+                    overall_stats_labels[1]: k,
+                    overall_stats_labels[2]: accuracy,
+                    overall_stats_labels[3]: prec,
+                    overall_stats_labels[4]: recall,
+                    overall_stats_labels[5]: fscore
+                })
             else:
                 # plt.setp(ax, xlim=(0,1.), ylim=(0,1.))
                 # ax.set_aspect(aspect='equal', anchor='C', adjustable='box')
@@ -637,10 +648,17 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
             if j == 0:
                 ax.set_ylabel(f"{name} - {ax.get_ylabel()}")
             # ax.get_images()[0].set_clim(0, 1)
+        output_stats = pd.DataFrame(output_stats, columns=overall_stats_labels)
+        if lpocv_average:
+            output_stats = output_stats.loc[:, overall_stats_labels[2:]].mean(axis=0, numeric_only=True).values.tolist()
+            output_stats = pd.DataFrame([name, "LPOCV_MEAN", *output_stats], columns=overall_stats_labels)
+        overall_stats.append(output_stats)
 
     fig.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, cax=None, orientation='vertical', location='right', fraction=.1)
 
     # Log Stats
+    overall_stats = overall_stats[0] if len(overall_stats) < 2 else pd.concat(overall_stats, axis=0, ignore_index=True)
+    overall_stats.to_csv(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), index=False)
     with open(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), 'w') as overall_err_stats_file:
         overall_err_stats_file.write("\n".join(overall_stats))
 
@@ -922,7 +940,68 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")
 
-    test_dataset_builder = PointingDatasetBuilder(
+    test_logs_path = join(output_dir, "TestLoss.csv")
+    if not isfile(test_logs_path):
+        test_dataset_builder = PointingDatasetBuilder(
+            args.training_data_dir,
+            data_cache,
+            nan_strategy,
+            lambda df, trial_key: get_features(df, input_features, output_features, hyperparams.get("window_size", expected_trial_length // sample_rate) if (args.lstm or args.padding_allowed) else None, hyperparams.get("predicted_frames", -1), cadence=sample_rate, log=(trial_extraction_log_file, trial_key)), 
+            hyperparams.get("predicted_frames", -1), 
+            hyperparams.get("window_size", -1), 
+            args.cache_limit,
+            allow_padded_trials=args.padding_allowed,
+            frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
+            overlapping=True,
+            omit_nearby_windows=False,
+            sample_rate=sample_rate,
+            trials=test_trials
+        )
+        test_dataset = None
+        with Progress() as p_bar:
+            test_dataset, test_dataset_breakdown, test_excluded_breakdown = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+        test_loader = DataLoader(test_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(test_dataset))), collate_fn=collate_func)
+
+        model.eval()
+        # # disable gradients
+        # for param in model.parameters():
+        #     param.requires_grad_(False)
+        average_test_loss = 1_000_000
+        running_tloss = 0
+
+        with torch.no_grad(), Progress() as p_bar:
+            t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
+
+            for i, tdata in enumerate(test_loader):
+                tinputs, tlabels, tseq_lengths, annotations, dropped = tdata
+                if len(dropped) > 0:
+                    print(f"{len(dropped)} trials were dropped from the batch, check logs for cause - {dropped}")
+                    if test_batch_err_log_path is not None and isdir(dirname(test_batch_err_log_path)):
+                        with open(test_batch_err_log_path, 'a') as batch_err_log_file:
+                            batch_err_log_file.writelines(dropped)
+                    continue
+
+                tinputs = tinputs.to("cuda:0")
+                tlabels = tlabels.to("cuda:0")
+
+                if padding:
+                    tprediction = model(tinputs, tseq_lengths)
+                else:
+                    tprediction = model(tinputs)
+
+                tloss = model.calc_loss(tprediction, tlabels, tseq_lengths if model.packed else None, annotations, report_func[1])
+                running_tloss += tloss
+                p_bar.advance(t_task, advance=1)
+
+        report_func[0](output_dir, "Test")
+        average_test_loss = running_tloss / (i+1)
+        print(f"    | Loss - test: {average_test_loss:.4f}")
+        with open(test_logs_path, 'w') as test_loss_file:
+            test_loss_file.write(f"Test,{average_test_loss}\n")
+    else:
+        print(f"Model already evaluated against test set: {test_logs_path}")
+    
+    lpocv_dataset_builder = PointingDatasetBuilder(
         args.training_data_dir,
         data_cache,
         nan_strategy,
@@ -933,50 +1012,64 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         allow_padded_trials=args.padding_allowed,
         frame_restrictions=PointingDatasetBuilder.CONTAINS_GESTURE,
         overlapping=True,
-        omit_nearby_windows=False,
+        omit_nearby_windows=True,
         sample_rate=sample_rate,
-        trials=test_trials
+        trials=train_validate_trials
     )
-    test_dataset = None
+    lpocv_dataset = None
     with Progress() as p_bar:
-        test_dataset, test_dataset_breakdown, test_excluded_breakdown = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
-    test_loader = DataLoader(test_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(test_dataset))), collate_fn=collate_func)
+        lpocv_dataset, lpocv_dataset_breakdown, lpocv_excluded_breakdown = lpocv_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+    
+    if lpocv_dataset is not None:
+        print("Running LPOCV model evaluation")
+        lpocv_folds = lpocv_dataset.nested_leavepout_split(
+            3, 
+            lambda a: a[PointingDatasetBuilder.DATASET_ID],
+            lambda a: a[PointingDatasetBuilder.PARTICIPANT]
+        )
 
-    model.eval()
-    # # disable gradients
-    # for param in model.parameters():
-    #     param.requires_grad_(False)
-    average_test_loss = 1_000_000
-    running_tloss = 0
+        confusion_matrix = []
+        for of, of_size, _ in output_feature_list:
+            cm = {
+                f"{i}": {
+                    "ACTUAL": [],
+                    "PREDICTION": []
+                } for i in range(len(lpocv_folds))
+            }
+            tlm = {
+                f"{i}": {} for i in range(len(lpocv_folds))
+            }
+            confusion_matrix.append((of, of_size, cm, tlm, lambda i: [f"{i}"]))
+        lpocv_plot_func = lambda plot_dir, idx, cm=confusion_matrix: plot_phase_confusion_matrix(plot_dir, idx, cm)
+        for fold_idx, (train_indices, validate_indices, validate_trial_keys) in enumerate(lpocv_folds):
+            print(f"  | Training LPOCV({fold_idx}) Model")
+            lpocv_build_func = lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix: build_phase_confusion_matrix(labels, predictions, sequence_lengths, fold_idx, cm)
+            lpocv_train_loader = DataLoader(lpocv_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
+            model.train()
+            model.build_network()
+            train_model(model, (lpocv_train_loader, None), model.optimiser, None, epoch_count = 15, last_checkpoint_path = None, plot_dir = None, report_func=None, batch_err_log_dir=batch_err_log_path)
 
-    with torch.no_grad(), Progress() as p_bar:
-        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
+            lpocv_validate_loader = DataLoader(lpocv_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
+            model.eval()
+            with torch.no_grad(), Progress() as p_bar:
+                v_task = p_bar.add_task(f"    | Evaluating LPOCV({fold_idx}) Model On Validation Data.", total=len(lpocv_validate_loader))
+                for i, vdata in enumerate(lpocv_validate_loader):
+                    vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
+                    if len(vdropped) > 0:
+                        print(f"{len(vdropped)} trials were dropped from the batch, check logs for cause - {vdropped}")
 
-        for i, tdata in enumerate(test_loader):
-            tinputs, tlabels, tseq_lengths, annotations, dropped = tdata
-            if len(dropped) > 0:
-                print(f"{len(dropped)} trials were dropped from the batch, check logs for cause - {dropped}")
-                if test_batch_err_log_path is not None and isdir(dirname(test_batch_err_log_path)):
-                    with open(test_batch_err_log_path, 'a') as batch_err_log_file:
-                        batch_err_log_file.writelines(dropped)
-                continue
+                    vinputs = vinputs.to("cuda:0")
+                    vlabels = vlabels.to("cuda:0")
 
-            tinputs = tinputs.to("cuda:0")
-            tlabels = tlabels.to("cuda:0")
+                    if model.packed:
+                        vprediction = model(vinputs, vseq_lengths)
+                    else:
+                        vprediction = model(vinputs)
 
-            if padding:
-                tprediction = model(tinputs, tseq_lengths)
-            else:
-                tprediction = model(tinputs)
+                    _vloss = model.calc_loss(vprediction, vlabels, vseq_lengths if model.packed else None, vannotations, report_func[1])
+                    p_bar.advance(v_task, advance=1)
+        lpocv_plot_func(output_dir, "LPOCV")
 
-            tloss = model.calc_loss(tprediction, tlabels, tseq_lengths if model.packed else None, annotations, report_func[1])
-            running_tloss += tloss
-            p_bar.advance(t_task, advance=1)
-
-    report_func[0](output_dir, "Test")
-    average_test_loss = running_tloss / (i+1)
-    print(f"    | Loss - test: {average_test_loss:.4f}")
-    open(join(output_dir, "TestLoss.csv"), 'w').write(f"Test,{average_test_loss}\n")
 
 def process_args():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
