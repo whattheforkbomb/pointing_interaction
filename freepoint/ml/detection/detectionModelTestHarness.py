@@ -630,8 +630,6 @@ def evaluate_detection(
                 handed_false_positives_i = True
                 true_positives = False
                 handed_true_positives = False
-        else:
-            print("No event")
         
         if off_hand.pointing_event is not None:
             handed_false_positives_i = True
@@ -826,12 +824,12 @@ def evaluate_detection(
         if len(failed_predictions) > 0:
             console.log(f"Predictions were not made for the following windows for trial '{trial_key}':\n{''.join(failed_predictions)}")
 
-        if len(left_classes) > 0:
-            left_classes = np.unique_counts(np.array(left_classes))
-            console.log(f"  | {trial_log_key} - Left classes: {zip(left_classes.values, left_classes.counts)}")
-        if len(right_classes) > 0:
-            right_classes = np.unique_counts(np.array(right_classes))
-            console.log(f"  | {trial_log_key} - Right classes: {zip(right_classes.values, right_classes.counts)}")
+        # if len(left_classes) > 0:
+        #     left_classes = np.unique_counts(np.array(left_classes))
+        #     console.log(f"  | {trial_log_key} - Left classes: {list(zip(left_classes.values, left_classes.counts))}")
+        # if len(right_classes) > 0:
+        #     right_classes = np.unique_counts(np.array(right_classes))
+        #     console.log(f"  | {trial_log_key} - Right classes: {list(zip(right_classes.values, right_classes.counts))}")
 
         # Could end-up with a window selection that doesn't contain the hold phase depending on resample idx...
         # Treat instead as a true negative
@@ -1009,7 +1007,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
 
     # grouped_trial_windows = group_windows_by_trial(lpocv_dataset)
 
-    lpocv_fold_count = 1
+    lpocv_fold_count = 2
     console.log(f"Generating {lpocv_fold_count} LPOCV folds")
     lpocv_folds = lpocv_dataset.nested_leavepout_split(
         lpocv_fold_count, 
