@@ -670,7 +670,7 @@ def halving_random_parameter_search(
                 fold_optimiser = fold_model.optimiser
                 train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
                 validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
-                v_loss, _ = train_model(fold_model, (train_dataset, validate_dataset), fold_optimiser, None, epoch_count, p_bar=p_bar, epsilon = epsilon, patience=3, report_func=(None,None), batch_err_log_dir=None)
+                v_loss, _ = train_model(fold_model, (train_dataset, validate_dataset), fold_optimiser, None, epoch_count, p_bar=p_bar, epsilon = epsilon, patience=3, report_func=(None,None), batch_err_log_dir=None, fold_idx=fold_idx)
                 queue.put((fold_idx, v_loss, fold_model))
             except Exception as e:
                 queue.put((fold_idx, None, e))
