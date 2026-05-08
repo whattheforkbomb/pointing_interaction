@@ -15,6 +15,11 @@ import matplotlib.pyplot as plt
 import matplotlib as mpl
 from typing import Callable
 from functools import reduce
+
+# Parallel Processing
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from queue import Queue
+
 # from torchsummary import summary
 
 ## Data
@@ -804,11 +809,13 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     output_class_sizes = [(x[1], x[2]) for x in output_feature_list]
     match architecture:
         case "LSTM":
-            model = LSTMPointingRecognition(output_class_sizes)
+            model_builder = lambda: LSTMPointingRecognition(output_class_sizes)
         case "TCN":
-            model = TCNPointingRecognition(output_class_sizes)
+            model_builder = lambda: TCNPointingRecognition(output_class_sizes)
         case "STGCN":
-            model = GraphPointingRecognition(output_class_sizes)
+            model_builder = lambda: GraphPointingRecognition(output_class_sizes)
+    if model_builder is not None:
+        model = model_builder()
     
     confusion_matrix = []
     
@@ -861,9 +868,10 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         lambda plot_dir, idx, cm=confusion_matrix: plot_phase_confusion_matrix(plot_dir, idx, cm),
         lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
     )
+    
     # Perform parameter tuning, or load last hyper_params.
     hyperparams = halving_random_parameter_search(
-        model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, 
+        model, model_builder, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, 
         checkpoint_dir, args.cache_limit, get_features, lambda hp: PointingDatasetBuilder.CONTAINS_GESTURE, 
         report_func=report_func, trials=train_validate_trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, 
         max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor, 
@@ -1027,11 +1035,12 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     if lpocv_dataset is not None:
         print("Running LPOCV model evaluation")
         lpocv_folds = lpocv_dataset.nested_leavepout_split(
-            3, 
+            6, 
             lambda a: a[PointingDatasetBuilder.DATASET_ID],
             lambda a: a[PointingDatasetBuilder.PARTICIPANT]
         )
 
+        lpocv_queue = Queue()
         confusion_matrix = []
         for of, of_size, _ in output_feature_list:
             cm = {
@@ -1044,37 +1053,56 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
                 f"{i}": {} for i in range(len(lpocv_folds))
             }
             confusion_matrix.append((of, of_size, cm, tlm, lambda i: [f"{i}"]))
-        lpocv_plot_func = lambda plot_dir, idx, cm=confusion_matrix: plot_phase_confusion_matrix(plot_dir, idx, cm)
-        for fold_idx, (train_indices, validate_indices, validate_trial_keys) in enumerate(lpocv_folds):
-            print(f"  | Training LPOCV({fold_idx}) Model")
-            lpocv_build_func = lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix: build_phase_confusion_matrix(labels, predictions, sequence_lengths, fold_idx, cm)
-            lpocv_train_loader = DataLoader(lpocv_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
-            model.train()
-            model.build_network()
-            train_model(model, (lpocv_train_loader, None), model.optimiser, None, epoch_count = 15, last_checkpoint_path = None, plot_dir = None, report_func=None, batch_err_log_dir=batch_err_log_path)
 
-            lpocv_validate_loader = DataLoader(lpocv_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
-            model.eval()
-            with torch.no_grad(), Progress() as p_bar:
-                v_task = p_bar.add_task(f"    | Evaluating LPOCV({fold_idx}) Model On Validation Data.", total=len(lpocv_validate_loader))
-                for i, vdata in enumerate(lpocv_validate_loader):
-                    vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
-                    if len(vdropped) > 0:
-                        print(f"{len(vdropped)} trials were dropped from the batch, check logs for cause - {vdropped}")
+        def process_lpocv_fold(fold_idx, lpocv_dataset, train_indices, validate_indices, confusion_matrix, lpocv_queue, p_bar):
+            try:
+                lpocv_build_func = lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix: build_phase_confusion_matrix(labels, predictions, sequence_lengths, fold_idx, cm)
+                lpocv_train_loader = DataLoader(lpocv_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
+                model = model_builder()
+                model.train()
+                model.build_network(hyperparams)
+                train_model(model, (lpocv_train_loader, None), model.optimiser, None, epoch_count = 15, last_checkpoint_path = None, plot_dir = None, batch_err_log_dir = batch_err_log_path, fold_idx=fold_idx)
+                lpocv_validate_loader = DataLoader(lpocv_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
+                model.eval()
+                with torch.no_grad():
+                    v_task = p_bar.add_task(f"    | Evaluating LPOCV({fold_idx}) Model On Validation Data.", total=validate_indices.shape())
+                    for i, vdata in enumerate(lpocv_validate_loader):
+                        vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
+                        if len(vdropped) > 0:
+                            print(f"{len(vdropped)} trials were dropped from the batch, check logs for cause - {vdropped}")
 
-                    vinputs = vinputs.to("cuda:0")
-                    vlabels = vlabels.to("cuda:0")
+                        vinputs = vinputs.to("cuda:0")
+                        vlabels = vlabels.to("cuda:0")
 
-                    if model.packed:
-                        vprediction = model(vinputs, vseq_lengths)
-                    else:
-                        vprediction = model(vinputs)
+                        if model.packed:
+                            vprediction = model(vinputs, vseq_lengths)
+                        else:
+                            vprediction = model(vinputs)
 
-                    _vloss = model.calc_loss(vprediction, vlabels, vseq_lengths if model.packed else None, vannotations, lpocv_build_func)
-                    p_bar.advance(v_task, advance=1)
+                        _vloss = model.calc_loss(vprediction, vlabels, vseq_lengths if model.packed else None, vannotations, lpocv_build_func)
+                        p_bar.advance(v_task, advance=1)
+                lpocv_queue.put((fold_idx, None))
+            except Exception as e:
+                lpocv_queue.put((fold_idx, e))
+
+        lpocv_plot_func = lambda plot_dir, idx, cm=confusion_matrix: plot_phase_confusion_matrix(plot_dir, idx, cm, lpocv_average=True)
+        with ThreadPoolExecutor(max_workers=6) as executor, Progress(transient=True) as p_bar:
+            futures = [
+                executor.submit(process_lpocv_fold, fold_idx, lpocv_dataset, train_indices, validate_indices, confusion_matrix, lpocv_queue, p_bar)
+                for fold_idx, (train_indices, validate_indices, fields) in enumerate(lpocv_folds)
+            ]
+        
+            for future in as_completed(futures):
+                future_except = future.exception()
+                if future_except is not None:
+                    print(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
+                while not lpocv_queue.empty():
+                    fold_idx, exception = lpocv_queue.get()
+                    if exception is not None:
+                        print(f"LPOCV Fold {fold_idx} could not be performed:\n{''.join(traceback.format_exception(exception))}")
+        
         lpocv_plot_func(output_dir, "LPOCV")
-
-
+        
 def process_args():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
     parser.add_argument("-d", "--training_data_dir",        type=Path, nargs="+",   help="Path to directory containing training data.")

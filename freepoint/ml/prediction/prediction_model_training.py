@@ -83,6 +83,8 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
     output_labels = []
     output_start = 0
 
+    # TODO adjust logic for non temporal models (no batches)
+
     batched_loss = torch.zeros((len(annotations), len(output_class_sizes)), dtype=float)
     # print(f"batch loss shape: {batched_loss.shape}")
     for i, class_size in enumerate(output_class_sizes):
@@ -97,7 +99,17 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         batch_start_idx = 0
         for j in range(len(annotations)):
             batch_end_idx = batch_start_idx + (sequence_lengths[j] if sequence_lengths is not None else labels.shape[1])
-            batched_loss[j, i] = i_loss[batch_start_idx:batch_end_idx].sum()
+            loss_weight = 1.
+            match annotations[j][PointingDatasetBuilder.BEHAVIOUR_INFO[1]]:
+                case "OUTSTRETCHED":
+                    loss_weight = 1.
+                case "PROXIMAL":
+                    loss_weight = 1.77849
+                case _: # HipFire might be spelt different ways...
+                    loss_weight = 1.55999
+
+            j_loss = i_loss[batch_start_idx:batch_end_idx].sum()*loss_weight
+            batched_loss[j, i] = j_loss
             batch_start_idx = batch_end_idx
         
         if reporting_func is not None:
@@ -106,7 +118,8 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
 
         output_start = output_end
 
-    total_loss = batched_loss.sum(dim=1).mean()
+    # sum frames within each batch, then get the median, to reduce the impact of significant outliers.
+    total_loss = batched_loss.sum(dim=1).median()
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:
@@ -198,6 +211,8 @@ class GraphPointingPrediction(nn.Module):
                         if v:
                             self.__dict__[f"_output_channels"] = 4
                             self.__dict__[f"_output_class_sizes"] = [2,2]
+                            # provide max_sigma if required.
+                            # self.__dict__["_loss_funcs"] = [lambda p, l: negative_log_likelihood_loss(p, l, ), negative_log_likelihood_loss]
                             self.__dict__["_loss_funcs"] = [negative_log_likelihood_loss, negative_log_likelihood_loss]
                         else:
                             self.__dict__[f"_output_channels"] = 2
@@ -984,17 +999,21 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         dataset_builder_log.write("\n".join(excluded_trial_groups))
     
     model = None
+    model_builder = None
     output_distribution = args.distribution
     match architecture:
         case "LSTM":
-            model = LSTMPointingPrediction(output_distribution)
+            model_builder = lambda: LSTMPointingPrediction(output_distribution)
         case "TCN":
-            model = TCNPointingPrediction(output_distribution)
+            model_builder = lambda: TCNPointingPrediction(output_distribution)
         case "STGCN":
-            model = TemporalGraphPointingPrediction(output_distribution)
+            model_builder = lambda: TemporalGraphPointingPrediction(output_distribution)
         case "GNN":
-            model = GraphPointingPrediction(output_distribution)
+            model_builder = lambda: GraphPointingPrediction(output_distribution)
     
+    if model_builder is not None:
+        model = model_builder()
+
     def get_groups(a):
         match a.get(PointingDatasetBuilder.BEHAVIOUR_INFO, [None, None])[1]:
             case "HIPFIRE" | "HIP-FIRE":
@@ -1036,7 +1055,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
     frame_restrictions = lambda hp: PointingDatasetBuilder.PREDICT_HOLD if hp.get("predicted_frames", -1) > 0 else PointingDatasetBuilder.HOLD_ONLY
     # Perform parameter tuning, or load last hyper_params.
     hyperparams = halving_random_parameter_search(
-        model, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, 
+        model, model_builder, args.training_data_dir, input_feature_lists, output_features, expected_trial_length, sample_rate, 
         checkpoint_dir, args.cache_limit, get_features, frame_restrictions, 
         report_func=report_func, trials=train_validate_trials, batch_size=args.batch_size, halving_rounds=args.halving_rounds, 
         max_dataset_ratio=args.halving_ratio, max_epoch_count=args.halving_epochs, halving_factor=args.halving_factor, 

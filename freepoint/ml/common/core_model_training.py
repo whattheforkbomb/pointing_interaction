@@ -9,6 +9,10 @@ import traceback
 from pathlib import Path
 from functools import reduce
 
+# Parallel Processing
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from queue import Queue
+
 # from torchsummary import summary
 
 ## Data
@@ -531,7 +535,7 @@ class STGCNTCNFusionHead(nn.Module):
 
 ### Training
 ## Training Util
-def negative_log_likelihood_loss(predictions, labels):
+def negative_log_likelihood_loss(predictions, labels, max_sigma=10):
     mean = predictions[..., 0]
     
     # std.dev. for yaw and pitch
@@ -542,7 +546,7 @@ def negative_log_likelihood_loss(predictions, labels):
     # ensure std.dev is > 0
     sigma = F.softplus(sigma) + 1e-5
     # ensure not 0 (or too close to 0)
-    sigma = torch.clamp(sigma, min=1e-6)
+    sigma = torch.clamp(sigma, min=1e-6, max=max_sigma)
     
     normals = torch.distributions.Normal(mean, sigma)
     return -normals.log_prob(labels)
@@ -592,7 +596,7 @@ def load_output_features(output_feature_list_paths, classification=False):
 
 ## Parameter Tuning
 def halving_random_parameter_search(
-    model, training_data_dirs, input_feature_lists, output_features, expected_trial_length,
+    model, model_builder, training_data_dirs, input_feature_lists, output_features, expected_trial_length,
     sample_rate, checkpoint_dir, cache_limit, feature_extractor, frame_restrictions, report_func=(None, None),
     trials=None, batch_size=128, halving_rounds = 5, max_dataset_ratio=0.4, max_epoch_count=10, halving_factor=1.5, 
     allow_padded_trials=False, epsilon=5e-3, lr=2e-3, overlapping=False, omit_nearby_windows=True
@@ -658,6 +662,19 @@ def halving_random_parameter_search(
     
     # for a given grid of samples, run leave n out cross validation for each sample
     def search_halving_grid(grid, sample_indices, halving_iteration, dataset_limit, epoch_count):
+        def process_lpocv_fold(fold_idx, hp, train_indices, validate_indices, fields, collate_func, queue):
+            try:
+                fold_model = model_builder()
+                fold_model.from_hyperparams(**hp)
+                fold_model.build_network()
+                fold_optimiser = fold_model.optimiser
+                train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
+                validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
+                v_loss, _ = train_model(fold_model, (train_dataset, validate_dataset), fold_optimiser, None, epoch_count, epsilon = epsilon, patience=3, report_func=None, batch_err_log_dir=None)
+                queue.put((fold_idx, v_loss, fold_model))
+            except Exception as e:
+                queue.put((fold_idx, None, e))
+
         previous_hp = {}
         dataset = None
         grid_name = f"{halving_iteration}-halving"
@@ -719,31 +736,67 @@ def halving_random_parameter_search(
             previous_hp = {**hp}
 
             print(f"    | Splitting Dataset for Leave N Out Cross Validation.")
-            cv_folds = dataset.nested_leavepout_split(
-                3, 
-                lambda a: a[PointingDatasetBuilder.DATASET_ID],
-                lambda a: a[PointingDatasetBuilder.PARTICIPANT],
-                (dataset_limit, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]),
-                log_file=f"{dataset_builder_log_file}-{halving_iteration}-{hpg_idx}.tsv"
-            )
+            with Progress(expand=True, transient=True) as p_bar:
+                cv_folds = dataset.nested_leavepout_split(
+                    3, 
+                    lambda a: a[PointingDatasetBuilder.DATASET_ID],
+                    lambda a: a[PointingDatasetBuilder.PARTICIPANT],
+                    (dataset_limit, lambda a: a[PointingDatasetBuilder.BEHAVIOUR_INFO][1]),
+                    log_file=f"{dataset_builder_log_file}-{halving_iteration}-{hpg_idx}.tsv",
+                    p_bar=p_bar
+                )
 
+            lpocv_queue = Queue()
             cv_losses = []
-            for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
-                print(f"    |\n    | Leave N Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})\n      | {fields}")
-                # update the model to use the new parameters
-                model.from_hyperparams(**hp)
-                model.build_network()
-                optimiser = model.optimiser
-                collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hp.get("window_size", -1), hp.get("predicted_frames", -1))
-                train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
-                validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
-                batch_error_log_path = join(model_tuning_dir, f"{halving_iteration}-{hpg_idx}_")
-                # print(train_dataset.dataset[0])
-                v_loss, _ = train_model(model, (train_dataset, validate_dataset), optimiser, None, epoch_count, epsilon = epsilon, patience=3, report_func=report_func, batch_err_log_dir=batch_error_log_path)
-                cv_losses.append(v_loss)
+            collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hp.get("window_size", -1), hp.get("predicted_frames", -1))
+            with ThreadPoolExecutor(max_workers=6) as executor:
+                futures = [
+                    executor.submit(process_lpocv_fold, fold_idx, hp, train_indices, validate_indices, fields, collate_func, lpocv_queue)
+                    for fold_idx, (train_indices, validate_indices, fields) in enumerate(cv_folds)
+                ]
+            
+                for future in as_completed(futures):
+                    while not lpocv_queue.empty():
+                        fold_idx, fold_loss, model_or_exception = lpocv_queue.get()
+                        if fold_loss is None:
+                            print(f"LPOCV Fold {fold_idx} could not be performed:\n{''.join(traceback.format_exception(model_or_exception))}")
+                        else:
+                            cv_losses.append(fold_loss)
+                            model_or_exception.eval()
+                            with torch.no_grad(), Progress() as p_bar:
+                                v_task = p_bar.add_task(f"    | Evaluating LPOCV({fold_idx}) Model On Validation Data.", total=len(cv_folds[fold_idx]))
+                                for i, vdata in enumerate(cv_folds[fold_idx]):
+                                    vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
+                                    if len(vdropped) > 0:
+                                        print(f"{len(vdropped)} trials were dropped from the batch, check logs for cause - {vdropped}")
 
-                if report_func[0] is not None:
-                    report_func[0](report_path, f"LNOCVFold-{i}")
+                                    vinputs = vinputs.to("cuda:0")
+                                    vlabels = vlabels.to("cuda:0")
+
+                                    if model_or_exception.packed:
+                                        vprediction = model_or_exception(vinputs, vseq_lengths)
+                                    else:
+                                        vprediction = model_or_exception(vinputs)
+
+                                    _vloss = model_or_exception.calc_loss(vprediction, vlabels, vseq_lengths if model_or_exception.packed else None, vannotations, report_func[1])
+                                if report_func[0] is not None:
+                                    report_func[0](report_path, f"LNOCVFold-{i}")
+
+            # for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
+            #     print(f"    |\n    | Leave N Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})\n      | {fields}")
+            #     # update the model to use the new parameters
+            #     model.from_hyperparams(**hp)
+            #     model.build_network()
+            #     optimiser = model.optimiser
+            #     train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
+            #     validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
+            #     batch_error_log_path = join(model_tuning_dir, f"{halving_iteration}-{hpg_idx}_")
+            #     # print(train_dataset.dataset[0])
+            #     v_loss, _ = train_model(model, (train_dataset, validate_dataset), optimiser, None, epoch_count, epsilon = epsilon, patience=3, report_func=report_func, batch_err_log_dir=batch_error_log_path)
+            #     cv_losses.append(v_loss)
+
+            #     if report_func[0] is not None:
+            #         report_func[0](report_path, f"LNOCVFold-{i}")
             avg_cv_loss = np.nanmean(cv_losses)
             hpg_logs.append([hpg_idx, avg_cv_loss])
             with open(halving_logs_path, 'a') as hpg_log_file:
@@ -822,18 +875,20 @@ def halving_random_parameter_search(
     return best_parameter_sample
         
 ## Training Loops
-def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, checkpoint_dir, batch_err_log_path=None):
+def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, checkpoint_dir, batch_err_log_path=None, fold_idx=None):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
-        print(f'    | batch {i+1} loss: {last_loss:.6f}')
+        if fold_idx is None:
+            print(f'    | batch {i+1} loss: {last_loss:.6f}')
         return last_loss
-
+    
+    fold_str = f'{fold_idx} - ' if fold_idx is not None else ''
     losses = []
     running_loss = 0.
     last_loss = 0.
 
     length = len(training_loader)
-    print(f"    | Batches within epoch: {length}")
+    print(f"    | {fold_str} Batches within epoch: {length}")
     loss_output_frequency = 100
     with Progress() as p_bar:
         c_task = p_bar.add_task(f"    | Training Epoch {epoch_index+1}", total=length)
@@ -843,7 +898,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
             inputs, labels, seq_lengths, annotations, dropped = data
             # print(f"input shape: {inputs.shape} - expect [Batch x Window Length x Input Channels] / [B, T, C]")
             if len(dropped) > 0:
-                print(f"{len(dropped)} trials were dropped from the batch, check logs for cause - {dropped}")
+                print(f"{fold_str}{len(dropped)} trials were dropped from the batch, check logs for cause - {dropped}")
                 if batch_err_log_path is not None and isdir(dirname(batch_err_log_path)):
                     with open(batch_err_log_path, 'a') as batch_err_log_file:
                         batch_err_log_file.writelines(dropped)
@@ -878,7 +933,8 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
 
     return np.mean(losses)
 
-def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path: Path|None = None, plot_dir = None, epsilon = 5e-3, patience = None, report_func=(None, None), batch_err_log_dir=None):
+def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path: Path|None = None, plot_dir = None, epsilon = 5e-3, patience = None, report_func=(None, None), batch_err_log_dir=None, fold_idx=None):
+    fold_str = f'{fold_idx} - ' if fold_idx is not None else ''
     first_epoch_num = 0
     if last_checkpoint_path is not None and checkpoint_dir is not None:
         # checkpoint_dir = dirname(last_checkpoint_path)
@@ -892,7 +948,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
     best_vloss = 1_000_000.
     last_vloss = []
     for epoch_number in range(first_epoch_num, epoch_count):
-        print(f'  | EPOCH {epoch_number+1}/{epoch_count}')
+        print(f'  | {fold_str}EPOCH {epoch_number+1}/{epoch_count}')
 
         # Make sure gradient tracking is on, and do a pass over the data
         model.train(True)
@@ -902,7 +958,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
             train_batch_err_log_path = f"{batch_err_log_dir}train_batch_err.log"
             validation_batch_err_log_path = f"{batch_err_log_dir}validation_batch_err.log"
         # reset, as we only want to report the final validation
-        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir, train_batch_err_log_path)
+        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir, train_batch_err_log_path, fold_idx=fold_idx)
 
         # Set the model to evaluation mode, disabling dropout and using population statistics for batch normalization.
         model.eval()
@@ -919,11 +975,11 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
 
         if datasets[1] is not None:
             with torch.no_grad(), Progress() as p_bar:
-                v_task = p_bar.add_task(f"    | Evaluating Model On Validation Data.", total=len(datasets[1]))
+                v_task = p_bar.add_task(f"    | {fold_str}Evaluating Model On Validation Data.", total=len(datasets[1]))
                 for i, vdata in enumerate(datasets[1]):
                     vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
                     if len(vdropped) > 0:
-                        print(f"{len(vdropped)} trials were dropped from the batch, check logs for cause - {vdropped}")
+                        print(f"{fold_str}{len(vdropped)} trials were dropped from the batch, check logs for cause - {vdropped}")
                         if validation_batch_err_log_path is not None and isdir(dirname(validation_batch_err_log_path)):
                             with open(validation_batch_err_log_path, 'a') as batch_err_log_file:
                                 batch_err_log_file.writelines(vdropped)
@@ -942,7 +998,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
                     
             
             avg_vloss = running_vloss / (i + 1)
-            print(f'    | LOSS - training: {avg_loss:.6f}, validation: {avg_vloss:.6f}')
+            print(f'    | {fold_str}LOSS - training: {avg_loss:.6f}, validation: {avg_vloss:.6f}')
         
             if checkpoint_dir is not None:
                 with open(join(checkpoint_dir, f'VLoss.csv'), 'a') as validation_logs:
@@ -976,7 +1032,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
                 # if the min loss is the first loss
                 if min_loss_idx == 0:
                     min_loss = last_vloss[min_loss_idx]
-                    print(f"    | Early Exit, None of the last {patience} runs have improved (Best loss: {min_loss:.4f}).")
+                    print(f"    | {fold_str}Early Exit, None of the last {patience} runs have improved (Best loss: {min_loss:.4f}).")
                     break
                 else:
                     min_loss = last_vloss[min_loss_idx]
@@ -984,12 +1040,12 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
                     loss_diff = oldest_loss - min_loss
                     # Check if the loss difference is below epsilon
                     if loss_diff < epsilon:
-                        print(f"    | Early Exit, None of the last {patience} runs have improved on the oldest loss by more than {epsilon} (Oldest Loss: {oldest_loss:.4f}, Best loss: {min_loss:.4f}, Diff: {loss_diff}).")
+                        print(f"    | {fold_str}Early Exit, None of the last {patience} runs have improved on the oldest loss by more than {epsilon} (Oldest Loss: {oldest_loss:.4f}, Best loss: {min_loss:.4f}, Diff: {loss_diff}).")
                         break
                     
                 # trim loss buffer to patience length - 1
                 last_vloss = last_vloss[1:patience+1]
         else:
-            print(f'    | LOSS - training: {avg_loss:.6f}')
+            print(f'    | {fold_str}LOSS - training: {avg_loss:.6f}')
 
     return best_vloss, checkpoint_dir
