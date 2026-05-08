@@ -1007,7 +1007,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
 
     # grouped_trial_windows = group_windows_by_trial(lpocv_dataset)
 
-    lpocv_fold_count = 2
+    lpocv_fold_count = 3
     console.log(f"Generating {lpocv_fold_count} LPOCV folds")
     lpocv_folds = lpocv_dataset.nested_leavepout_split(
         lpocv_fold_count, 
