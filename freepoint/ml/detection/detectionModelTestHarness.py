@@ -1207,6 +1207,9 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
         console.log("Unable to select optimal model config")
         exit(2)
 
+    lpocv_dataset.loaded_data_frames.clear()
+    lpocv_dataset.data.clear()
+    del lpocv_dataset
     data_cache = OrderedDict()
     test_dataset = None
     test_dataset_builder = PointingDatasetBuilder(
