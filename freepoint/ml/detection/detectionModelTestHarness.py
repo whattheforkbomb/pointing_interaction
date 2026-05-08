@@ -1030,7 +1030,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     lpocv_fold_count = 6
     console.log(f"Generating {lpocv_fold_count} LPOCV folds")
     lpocv_folds= None
-    with Progress(console=console, expand=True, transient=True) as p_bar:
+    with Progress(console=console, transient=True) as p_bar:
         lpocv_folds = lpocv_dataset.nested_leavepout_split(
             lpocv_fold_count, 
             lambda a: a[PointingDatasetBuilder.DATASET_ID],
@@ -1039,7 +1039,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
         )
 
     grouped_trial_lpocv_folds = []
-    with Progress(console=console, expand=True) as p_bar:
+    with Progress(console=console, transient=True) as p_bar:
         lpocv_task = p_bar.add_task("Grouping Windows in LPO folds by trial key and resample idx", total=None)
         for fold_idx, (train_indices, validate_indices, fields) in enumerate(lpocv_folds):
             console.log(f"Fold-{fold_idx} | Train: {train_indices.shape}, Validate: {validate_indices.shape}, LPO Participants: {fields}")
@@ -1064,7 +1064,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     with open(metrics_path, 'w') as metrics_file:
         metrics_file.write("Config Name,Strictness,Threshold,Accuracy,True Positive Rate,True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Negative Rate,Handed Accuracy,Handed True Positive Rate,Handed True Negative Rate,Handed False Positive Rate,Handed False Positive Rate (I),Handed False Positive Rate (II),Handed False Negative Rate\n")
 
-    with Progress(console=console, expand=True) as p_bar:
+    with Progress(console=console) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
         threshold_task = p_bar.add_task("Evaluating current model configuration against thresholds", total=None)
         lpocv_task = p_bar.add_task("Evaluating trial level performance for model configuration", total=None)

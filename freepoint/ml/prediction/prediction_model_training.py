@@ -1089,7 +1089,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         sample_rate=sample_rate,
         trials=train_trials
     )
-    with Progress() as p_bar:
+    with Progress(transient=True) as p_bar:
         train_dataset, train_dataset_breakdown, train_excluded_breakdown = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
 
     print(f"  | Loading Validation Data")
@@ -1108,7 +1108,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         sample_rate=sample_rate,
         trials=validate_trials
     )
-    with Progress() as p_bar:
+    with Progress(transient=True) as p_bar:
         validate_dataset, validate_dataset_breakdown, validate_excluded_breakdown = validate_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
 
     collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hyperparams.get("window_size", -1), hyperparams.get('predicted_frames', -1))
@@ -1135,7 +1135,8 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
     batch_err_log_path = f"{checkpoint_dir_path}/" if checkpoint_dir_path[-1] != '/' else checkpoint_dir_path
     test_batch_err_log_path = f"{batch_err_log_path}test_batch_err.log"
     if not skip_training:
-        _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, report_func=report_func, batch_err_log_dir=batch_err_log_path)
+        with Progress() as p_bar:
+            _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, p_bar=p_bar, report_func=report_func, batch_err_log_dir=batch_err_log_path)
     else:
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")
@@ -1157,7 +1158,7 @@ def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length,
         trials=test_trials
     )
     test_dataset = None
-    with Progress() as p_bar:
+    with Progress(transient=True) as p_bar:
         test_dataset, test_dataset_breakdown, test_excluded_breakdown = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
     test_loader = DataLoader(test_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(test_dataset))), collate_fn=collate_func)
 

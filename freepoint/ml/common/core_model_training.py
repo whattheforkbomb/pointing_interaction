@@ -662,7 +662,7 @@ def halving_random_parameter_search(
     
     # for a given grid of samples, run leave n out cross validation for each sample
     def search_halving_grid(grid, sample_indices, halving_iteration, dataset_limit, epoch_count):
-        def process_lpocv_fold(fold_idx, hp, train_indices, validate_indices, fields, collate_func, queue):
+        def process_lpocv_fold(fold_idx, hp, train_indices, validate_indices, fields, collate_func, queue, p_bar):
             try:
                 fold_model = model_builder()
                 fold_model.from_hyperparams(**hp)
@@ -670,7 +670,7 @@ def halving_random_parameter_search(
                 fold_optimiser = fold_model.optimiser
                 train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
                 validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
-                v_loss, _ = train_model(fold_model, (train_dataset, validate_dataset), fold_optimiser, None, epoch_count, epsilon = epsilon, patience=3, report_func=None, batch_err_log_dir=None)
+                v_loss, _ = train_model(fold_model, (train_dataset, validate_dataset), fold_optimiser, None, epoch_count, p_bar=p_bar, epsilon = epsilon, patience=3, report_func=(None,None), batch_err_log_dir=None)
                 queue.put((fold_idx, v_loss, fold_model))
             except Exception as e:
                 queue.put((fold_idx, None, e))
@@ -749,9 +749,9 @@ def halving_random_parameter_search(
             lpocv_queue = Queue()
             cv_losses = []
             collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, hp.get("window_size", -1), hp.get("predicted_frames", -1))
-            with ThreadPoolExecutor(max_workers=6) as executor:
+            with ThreadPoolExecutor(max_workers=6) as executor, Progress(transient=True) as p_bar:
                 futures = [
-                    executor.submit(process_lpocv_fold, fold_idx, hp, train_indices, validate_indices, fields, collate_func, lpocv_queue)
+                    executor.submit(process_lpocv_fold, fold_idx, hp, train_indices, validate_indices, fields, collate_func, lpocv_queue, p_bar)
                     for fold_idx, (train_indices, validate_indices, fields) in enumerate(cv_folds)
                 ]
             
@@ -763,7 +763,7 @@ def halving_random_parameter_search(
                         else:
                             cv_losses.append(fold_loss)
                             model_or_exception.eval()
-                            with torch.no_grad(), Progress() as p_bar:
+                            with torch.no_grad():
                                 v_task = p_bar.add_task(f"    | Evaluating LPOCV({fold_idx}) Model On Validation Data.", total=len(cv_folds[fold_idx]))
                                 for i, vdata in enumerate(cv_folds[fold_idx]):
                                     vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
@@ -779,6 +779,8 @@ def halving_random_parameter_search(
                                         vprediction = model_or_exception(vinputs)
 
                                     _vloss = model_or_exception.calc_loss(vprediction, vlabels, vseq_lengths if model_or_exception.packed else None, vannotations, report_func[1])
+                                    p_bar.advance(v_task)
+                                p_bar.remove(v_task)
                                 if report_func[0] is not None:
                                     report_func[0](report_path, f"LNOCVFold-{i}")
 
@@ -875,7 +877,7 @@ def halving_random_parameter_search(
     return best_parameter_sample
         
 ## Training Loops
-def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, checkpoint_dir, batch_err_log_path=None, fold_idx=None):
+def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, checkpoint_dir, p_bar=None, batch_err_log_path=None, fold_idx=None):
     def track_loss(running_loss, frequency):
         last_loss = running_loss / frequency # average loss per batch
         if fold_idx is None:
@@ -890,50 +892,52 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
     length = len(training_loader)
     print(f"    | {fold_str} Batches within epoch: {length}")
     loss_output_frequency = 100
-    with Progress() as p_bar:
-        c_task = p_bar.add_task(f"    | Training Epoch {epoch_index+1}", total=length)
-        # print(training_loader.dataset[0][0].dtype, training_loader.dataset[0][1].dtype)
-        for i, data in enumerate(training_loader):
-            # Each 'data' return is a tuple of batched input features, labels, sequence lengths (if padded), and annotations
-            inputs, labels, seq_lengths, annotations, dropped = data
-            # print(f"input shape: {inputs.shape} - expect [Batch x Window Length x Input Channels] / [B, T, C]")
-            if len(dropped) > 0:
-                print(f"{fold_str}{len(dropped)} trials were dropped from the batch, check logs for cause - {dropped}")
-                if batch_err_log_path is not None and isdir(dirname(batch_err_log_path)):
-                    with open(batch_err_log_path, 'a') as batch_err_log_file:
-                        batch_err_log_file.writelines(dropped)
+    c_task = None if p_bar is None else p_bar.add_task(f"    | Training Epoch {epoch_index+1}", total=length)
+    # print(training_loader.dataset[0][0].dtype, training_loader.dataset[0][1].dtype)
+    for i, data in enumerate(training_loader):
+        # Each 'data' return is a tuple of batched input features, labels, sequence lengths (if padded), and annotations
+        inputs, labels, seq_lengths, annotations, dropped = data
+        # print(f"input shape: {inputs.shape} - expect [Batch x Window Length x Input Channels] / [B, T, C]")
+        if len(dropped) > 0:
+            print(f"{fold_str}{len(dropped)} trials were dropped from the batch, check logs for cause - {dropped}")
+            if batch_err_log_path is not None and isdir(dirname(batch_err_log_path)):
+                with open(batch_err_log_path, 'a') as batch_err_log_file:
+                    batch_err_log_file.writelines(dropped)
 
-            # print(packed_data, inputs.shape, labels.shape)
-            inputs = inputs.to("cuda:0")
-            labels = labels.to("cuda:0")
-            
-            optimizer.zero_grad()
+        # print(packed_data, inputs.shape, labels.shape)
+        inputs = inputs.to("cuda:0")
+        labels = labels.to("cuda:0")
+        
+        optimizer.zero_grad()
 
-            # Make predictions for this batch
-            if model.packed:
-                predictions = model(inputs, seq_lengths)
-            else:
-                predictions = model(inputs)
+        # Make predictions for this batch
+        if model.packed:
+            predictions = model(inputs, seq_lengths)
+        else:
+            predictions = model(inputs)
 
-            loss = model.calc_loss(predictions, labels, seq_lengths if model.packed else None, annotations, None)
-            loss.backward()
-            clip_grad_norm_(model.parameters(), max_norm=5.0)
-            optimizer.step()
-            running_loss += loss.item()
-            losses.append(loss.item())
+        loss = model.calc_loss(predictions, labels, seq_lengths if model.packed else None, annotations, None)
+        loss.backward()
+        clip_grad_norm_(model.parameters(), max_norm=5.0)
+        optimizer.step()
+        running_loss += loss.item()
+        losses.append(loss.item())
 
-            if i % loss_output_frequency == loss_output_frequency-1:
-                last_loss = track_loss(running_loss, loss_output_frequency)
-                if checkpoint_dir is not None:
-                    with open(join(checkpoint_dir, f'TLoss.csv'), 'a') as training_logs:
-                        training_logs.write(f"E{epoch_index},{i+1},{last_loss:.6f}\n")
-                running_loss = 0.
-            
+        if i % loss_output_frequency == loss_output_frequency-1:
+            last_loss = track_loss(running_loss, loss_output_frequency)
+            if checkpoint_dir is not None:
+                with open(join(checkpoint_dir, f'TLoss.csv'), 'a') as training_logs:
+                    training_logs.write(f"E{epoch_index},{i+1},{last_loss:.6f}\n")
+            running_loss = 0.
+        
+        if c_task is not None:
             p_bar.update(c_task, advance=1)
+    if c_task is not None:
+        p_bar.remove(c_task)
 
     return np.mean(losses)
 
-def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path: Path|None = None, plot_dir = None, epsilon = 5e-3, patience = None, report_func=(None, None), batch_err_log_dir=None, fold_idx=None):
+def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_count = 50, last_checkpoint_path: Path|None = None, plot_dir = None, p_bar = None, epsilon = 5e-3, patience = None, report_func=(None, None), batch_err_log_dir=None, fold_idx=None):
     fold_str = f'{fold_idx} - ' if fold_idx is not None else ''
     first_epoch_num = 0
     if last_checkpoint_path is not None and checkpoint_dir is not None:
@@ -974,8 +978,8 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
         #   The reason being, practical application would only need to evaluate the pointing direction once during the gesture, while hopefully not processing pointing when it does not occur.
 
         if datasets[1] is not None:
-            with torch.no_grad(), Progress() as p_bar:
-                v_task = p_bar.add_task(f"    | {fold_str}Evaluating Model On Validation Data.", total=len(datasets[1]))
+            with torch.no_grad():
+                v_task = None if p_bar is None else p_bar.add_task(f"    | {fold_str}Evaluating Model On Validation Data.", total=len(datasets[1]))
                 for i, vdata in enumerate(datasets[1]):
                     vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
                     if len(vdropped) > 0:
@@ -994,8 +998,10 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
 
                     vloss = model.calc_loss(vprediction, vlabels, vseq_lengths if model.packed else None, vannotations, report_func[1])
                     running_vloss += vloss.item()
-                    p_bar.advance(v_task, advance=1)
-                    
+                    if v_task is not None:
+                        p_bar.advance(v_task, advance=1)
+                if v_task is not None:
+                    p_bar.remove(v_task)
             
             avg_vloss = running_vloss / (i + 1)
             print(f'    | {fold_str}LOSS - training: {avg_loss:.6f}, validation: {avg_vloss:.6f}')

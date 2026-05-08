@@ -925,7 +925,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             sample_rate=sample_rate,
             trials=train_trials
         )
-        with Progress() as p_bar:
+        with Progress(transient=True) as p_bar:
             train_dataset, train_dataset_breakdown, train_excluded_breakdown = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
 
         validate_dataset_builder = PointingDatasetBuilder(
@@ -942,12 +942,13 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
             sample_rate=sample_rate,
             trials=validate_trials
         )
-        with Progress() as p_bar:
+        with Progress(transient=True) as p_bar:
             validate_dataset, validate_dataset_breakdown, validate_excluded_breakdown = validate_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
 
         train_loader = DataLoader(train_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(train_dataset))), collate_fn=collate_func)
         validation_loader = DataLoader(validate_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(validate_dataset))), collate_fn=collate_func)
-        _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, report_func=report_func, batch_err_log_dir=batch_err_log_path)
+        with Progress(transient=True) as p_bar:
+            _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, p_bar=p_bar, report_func=report_func, batch_err_log_dir=batch_err_log_path)
     else:
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")
@@ -1029,7 +1030,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         trials=train_validate_trials
     )
     lpocv_dataset = None
-    with Progress() as p_bar:
+    with Progress(transient=True) as p_bar:
         lpocv_dataset, lpocv_dataset_breakdown, lpocv_excluded_breakdown = lpocv_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
     
     if lpocv_dataset is not None:
@@ -1061,7 +1062,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
                 model = model_builder()
                 model.train()
                 model.build_network(hyperparams)
-                train_model(model, (lpocv_train_loader, None), model.optimiser, None, epoch_count = 15, last_checkpoint_path = None, plot_dir = None, batch_err_log_dir = batch_err_log_path, fold_idx=fold_idx)
+                train_model(model, (lpocv_train_loader, None), model.optimiser, None, epoch_count = 15, last_checkpoint_path = None, plot_dir = None, p_bar=p_bar, batch_err_log_dir = batch_err_log_path, fold_idx=fold_idx)
                 lpocv_validate_loader = DataLoader(lpocv_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
                 model.eval()
                 with torch.no_grad():
