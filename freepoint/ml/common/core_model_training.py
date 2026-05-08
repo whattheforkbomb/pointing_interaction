@@ -780,7 +780,7 @@ def halving_random_parameter_search(
 
                                     _vloss = model_or_exception.calc_loss(vprediction, vlabels, vseq_lengths if model_or_exception.packed else None, vannotations, report_func[1])
                                     p_bar.advance(v_task)
-                                p_bar.remove(v_task)
+                                p_bar.remove_task(v_task)
                                 if report_func[0] is not None:
                                     report_func[0](report_path, f"LNOCVFold-{i}")
 
@@ -933,7 +933,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
         if c_task is not None:
             p_bar.update(c_task, advance=1)
     if c_task is not None:
-        p_bar.remove(c_task)
+        p_bar.remove_task(c_task)
 
     return np.mean(losses)
 
@@ -1001,7 +1001,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
                     if v_task is not None:
                         p_bar.advance(v_task, advance=1)
                 if v_task is not None:
-                    p_bar.remove(v_task)
+                    p_bar.remove_task(v_task)
             
             avg_vloss = running_vloss / (i + 1)
             print(f'    | {fold_str}LOSS - training: {avg_loss:.6f}, validation: {avg_vloss:.6f}')
