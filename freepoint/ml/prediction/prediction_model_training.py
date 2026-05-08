@@ -100,7 +100,7 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         for j in range(len(annotations)):
             batch_end_idx = batch_start_idx + (sequence_lengths[j] if sequence_lengths is not None else labels.shape[1])
             loss_weight = 1.
-            match annotations[j][PointingDatasetBuilder.BEHAVIOUR_INFO[1]]:
+            match annotations[j][PointingDatasetBuilder.BEHAVIOUR_INFO][1]:
                 case "OUTSTRETCHED":
                     loss_weight = 1.
                 case "PROXIMAL":

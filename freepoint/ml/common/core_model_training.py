@@ -962,7 +962,7 @@ def train_model(model: nn.Module, datasets, optimizer, checkpoint_dir, epoch_cou
             train_batch_err_log_path = f"{batch_err_log_dir}train_batch_err.log"
             validation_batch_err_log_path = f"{batch_err_log_dir}validation_batch_err.log"
         # reset, as we only want to report the final validation
-        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir, train_batch_err_log_path, fold_idx=fold_idx)
+        avg_loss = train_one_epoch(epoch_number, datasets[0], optimizer, model, checkpoint_dir, p_bar, train_batch_err_log_path, fold_idx=fold_idx)
 
         # Set the model to evaluation mode, disabling dropout and using population statistics for batch normalization.
         model.eval()
