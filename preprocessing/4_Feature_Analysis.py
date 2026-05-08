@@ -176,8 +176,6 @@ class OnlineStats:
                 get_histogram(key)
             elif hold_frames:
                 finalise_frame_stats(key, trim_hold_length, hold_frame_rows)
-                if "OPTIMAL" in key:
-                    
             else:
                 finalise_frame_stats(key, trim_gesture_length, gesture_frame_rows)
         
