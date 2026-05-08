@@ -10,6 +10,7 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from collections import OrderedDict
 import traceback
+from rich.progress import Progress
 
 # Parallel Processing
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -180,7 +181,7 @@ class PointingDataset(Dataset):
 
     #     return (train_indices, validate_indices, test_indices)
 
-    def nested_leavepout_split(self, folds: int, subset_extractor: Callable[[dict[str, Any]], str], lpocv_group_extractor: Callable[[dict[str, Any]], str], stratified_truncation: None|tuple[float, Callable[[dict[str, Any]], str]] = None, log_file=None):
+    def nested_leavepout_split(self, folds: int, subset_extractor: Callable[[dict[str, Any]], str], lpocv_group_extractor: Callable[[dict[str, Any]], str], stratified_truncation: None|tuple[float, Callable[[dict[str, Any]], str]] = None, log_file=None, p_bar:Progress|None=None):
         prng = np.random.RandomState(628318)
 
         dataset_groups = {}
@@ -203,6 +204,9 @@ class PointingDataset(Dataset):
         #   - generate Leave P Out Folds for participant and behaviour
 
         # go through the trials and place into the appropriate subset and group
+        s_task = None
+        if p_bar is not None:
+            s_task = p_bar.add_task("Getting Sample Groups", total=sample_indices.shape[0])
         for sample_idx in sample_indices:
             sample_annotations = self.data[sample_idx][-1]
             subset_key = subset_extractor(sample_annotations)
@@ -221,6 +225,10 @@ class PointingDataset(Dataset):
                     stratification_groups[subset_key][group_key] = {}
                 sk = stratification_key_extractor(sample_annotations)
                 stratification_groups[subset_key][group_key][sk] = stratification_groups[subset_key][group_key].get(sk, []) + [sample_idx]
+            if s_task is not None:
+                p_bar.advance(s_task)
+        if s_task is not None:
+            p_bar.remove_task(s_task)
         
         subset_fold_sizes = {
             k: (len(v) // folds, sorted(list(v))) for k, v in subset_fold_sizes.items()
@@ -230,6 +238,11 @@ class PointingDataset(Dataset):
         ]
 
         # For each subset, infer the folds
+        g_task = None
+        f_task = None
+        if p_bar is not None:
+            g_task = p_bar.add_task("Processing Data Groups", total=len(dataset_groups))
+            f_task = p_bar.add_task("Creating Folds", total=None)
         for nested_key, subset_grouped_samples in dataset_groups.items():
             fold_len, remaining_subset_keys = subset_fold_sizes[nested_key]
             stratification_group = stratification_groups.get(nested_key, {})
@@ -241,6 +254,8 @@ class PointingDataset(Dataset):
                         stratification_group[g][sk] = np.array(stratification_group[g][sk])
 
             # for each fold, select a unique number of groups
+            if f_task is not None:
+                p_bar.reset(f_task, total=folds)
             for fold_idx in range(folds):
                 fold_validation_keys = set()
                 remaining_keys_list = list(remaining_subset_keys)
@@ -289,6 +304,10 @@ class PointingDataset(Dataset):
                         np.concatenate([train_validate_folds[fold_idx][1], validate_samples]),
                         train_validate_folds[fold_idx][2] + list(fold_validation_keys)
                     )
+                if f_task is not None:
+                    p_bar.advance(f_task)
+            if g_task is not None:
+                p_bar.advance(g_task)
 
         for t, v, k in train_validate_folds:
             fold_total = t.shape[0] + v.shape[0]

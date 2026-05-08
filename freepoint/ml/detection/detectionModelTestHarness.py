@@ -1009,11 +1009,14 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
 
     lpocv_fold_count = 3
     console.log(f"Generating {lpocv_fold_count} LPOCV folds")
-    lpocv_folds = lpocv_dataset.nested_leavepout_split(
-        lpocv_fold_count, 
-        lambda a: a[PointingDatasetBuilder.DATASET_ID],
-        lambda a: a[PointingDatasetBuilder.PARTICIPANT]
-    )
+    lpocv_folds= None
+    with Progress(console=console, expand=True, transient=True) as p_bar:
+        lpocv_folds = lpocv_dataset.nested_leavepout_split(
+            lpocv_fold_count, 
+            lambda a: a[PointingDatasetBuilder.DATASET_ID],
+            lambda a: a[PointingDatasetBuilder.PARTICIPANT],
+            p_bar=p_bar
+        )
 
     grouped_trial_lpocv_folds = []
     with Progress(console=console, expand=True) as p_bar:
