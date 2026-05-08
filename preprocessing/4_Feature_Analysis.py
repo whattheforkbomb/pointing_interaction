@@ -176,6 +176,8 @@ class OnlineStats:
                 get_histogram(key)
             elif hold_frames:
                 finalise_frame_stats(key, trim_hold_length, hold_frame_rows)
+                if "OPTIMAL" in key:
+                    
             else:
                 finalise_frame_stats(key, trim_gesture_length, gesture_frame_rows)
         
@@ -271,7 +273,7 @@ def main(root_dir: Path, plot_dir: Path):
         "HEAD YAW", "RIGHT_FINGER_FLEXION VECTOR_COSINE"
     ]
     hold_feature_cols = [
-        "OPTIMAL_HEAD YAW", "OPTIMAL_HEAD PITCH", "HFRC ERROR_YAW", "HFRC ERROR_PITCH", "IFRC ERROR_YAW", "IFRC ERROR_PITCH"
+        "OPTIMAL_HEAD YAW", "OPTIMAL_HEAD PITCH", "OPTIMAL_TORSO YAW", "OPTIMAL_TORSO PITCH", "OPTIMAL_HAND YAW", "OPTIMAL_HAND PITCH", "HFRC ERROR_YAW", "HFRC ERROR_PITCH", "IFRC ERROR_YAW", "IFRC ERROR_PITCH"
     ]
     temporal_cols = [
         "LEFT_IS_NULL_PHASE", "RIGHT_IS_NULL_PHASE", "RIGHT_IS_START_PHASE", "RIGHT_IS_POINTING_PHASE", "IS_NULL_PHASE", "IS_START_PHASE", "IS_POINTING_PHASE"
