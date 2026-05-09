@@ -671,7 +671,7 @@ def halving_random_parameter_search(
                 train_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(train_indices), collate_fn=collate_func)
                 validate_dataset = DataLoader(dataset, batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
                 v_loss, _ = train_model(fold_model, (train_dataset, validate_dataset), fold_optimiser, None, epoch_count, p_bar=p_bar, epsilon = epsilon, patience=3, report_func=(None,None), batch_err_log_dir=None, fold_idx=fold_idx)
-                queue.put((fold_idx, v_loss, fold_model))
+                queue.put((fold_idx, v_loss, (fold_model, validate_dataset)))
             except Exception as e:
                 queue.put((fold_idx, None, e))
 
@@ -762,27 +762,30 @@ def halving_random_parameter_search(
                             print(f"LPOCV Fold {fold_idx} could not be performed:\n{''.join(traceback.format_exception(model_or_exception))}")
                         else:
                             cv_losses.append(fold_loss)
-                            model_or_exception.eval()
+                            fold_model, dataloader = model_or_exception
+                            fold_model.eval()
                             with torch.no_grad():
                                 v_task = p_bar.add_task(f"    | Evaluating LPOCV({fold_idx}) Model On Validation Data.", total=len(cv_folds[fold_idx]))
-                                for i, vdata in enumerate(cv_folds[fold_idx]):
-                                    vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
+                                if report_func[0] is not None:
+                                    report_func[0](None, None)
+                                train_indices, validate_indices, fields = cv_folds[fold_idx]
+                                for i, (vinputs, vlabels, vseq_lengths, vannotations, vdropped) in enumerate(dataloader):
                                     if len(vdropped) > 0:
                                         print(f"{len(vdropped)} trials were dropped from the batch, check logs for cause - {vdropped}")
 
                                     vinputs = vinputs.to("cuda:0")
                                     vlabels = vlabels.to("cuda:0")
 
-                                    if model_or_exception.packed:
-                                        vprediction = model_or_exception(vinputs, vseq_lengths)
+                                    if fold_model.packed:
+                                        vprediction = fold_model(vinputs, vseq_lengths)
                                     else:
-                                        vprediction = model_or_exception(vinputs)
+                                        vprediction = fold_model(vinputs)
 
-                                    _vloss = model_or_exception.calc_loss(vprediction, vlabels, vseq_lengths if model_or_exception.packed else None, vannotations, report_func[1])
+                                    _vloss = fold_model.calc_loss(vprediction, vlabels, vseq_lengths if fold_model.packed else None, vannotations, report_func[1])
                                     p_bar.advance(v_task)
                                 p_bar.remove_task(v_task)
                                 if report_func[0] is not None:
-                                    report_func[0](report_path, f"LNOCVFold-{i}")
+                                    report_func[0](report_path, f"LNOCVFold-{fold_idx}")
 
             # for i, (train_indices, validate_indices, fields) in enumerate(cv_folds):
             #     print(f"    |\n    | Leave N Out Fold {i+1} / {len(cv_folds)} (T:{train_indices.shape[0]}, V:{validate_indices.shape[0]})\n      | {fields}")
