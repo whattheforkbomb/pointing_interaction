@@ -535,7 +535,7 @@ class STGCNTCNFusionHead(nn.Module):
 
 ### Training
 ## Training Util
-def negative_log_likelihood_loss(predictions, labels, max_sigma=10):
+def negative_log_likelihood_loss(predictions, labels, min_sigma=0.1, max_sigma=10):
     mean = predictions[..., 0]
     
     # std.dev. for yaw and pitch
@@ -543,10 +543,11 @@ def negative_log_likelihood_loss(predictions, labels, max_sigma=10):
     sigma = predictions[..., 1].clone()
     # sigma = (sigma + 180) / 360
 
-    # ensure std.dev is > 0
-    sigma = F.softplus(sigma) + 1e-5
-    # ensure not 0 (or too close to 0)
-    sigma = torch.clamp(sigma, max=max_sigma)
+    # ensure std.dev is not negative
+    sigma = F.softplus(sigma)
+
+    # ensure not 0 (or too close to 0) and not too large (don't want to optimise for large deviation)
+    sigma = torch.clamp(sigma, min=min_sigma, max=max_sigma)
     
     normals = torch.distributions.Normal(mean, sigma)
     return -normals.log_prob(labels)
@@ -765,10 +766,9 @@ def halving_random_parameter_search(
                             fold_model, dataloader = model_or_exception
                             fold_model.eval()
                             with torch.no_grad():
-                                v_task = p_bar.add_task(f"    | Evaluating LPOCV({fold_idx}) Model On Validation Data.", total=len(cv_folds[fold_idx]))
+                                v_task = p_bar.add_task(f"    | Evaluating LPOCV({fold_idx}) Model On Validation Data.", total=len(dataloader))
                                 if report_func[0] is not None:
                                     report_func[0](None, None)
-                                train_indices, validate_indices, fields = cv_folds[fold_idx]
                                 for i, (vinputs, vlabels, vseq_lengths, vannotations, vdropped) in enumerate(dataloader):
                                     if len(vdropped) > 0:
                                         print(f"{len(vdropped)} trials were dropped from the batch, check logs for cause - {vdropped}")

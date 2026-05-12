@@ -955,7 +955,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
         train_loader = DataLoader(train_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(train_dataset))), collate_fn=collate_func)
         validation_loader = DataLoader(validate_dataset, 1, sampler=torch.utils.data.SubsetRandomSampler(np.arange(len(validate_dataset))), collate_fn=collate_func)
         with Progress(transient=True) as p_bar:
-            _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, p_bar=p_bar, report_func=report_func, batch_err_log_dir=batch_err_log_path)
+            _, output_dir = train_model(model, (train_loader, validation_loader), optimiser, checkpoint_dir, epoch_count = epoch_count, last_checkpoint_path = checkpoint_path, plot_dir = checkpoint_dir, p_bar=p_bar, patience=5, report_func=report_func, batch_err_log_dir=batch_err_log_path)
     else:
         output_dir = dirname(checkpoint_path)
         print("  | Skipping model training")
@@ -1043,7 +1043,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
     if lpocv_dataset is not None:
         print("Running LPOCV model evaluation")
         lpocv_folds = lpocv_dataset.nested_leavepout_split(
-            6, 
+            3, 
             lambda a: a[PointingDatasetBuilder.DATASET_ID],
             lambda a: a[PointingDatasetBuilder.PARTICIPANT]
         )
@@ -1069,8 +1069,8 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
                 model = model_builder()
                 model.train()
                 model.build_network(hyperparams)
-                train_model(model, (lpocv_train_loader, None), model.optimiser, None, epoch_count = 15, last_checkpoint_path = None, plot_dir = None, p_bar=p_bar, batch_err_log_dir = batch_err_log_path, fold_idx=fold_idx)
                 lpocv_validate_loader = DataLoader(lpocv_dataset, args.batch_size, sampler=torch.utils.data.SubsetRandomSampler(validate_indices), collate_fn=collate_func)
+                train_model(model, (lpocv_train_loader, lpocv_validate_loader), model.optimiser, None, epoch_count=15, last_checkpoint_path=None, plot_dir=None, p_bar=p_bar, patience=5, batch_err_log_dir=batch_err_log_path, fold_idx=fold_idx)
                 model.eval()
                 with torch.no_grad():
                     v_task = p_bar.add_task(f"    | Evaluating LPOCV({fold_idx}) Model On Validation Data.", total=validate_indices.shape())

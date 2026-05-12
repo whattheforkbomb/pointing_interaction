@@ -217,6 +217,55 @@ class RequirePrecedingStartPhases(OutputDecoder):
             pointing_event = pointing_event[0][0]
 
         return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
+    
+class RequireContiguousPrecedingStartPhases(OutputDecoder):
+    '''
+        Rather than accepting hold-phase predictions as they come, enforce that a sequence of start phase predictions have been made before hand.
+        Will track previous predictions to do so, as not all models will output greater than the necessary amount of frames.
+    '''
+    def __init__(self, pointing_label:int, min_start_sequence_length:int, buffer_size:int):
+        super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window, where it is preceded by {min_start_sequence_length} predicted START frames within the last {buffer_size} frames")
+        # self.start_phase_threshold = start_phase_threshold
+        self.min_start_sequence_length = min_start_sequence_length
+        self.valid_sequence_mask = np.full(self.min_start_sequence_length, 1)
+        # Will just contain True if frame contained a start phase
+        self.buffer = np.zeros(buffer_size, dtype=bool)
+
+    def decode_output(self, prediction_labels) -> PointingDetection:
+        buffer_size = self.buffer.shape[0]
+        predicted_pointing_class = np.zeros(prediction_labels.shape[0])
+        # Will only be enabled if we have a start and hold phase to predict
+        if prediction_labels.ndim == 1 or prediction_labels.shape[1] == 1:
+            predicted_pointing_class[:] = np.rint(prediction_labels).astype(int)
+        else:
+            predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
+        
+        detected_pointing_phases = predicted_pointing_class[:] == self.pointing_label
+        
+        # Find frames for which pointing was predicted and adjust for buffer length
+        hold_phase_indices = (np.nonzero(detected_pointing_phases)[0] + buffer_size).tolist()
+        # Get buffer + current predictions
+        is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
+        is_start[:buffer_size] = self.buffer
+        is_start[buffer_size:] = predicted_pointing_class > 0 # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
+        # For each pointing prediction, validate that start_phase_threshold frames were predicted as start phase prior to it
+        for idx in hold_phase_indices:
+            found_start_sequences = np.correlate(is_start[idx-buffer_size:idx] > 0, self.valid_sequence_mask) == self.min_start_sequence_length
+            # Remove pointing detections if there is less than the required number of the start phase being predicted
+            if not np.any(found_start_sequences):
+                detected_pointing_phases[idx-buffer_size] = 0
+        
+        # Update buffer with current start phase predictions
+        self.buffer = np.array(is_start[:-buffer_size])
+
+        # Extract pointing detection (if any)
+        pointing_event = np.nonzero(detected_pointing_phases)
+        if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
+            pointing_event = None
+        else:
+            pointing_event = pointing_event[0][0]
+
+        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
 
 class NaiveModelHeuristics(OutputDecoder):
     def __init__(self, pointing_label:int):
@@ -1184,8 +1233,8 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                         
                         metrics_table.add_section()
                         metrics_table.add_row("TP Rate (SD)", f"{frame_tp_mean:.2f}% ({frame_tp_std:.2f})", "Frame-Level true positive rate, mean and standard deviation")
-                        metrics_table.add_row("FP Rate (SD)", f"{frame_tn_mean:.2f}% ({frame_tn_std:.2f})", "Frame-Level true negative rate, mean and standard deviation")
-                        metrics_table.add_row("TN Rate (SD)", f"{frame_fp_mean:.2f}% ({frame_fp_std:.2f})", "Frame-Level false positive rate, mean and standard deviation")
+                        metrics_table.add_row("TN Rate (SD)", f"{frame_tn_mean:.2f}% ({frame_tn_std:.2f})", "Frame-Level true negative rate, mean and standard deviation")
+                        metrics_table.add_row("FP Rate (SD)", f"{frame_fp_mean:.2f}% ({frame_fp_std:.2f})", "Frame-Level false positive rate, mean and standard deviation")
                         metrics_table.add_row("FN Rate (SD)", f"{frame_fn_mean:.2f}% ({frame_fn_std:.2f})", "Frame-Level false negative rate, mean and standard deviation")
                         console.print(metrics_table)
                         with open(metrics_path, 'a') as metrics_file:
@@ -1197,9 +1246,9 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                     
                         threshold_metrics[threshold_label] = lpocv_metrics.copy()
                 
+                    p_bar.advance(threshold_task)
                 # TODO - Plot the strict and relaxed evaluation results.
                 #   - If keys are numbers, plot ROC
-                p_bar.advance(threshold_task)
             p_bar.advance(mc_task)
                     
     

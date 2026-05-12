@@ -1,5 +1,5 @@
 import sys
-from os.path import isdir, realpath, dirname, basename, join
+from os.path import isdir, realpath, dirname, basename, join, isfile
 script_root = dirname(dirname(dirname(realpath(__file__))))
 sys.path.insert(1, script_root)
 
@@ -17,6 +17,10 @@ from torch.utils.data import DataLoader, SubsetRandomSampler
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, precision_recall_fscore_support
 import matplotlib.pyplot as plt
 import matplotlib as mpl
+
+# Parallel Processing
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from queue import Queue
 
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, fill_nan
@@ -279,7 +283,7 @@ def save_model(output_path, initial_distribution, normalised_transition_matrix, 
 
 ## Model Training
 def estimate_supervised_hmm_params(data_loader, class_weights,
-                                   state_count, feature_count, transition_matrix, 
+                                   state_count, feature_count, transition_matrix, t_bar: Progress,
                                    covariance_type='diag',
                                    laplace=1.0, eps=1e-6):
     # sequences_X, sequences_y = list(zip(*sequences))
@@ -299,41 +303,40 @@ def estimate_supervised_hmm_params(data_loader, class_weights,
     
     print(f"HMM component shapes - Start Counts: {start_counts.shape}, transitions_count: {transitions_count.shape}, counts: {counts.shape}, sums: {sums.shape}, transition_matrix: {transition_matrix.shape}, state_count: {state_count}, covariance_type: {covariance_type}")
 
-    with Progress() as t_bar: 
-        t_task = t_bar.add_task(f"Processing Transitions in Data", total=len(data_loader))
-        for X, y, size, metadata, dropped in data_loader:
-            samples = X.to("cpu").numpy()[0, ...] # remove batch dimension
-            labels = y.to("cpu").int().numpy()[0, ...] # remove batch and output dim (as only returning one value)
-            # print(samples)
-            # print(labels)
-            # print(f"data shapes: {samples.shape}, {labels.shape}")
-            assert samples.shape[0] == labels.shape[0]
+    t_task = t_bar.add_task(f"Processing Transitions in Data", total=len(data_loader))
+    for X, y, size, metadata, dropped in data_loader:
+        samples = X.to("cpu").numpy()[0, ...] # remove batch dimension
+        labels = y.to("cpu").int().numpy()[0, ...] # remove batch and output dim (as only returning one value)
+        # print(samples)
+        # print(labels)
+        # print(f"data shapes: {samples.shape}, {labels.shape}")
+        assert samples.shape[0] == labels.shape[0]
 
-            ## Tracking which classes from which sequences start (prob)
-            start_counts[labels[0]] += class_weights[labels[0]]
+        ## Tracking which classes from which sequences start (prob)
+        start_counts[labels[0]] += class_weights[labels[0]]
 
-            # transitions
-            ## how states evolve over time (e.g. when in a given state, which state is it likely to move to)
-            for t in range(len(labels) - 1):
-                i, j = labels[t], labels[t+1]
-                transitions_count[i, j] += class_weights[i]
+        # transitions
+        ## how states evolve over time (e.g. when in a given state, which state is it likely to move to)
+        for t in range(len(labels) - 1):
+            i, j = labels[t], labels[t+1]
+            transitions_count[i, j] += class_weights[i]
 
-            # emissions
-            for k in range(state_count):
-                w = class_weights[k]
-                mask = (labels[:, 0] == k)
-                # print(f"Mask: {mask}")
-                if mask.any():
-                    Xk = samples[mask, :]
-                    # print(f"Xk: {Xk.shape}\nsums: {sums.shape}")
-                    # print(f"Xk sum: {Xk.sum(axis=0).shape}")
-                    counts[k] += w*Xk.shape[0]
-                    sums[k]   = sums[k] + (w*Xk.sum(axis=0))
-                    if covariance_type == 'full':
-                        sumsq[k] += w*np.einsum('ti,tj->ij', Xk, Xk)
-                    else:
-                        sumsq[k] += w*(Xk**2).sum(axis=0)
-            t_bar.advance(t_task)
+        # emissions
+        for k in range(state_count):
+            w = class_weights[k]
+            mask = (labels[:, 0] == k)
+            # print(f"Mask: {mask}")
+            if mask.any():
+                Xk = samples[mask, :]
+                # print(f"Xk: {Xk.shape}\nsums: {sums.shape}")
+                # print(f"Xk sum: {Xk.sum(axis=0).shape}")
+                counts[k] += w*Xk.shape[0]
+                sums[k]   = sums[k] + (w*Xk.sum(axis=0))
+                if covariance_type == 'full':
+                    sumsq[k] += w*np.einsum('ti,tj->ij', Xk, Xk)
+                else:
+                    sumsq[k] += w*(Xk**2).sum(axis=0)
+        t_bar.advance(t_task)
     
     print("Computing transitions")
     # Start probs with Laplace smoothing
@@ -616,9 +619,10 @@ if train_dataset is None:
     exit(1)
 
 print("Estimating HMM parameters")
-initial_distribution, normalised_transition_matrix, means, covariances = estimate_supervised_hmm_params(
-    DataLoader(train_dataset, 1, collate_fn=collate_func), output_weights, state_count=POINTING_STATES, feature_count=len(input_features), transition_matrix = transition_matrix
-)
+with Progress(transient=True) as p_bar:
+    initial_distribution, normalised_transition_matrix, means, covariances = estimate_supervised_hmm_params(
+        DataLoader(train_dataset, 1, collate_fn=collate_func), output_weights, state_count=POINTING_STATES, feature_count=len(input_features), transition_matrix = transition_matrix, t_bar=p_bar
+    )
 
 print("Creating HMM from parameters")
 hmm_model = make_hmm_from_supervised(
@@ -665,50 +669,136 @@ def get_groups(a):
             groups.append("NOT POINTING")
     return groups
 
-for of, of_size, _ in output_feature_list:
-    cm = {
-        "OVERALL": {
-            "ACTUAL": [],
-            "PREDICTION": []
-        },
-        "HIPFIRE": {
-            "ACTUAL": [],
-            "PREDICTION": []
-        },
-        "PROXIMAL": {
-            "ACTUAL": [],
-            "PREDICTION": []
-        },
-        "OUTSTRETCHED": {
-            "ACTUAL": [],
-            "PREDICTION": []
-        },
-        "NOT POINTING": {
-            "ACTUAL": [],
-            "PREDICTION": []
+if not isfile(join(output_path, "Test-OverallClassificationStats.csv")):
+    for of, of_size, _ in output_feature_list:
+        cm = {
+            "OVERALL": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "HIPFIRE": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "PROXIMAL": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "OUTSTRETCHED": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "NOT POINTING": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            }
         }
-    }
-    confusion_matrix_list.append((of, of_size, cm, get_groups))
-confusion_matrix_list = confusion_matrix_list[0]
+        confusion_matrix_list.append((of, of_size, cm, get_groups))
+    confusion_matrix_list = confusion_matrix_list[0]
 
-report_func = (
-    lambda plot_dir, idx, cm=confusion_matrix_list: plot_phase_confusion_matrix(plot_dir, idx, cm),
-    lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix_list: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
-)
+    report_func = (
+        lambda plot_dir, idx, cm=confusion_matrix_list: plot_phase_confusion_matrix(plot_dir, idx, cm),
+        lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix_list: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
+    )
 
-test_loader = DataLoader(test_dataset, 1, collate_fn=collate_func)
-with Progress() as p_bar:
-    t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
+    test_loader = DataLoader(test_dataset, 1, collate_fn=collate_func)
+    with Progress() as p_bar:
+        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
 
-    for i, tdata in enumerate(test_loader):
-        tinputs, tlabels, tseq_lengths, tannotations, dropped = tdata
-        logprob, tpredict = viterbi_decode(hmm_model, tinputs.cpu().numpy().squeeze(axis=0))
-        unpacked_lengths = tseq_lengths.cpu().numpy() if tseq_lengths is not None else (np.zeros_like(tannotations, dtype=int) + int(tlabels.shape[1]))
+        for i, tdata in enumerate(test_loader):
+            tinputs, tlabels, tseq_lengths, tannotations, dropped = tdata
+            logprob, tpredict = viterbi_decode(hmm_model, tinputs.cpu().numpy().squeeze(axis=0))
+            unpacked_lengths = tseq_lengths.cpu().numpy() if tseq_lengths is not None else (np.zeros_like(tannotations, dtype=int) + int(tlabels.shape[1]))
 
-        report_func[1](tlabels.cpu().numpy().squeeze(), tpredict, unpacked_lengths, tannotations)
-        p_bar.advance(t_task, advance=1)
+            report_func[1](tlabels.cpu().numpy().squeeze(), tpredict, unpacked_lengths, tannotations)
+            p_bar.advance(t_task, advance=1)
 
-report_func[0](output_path, "Test")
+    report_func[0](output_path, "Test")
+else:
+    print(f"HMM model already trained and evaluated: {join(output_path, 'Test-OverallClassificationStats.csv')}")
+
+def train_hmm(dataset, train_indices, validate_indices, fields, collate_func, p_bar, fold_idx=None, lpocv_queue=None):
+    try:
+        print(f"{f'  {fold_idx} | ' if fold_idx is not None else ''}Estimating HMM parameters")
+        initial_distribution, normalised_transition_matrix, means, covariances = estimate_supervised_hmm_params(
+            DataLoader(dataset, 1, sampler=SubsetRandomSampler(train_indices), collate_fn=collate_func), output_weights, state_count=POINTING_STATES, feature_count=len(input_features), transition_matrix = transition_matrix, t_bar=p_bar
+        )
+        print(f"{f'  {fold_idx} | ' if fold_idx is not None else ''}Creating HMM from parameters")
+        hmm_model = make_hmm_from_supervised(
+            initial_distribution, normalised_transition_matrix, means, covariances
+        )
+        if fold_idx is not None:
+            lpocv_queue.put((fold_idx, validate_indices, hmm_model))
+        else:
+            return hmm_model
+    except Exception as ex:
+        if fold_idx is not None:
+            lpocv_queue.put((fold_idx, None, ex))
+        else:
+            return None
+
+lpocv_queue = Queue()
+lpocv_fold_count = 3
+with Progress(transient=True) as p_bar:
+    cv_folds = train_dataset.nested_leavepout_split(
+        lpocv_fold_count, 
+        lambda a: a[PointingDatasetBuilder.DATASET_ID],
+        lambda a: a[PointingDatasetBuilder.PARTICIPANT],
+        p_bar=p_bar
+    )
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        futures = [
+            executor.submit(train_hmm, train_dataset, train_indices, validate_indices, fields, collate_func, p_bar, fold_idx, lpocv_queue)
+            for fold_idx, (train_indices, validate_indices, fields) in enumerate(cv_folds)
+        ]
+        for future in as_completed(futures):
+            while not lpocv_queue.empty():
+                fold_idx, validate_indices, hmm_model = lpocv_queue.get()
+                if validate_indices is None:
+                    print(f"LPOCV Fold {fold_idx} could not be performed:\n{''.join(traceback.format_exception(hmm_model))}")
+                else:
+                    print("Testing model")
+                    test_loader = DataLoader(train_dataset, 1, sampler=SubsetRandomSampler(validate_indices), collate_fn=collate_func)
+                    # save_model(model_output_path, initial_distribution, normalised_transition_matrix, means, covariances)
+                    for of, of_size, _ in output_feature_list:
+                        cm = {
+                            "OVERALL": {
+                                "ACTUAL": [],
+                                "PREDICTION": []
+                            },
+                            "HIPFIRE": {
+                                "ACTUAL": [],
+                                "PREDICTION": []
+                            },
+                            "PROXIMAL": {
+                                "ACTUAL": [],
+                                "PREDICTION": []
+                            },
+                            "OUTSTRETCHED": {
+                                "ACTUAL": [],
+                                "PREDICTION": []
+                            },
+                            "NOT POINTING": {
+                                "ACTUAL": [],
+                                "PREDICTION": []
+                            }
+                        }
+                        confusion_matrix_list.append((of, of_size, cm, get_groups))
+                    confusion_matrix_list = confusion_matrix_list[0]
+                    report_func = (
+                        lambda plot_dir, idx, cm=confusion_matrix_list: plot_phase_confusion_matrix(plot_dir, idx, cm),
+                        lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix_list: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
+                    )
+                    t_task = p_bar.add_task(f"  {fold_idx} | Evaluating Model on Testing Data.", total=len(test_loader))
+
+                    for i, tdata in enumerate(test_loader):
+                        tinputs, tlabels, tseq_lengths, tannotations, dropped = tdata
+                        logprob, tpredict = viterbi_decode(hmm_model, tinputs.cpu().numpy().squeeze(axis=0))
+                        unpacked_lengths = tseq_lengths.cpu().numpy() if tseq_lengths is not None else (np.zeros_like(tannotations, dtype=int) + int(tlabels.shape[1]))
+
+                        report_func[1](tlabels.cpu().numpy().squeeze(), tpredict, unpacked_lengths, tannotations)
+                        p_bar.advance(t_task, advance=1)
+                    report_func[0](output_path, f"LPOCV_{fold_idx}-Test")
         
 
 # # batch_size = len(test_indices) // 50
