@@ -1,7 +1,7 @@
 from pathlib import Path
 import sys
 from os.path import isfile, join, realpath, dirname, isdir
-from os import mkdir
+from os import mkdir, listdir
 script_root = dirname(dirname(dirname(realpath(__file__))))
 sys.path.insert(1, script_root)
 
@@ -18,9 +18,11 @@ import matplotlib.pyplot as plt
 from torch.utils.data import DataLoader, SubsetRandomSampler
 from sklearn.ensemble import AdaBoostClassifier, GradientBoostingClassifier, RandomForestClassifier
 from sklearn.model_selection import cross_val_score
-from sklearn.metrics import ConfusionMatrixDisplay, precision_recall_fscore_support
+from sklearn.metrics import ConfusionMatrixDisplay, precision_recall_fscore_support, balanced_accuracy_score
 import matplotlib.pyplot as plt
 import matplotlib as mpl
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from queue import Queue
 
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 from ml.common.core_model_training import load_input_features, load_output_features, pad_tailing, fill_nan
@@ -200,7 +202,7 @@ def build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotati
             output_matrix[g]["ACTUAL"].extend(sequence_labels)
             output_matrix[g]["PREDICTION"].extend(sequence_output)
 
-def plot_phase_confusion_matrix(plot_dir, idx, plots):
+def plot_phase_confusion_matrix(plot_dir, idx, plots, lpocv_average=False):
     # reset
     if plot_dir is None:
         name, class_size, output_matrix, _ = plots
@@ -214,77 +216,115 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots):
 
     cmap = 'bone'
     norm = mpl.colors.Normalize(vmin=0., vmax=1.)
-    overall_stats = ["Class,Behaviour,Precision,Recall,MacroF1-Score"]
+    overall_stats_labels = ["Class","Behaviour","Accuracy","Precision","Recall","MacroF1-Score"]
+    overall_stats = []
     (name, class_size, output_matrix, _) = plots
     fig, axes = plt.subplots(ncols=len(output_matrix), nrows=1, figsize=(16,9), sharex=True, sharey=True)
     fig.suptitle("Phase Confusion Matrices")
     class_labels = ["NULL", "LEFT_START", "LEFT_HOLD", "RIGHT_START", "RIGHT_HOLD"]
-    match class_size:
-        case 1:
-            class_labels = ["NULL", "POINTING"]
-        case 3 if "POINTING_PHASE_NUMERIC" in name:
-            class_labels = ["NULL", "START", "HOLD"]
-        case 3 if not "POINTING_PHASE_NUMERIC" in name:
-            class_labels = ["NULL", "LEFT_POINTING", "RIGHT_POINTING"]
-        case 5:
-            class_labels = ["NULL", "LEFT_START", "LEFT_HOLD", "RIGHT_START", "RIGHT_HOLD"]
-    for j, k in enumerate(output_matrix.keys()):
-        if type(axes) is np.ndarray:
-            if len(axes.shape) == 1:
-                ax = axes[j]
+    for i, (name, class_size, output_matrix, trial_level_metrics, _) in enumerate(plots):
+        match class_size:
+            case 1:
+                class_labels = ["NULL", "POINTING"]
+            case 3 if "POINTING_PHASE_NUMERIC" in name:
+                class_labels = ["NULL", "START", "HOLD"]
+            case 3 if not "POINTING_PHASE_NUMERIC" in name:
+                class_labels = ["NULL", "LEFT_POINTING", "RIGHT_POINTING"]
+            case 5:
+                class_labels = ["NULL", "LEFT_START", "LEFT_HOLD", "RIGHT_START", "RIGHT_HOLD"]
+        output_stats = []
+        for j, k in enumerate(output_matrix.keys()):
+            if type(axes) is np.ndarray:
+                if len(axes.shape) == 1:
+                    ax = axes[j]
+                else:
+                    ax = axes[0, j]
+                ax.set_title(k)
+            else: 
+                ax = axes
+                ax.set_title("Overall")
+
+            predictions_present = len(output_matrix[k]["ACTUAL"]) > 0 and len(output_matrix[k]["PREDICTION"]) > 0
+            if predictions_present:
+                print(class_labels, [i for i in range(len(class_labels))])
+                conf_mat = ConfusionMatrixDisplay.from_predictions(
+                    output_matrix[k]["ACTUAL"], 
+                    output_matrix[k]["PREDICTION"],
+                    labels=[i for i in range(len(class_labels))],
+                    display_labels=class_labels,
+                    values_format=".2f",
+                    normalize="true",
+                    colorbar=False,
+                    cmap=cmap,
+                    xticks_rotation="vertical",
+                    im_kw={'cmap': cmap, 'norm': norm}
+                )
+                accuracy = balanced_accuracy_score(output_matrix[k]["ACTUAL"], output_matrix[k]["PREDICTION"])
+                conf_mat.plot(ax=ax, colorbar=False, cmap=cmap, im_kw={'cmap': cmap, 'norm': norm}, xticks_rotation='vertical')
+                prec, recall, fscore, _ = precision_recall_fscore_support(
+                    output_matrix[k]["ACTUAL"], 
+                    output_matrix[k]["PREDICTION"], 
+                    labels=[i for i in range(len(class_labels))], 
+                    average='macro'
+                )
+                output_stats.append({
+                    overall_stats_labels[0]: name,
+                    overall_stats_labels[1]: k,
+                    overall_stats_labels[2]: accuracy,
+                    overall_stats_labels[3]: prec,
+                    overall_stats_labels[4]: recall,
+                    overall_stats_labels[5]: fscore
+                })
             else:
-                ax = axes[0, j]
-            ax.set_title(k)
-        else: 
-            ax = axes
-            ax.set_title("Overall")
+                # plt.setp(ax, xlim=(0,1.), ylim=(0,1.))
+                # ax.set_aspect(aspect='equal', anchor='C', adjustable='box')
+                ax.text(0.5, 0.5, "N/A")
 
-        predictions_present = len(output_matrix[k]["ACTUAL"]) > 0 and len(output_matrix[k]["PREDICTION"]) > 0
-        if predictions_present:
-            print(class_labels, [i for i in range(len(class_labels))])
-            conf_mat = ConfusionMatrixDisplay.from_predictions(
-                output_matrix[k]["ACTUAL"], 
-                output_matrix[k]["PREDICTION"],
-                labels=[i for i in range(len(class_labels))],
-                display_labels=class_labels,
-                values_format=".2f",
-                normalize="true",
-                colorbar=False,
-                cmap=cmap,
-                xticks_rotation="vertical",
-                im_kw={'cmap': cmap, 'norm': norm}
-            )
-            conf_mat.plot(ax=ax, colorbar=False, cmap=cmap, im_kw={'cmap': cmap, 'norm': norm}, xticks_rotation='vertical')
-            prec, recall, fscore, _ = precision_recall_fscore_support(
-                output_matrix[k]["ACTUAL"], 
-                output_matrix[k]["PREDICTION"], 
-                labels=[i for i in range(len(class_labels))], 
-                average='macro'
-            )
-            overall_stats.append(f"{name},{k},{prec},{recall},{fscore}")
-        else:
-            # plt.setp(ax, xlim=(0,1.), ylim=(0,1.))
-            # ax.set_aspect(aspect='equal', anchor='C', adjustable='box')
-            ax.text(0.5, 0.5, "N/A")
+                ax.set_xlabel("Predicted Label")
+                # ax.set_ylabel("True Label")
 
-            ax.set_xlabel("Predicted Label")
-            # ax.set_ylabel("True Label")
+                ax.get_xaxis().set_ticks([])
+                ax.get_yaxis().set_ticks([])
 
-            ax.get_xaxis().set_ticks([])
-            ax.get_yaxis().set_ticks([])
-
-        if j == 0:
-            ax.set_ylabel(f"{name} - {ax.get_ylabel()}")
-        # ax.get_images()[0].set_clim(0, 1)
+            if j == 0:
+                ax.set_ylabel(f"{name} - {ax.get_ylabel()}")
+            # ax.get_images()[0].set_clim(0, 1)
+        output_stats = pd.DataFrame(output_stats, columns=overall_stats_labels)
+        if lpocv_average:
+            output_stats_values = output_stats.loc[:, overall_stats_labels[2:]].mean(axis=0, numeric_only=True).values
+            output_stats = pd.DataFrame({
+                overall_stats_labels[0]: name,
+                overall_stats_labels[1]: "LPOCV_MEAN",
+                overall_stats_labels[2]: output_stats_values[0],
+                overall_stats_labels[3]: output_stats_values[1],
+                overall_stats_labels[4]: output_stats_values[2],
+                overall_stats_labels[5]: output_stats_values[3]
+            }[[name, "LPOCV_MEAN", *output_stats]], columns=overall_stats_labels)
+        overall_stats.append(output_stats)
 
     fig.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, cax=None, orientation='vertical', location='right', fraction=.1)
 
     # Log Stats
+    overall_stats = overall_stats[0] if len(overall_stats) < 2 else pd.concat(overall_stats, axis=0, ignore_index=True)
+    overall_stats.to_csv(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), index=False)
     with open(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), 'w') as overall_err_stats_file:
         overall_err_stats_file.write("\n".join(overall_stats))
 
     fig.savefig(join(plot_dir, f"{idx}-ConfusionMatrix.png"))
     plt.close(fig)
+
+def get_groups(a):
+    groups = ["OVERALL"]
+    match a.get(PointingDatasetBuilder.BEHAVIOUR_INFO, [None, "NOT POINTING"])[1]:
+        case "HIPFIRE" | "HIP-FIRE":
+            groups.append("HIPFIRE")
+        case "PROXIMAL":
+            groups.append("PROXIMAL")
+        case "OUTSTRETCHED":
+            groups.append("OUTSTRETCHED")
+        case _:
+            groups.append("NOT POINTING")
+    return groups
     
 ## Program Start
 data_cache = OrderedDict()
@@ -351,166 +391,277 @@ window_size = 100 // sample_rate
 predicted_frames = 1
 expected_trial_length = 450
 trials = train_trials | validate_trials
-train_dataset_builder = PointingDatasetBuilder(
-    training_data_dirs, 
-    data_cache,
-    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
-    lambda df, trial_key: get_features(df, input_features, output_features, None, predicted_frames, sample_rate), 
-    predicted_frames, 
-    window_size,
-    cache_limit,
-    overlapping=True,
-    omit_nearby_windows=True,
-    flatten_sequences=True,
-    frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
-    sample_rate=sample_rate,
-    trials=train_trials
-)
-# collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, window_size, predicted_frames, True)
+lpocv_fold_count = 3
 
-print("Preparing Dataset")
-train_dataset = None
-with Progress() as p_bar: 
-    train_dataset, train_dataset_breakdown, __ignore = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
-    # dataset_breakdown_ppstr = json.dumps(train_dataset_breakdown, indent=1)
-    print(f"Training Dataset breakdown:\n{train_dataset_breakdown}")
+lpocv_metrics = [f for f in listdir(metrics_output_path) if isfile(f) and "LPOCV" in f]
+if len(lpocv_metrics) < 1:
+    def process_lpocv(fold_idx, dataset, train_indices, validate_indices, input_features, window_size, lpocv_queue, p_bar):
+        try:
+            # split dataset 80:20, to get train - test subsets
+            # Additionally, stratify the data so that the same ratio of hand pointing behaviours are seen
+            print(f"{fold_idx} - Splitting into subsets")
+            train_sample_count = train_indices.shape[0]
+            print(f"{fold_idx} - dataset found {train_sample_count} windows")
 
-if train_dataset is None:
-    print("Unable to successfully load the dataset")
-    exit(1)
+            # Unable to pass generator, or partially train, must provide the full set of data...
+            print(f"{fold_idx} - Fetching subsets")
+            train_subset_x = np.zeros((train_sample_count, len(input_features) * window_size))
+            train_subset_y = np.zeros(train_sample_count)
 
-# split dataset 80:20, to get train - test subsets
-# Additionally, stratify the data so that the same ratio of hand pointing behaviours are seen
-print("Splitting into subsets")
-train_sample_count = len(train_dataset)
-print(f"dataset found {train_sample_count} windows")
+            c_task = p_bar.add_task(f"{fold_idx} - Building training input and output matrices: ", total=train_sample_count)
+            for i in train_indices:
+                x, y, size, meta = dataset[i]
+                print(f"{fold_idx} - processing {i}, {x.shape}, {y.shape}")
+                train_subset_x[i, :] = x[:,...]
+                train_subset_y[i] = y[0]
+                p_bar.advance(c_task, 1)
+            p_bar.remove(c_task)
+            
+            ab_classifier_model = AdaBoostClassifier()
+            print(f"{fold_idx} - Training AdaBoost Classifier")
+            ab_classifier_model = ab_classifier_model.fit(train_subset_x, train_subset_y)
+            
+            del train_subset_x
+            del train_subset_y
+            lpocv_queue.put((fold_idx, validate_indices, ab_classifier_model))
+        except Exception as ex:
+            lpocv_queue.put((fold_idx, None, ex))
+        
+    lpocv_dataset_builder = PointingDatasetBuilder(
+        training_data_dirs, 
+        data_cache,
+        lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
+        lambda df, trial_key: get_features(df, input_features, output_features, None, predicted_frames, sample_rate), 
+        predicted_frames, 
+        window_size,
+        cache_limit,
+        overlapping=True,
+        omit_nearby_windows=True,
+        flatten_sequences=True,
+        frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
+        sample_rate=sample_rate,
+        trials=trials
+    )
 
-# Unable to pass generator, or partially train, must provide the full set of data...
-print("Fetching subsets")
-train_subset_x = np.zeros((train_sample_count, len(input_features) * window_size))
-train_subset_y = np.zeros(train_sample_count)
+    lpocv_dataset = None
+    with Progress() as p_bar: 
+        lpocv_dataset, lpocv_dataset_breakdown, __ignore = lpocv_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+        # dataset_breakdown_ppstr = json.dumps(lpocv_dataset_breakdown, indent=1)
+        print(f"LPOCV Dataset breakdown:\n{lpocv_dataset_breakdown}")
+    lpocv_queue = Queue()
+    with Progress(transient=True) as p_bar:
+        cv_folds = lpocv_dataset.nested_leavepout_split(
+            lpocv_fold_count, 
+            lambda a: a[PointingDatasetBuilder.DATASET_ID],
+            lambda a: a[PointingDatasetBuilder.PARTICIPANT],
+            p_bar=p_bar
+        )
+        confusion_matrix = []
+        for of, of_size, _ in output_feature_list:
+            cm = {
+                f"{i}": {
+                    "ACTUAL": [],
+                    "PREDICTION": []
+                } for i in range(len(cv_folds))
+            }
+            confusion_matrix.append((of, of_size, cm, lambda i: [f"{i}"]))
+        lpocv_plot_func = lambda plot_dir, idx, cm=confusion_matrix: plot_phase_confusion_matrix(plot_dir, idx, cm, lpocv_average=True)
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            futures = [
+                executor.submit(process_lpocv, fold_idx, lpocv_dataset, train_indices, validate_indices, fields, input_features, window_size, lpocv_queue, p_bar)
+                for fold_idx, (train_indices, validate_indices, fields) in enumerate(cv_folds)
+            ]
+            for future in as_completed(futures):
+                while not lpocv_queue.empty():
+                    fold_idx, validate_indices, adt = lpocv_queue.get()
+                    if validate_indices is None:
+                        print(f"LPOCV Fold {fold_idx} could not be performed:\n{''.join(traceback.format_exception(adt))}")
+                    else:
+                        print(f"{fold_idx} - Testing model")
+                        test_sample_count = validate_indices.shape[0]
+                        test_subset_x = np.zeros((test_sample_count, len(input_features) * window_size))
+                        test_subset_y = np.zeros(test_sample_count)
 
-with Progress() as p_bar:
-    c_task = p_bar.add_task(f"Building training input and output matrices: ", total=train_sample_count)
-    for i in range(train_sample_count):
-        x, y, size, meta = train_dataset[i]
-        print(f"processing {i}, {x.shape}, {y.shape}")
-        train_subset_x[i, :] = x[:,...]
-        train_subset_y[i] = y[0]
-        p_bar.advance(c_task, 1)
-print(train_subset_x.shape, train_subset_y.shape)
-    
-# We also want to do 'bag-of-features', generating the mean, stddev, variance, etc, on the window to get more features.
-ab_classifier_model = AdaBoostClassifier()
-print("Training AdaBoost Classifier")
-ab_classifier_model = ab_classifier_model.fit(train_subset_x, train_subset_y)
-del train_subset_x
-data_cache.clear()
-del train_dataset
-del train_subset_y
+                        c_task = p_bar.add_task(f"{fold_idx} - Building testing input and output matrices: ", total=test_sample_count)
+                        for i in validate_indices:
+                            x, y, size, meta = lpocv_dataset[i]
+                            # print(f"processing {i}, {x.shape}, {y.shape}")
+                            test_subset_x[i, :] = x[:,...]
+                            test_subset_y[i] = y[0]
+                            p_bar.advance(c_task, 1)
+                        p_bar.remove(c_task)
 
-test_dataset_builder = PointingDatasetBuilder(
-    training_data_dirs, 
-    data_cache,
-    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
-    lambda df, trial_key: get_features(df, input_features, output_features, None, predicted_frames, sample_rate), 
-    predicted_frames,
-    window_size,
-    cache_limit,
-    overlapping=True,
-    omit_nearby_windows=False,
-    flatten_sequences=True,
-    frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
-    sample_rate=sample_rate,
-    trials=test_trials
-)
-# collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, window_size, predicted_frames, True)
+                        lpocv_build_func = lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix: build_phase_confusion_matrix(labels, predictions, sequence_lengths, fold_idx, cm)
+                        c_task = p_bar.add_task(f"{fold_idx} - Getting adt predictions against Validation", total=None)
+                        y_pred = adt.predict(test_subset_x)
+                        p_bar.reset(c_task, description=f"{fold_idx} - Evaluating predictions", total=validate_indices.shape[0])
+                        for i in validate_indices:
+                            tinputs, tlabels, tseq_lengths, tannotations = lpocv_dataset[i]
+                            lpocv_build_func(tlabels, y_pred[i], tseq_lengths, tannotations)
+                            p_bar.advance(c_task, 1)
+                        p_bar.remove(c_task)
+                        
+                        score = adt.score(test_subset_x, test_subset_y)
+                        print(f"{fold_idx} - Model Accuracy = {score}")
+                        with open(join(metrics_output_path, f"LPOCV_{fold_idx}-Metrics.txt"), 'w') as metrics_file:
+                            metrics_file.write(f"Model Accuracy = {score}\n")
 
-print("Preparing Dataset")
-test_dataset = None
-with Progress() as p_bar: 
-    test_dataset, test_dataset_breakdown, __ignore = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
-    # dataset_breakdown_ppstr = json.dumps(test_dataset_breakdown, indent=1)
-    print(f"Testing Dataset breakdown:\n{test_dataset_breakdown}")
+                        del test_subset_x
+                        del test_subset_y
+        del lpocv_dataset
+else:
+    print(f"Previously performed LPOCV: {lpocv_metrics}")
 
-if test_dataset is None:
-    print("Unable to successfully load the test dataset")
-    exit(1)
-test_sample_count = len(test_dataset)
-print(f"dataset found {test_sample_count} windows")
-test_subset_x = np.zeros((test_sample_count, len(input_features) * window_size))
-test_subset_y = np.zeros(test_sample_count)
+if not isfile(join(metrics_output_path, "Test-OverallClassificationStats.csv")):
+    train_dataset_builder = PointingDatasetBuilder(
+        training_data_dirs, 
+        data_cache,
+        lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
+        lambda df, trial_key: get_features(df, input_features, output_features, None, predicted_frames, sample_rate), 
+        predicted_frames, 
+        window_size,
+        cache_limit,
+        overlapping=True,
+        omit_nearby_windows=True,
+        flatten_sequences=True,
+        frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
+        sample_rate=sample_rate,
+        trials=train_trials
+    )
+    # collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, window_size, predicted_frames, True)
 
-with Progress() as p_bar:
-    c_task = p_bar.add_task(f"Building testing input and output matrices: ", total=test_sample_count)
-    for i in range(test_sample_count):
-        x, y, size, meta = test_dataset[i]
-        print(f"processing {i}, {x.shape}, {y.shape}")
-        test_subset_x[i, :] = x[:,...]
-        test_subset_y[i] = y[0]
-        p_bar.advance(c_task, 1)
+    print("Preparing Dataset")
+    train_dataset = None
+    with Progress() as p_bar: 
+        train_dataset, train_dataset_breakdown, __ignore = train_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+        # dataset_breakdown_ppstr = json.dumps(train_dataset_breakdown, indent=1)
+        print(f"Training Dataset breakdown:\n{train_dataset_breakdown}")
 
-print(test_subset_x.shape, test_subset_y.shape)
-score = ab_classifier_model.score(test_subset_x, test_subset_y)
-print(f"Model Accuracy = {score}")
+    if train_dataset is None:
+        print("Unable to successfully load the dataset")
+        exit(1)
 
-def get_groups(a):
-    groups = ["OVERALL"]
-    match a.get(PointingDatasetBuilder.BEHAVIOUR_INFO, [None, "NOT POINTING"])[1]:
-        case "HIPFIRE" | "HIP-FIRE":
-            groups.append("HIPFIRE")
-        case "PROXIMAL":
-            groups.append("PROXIMAL")
-        case "OUTSTRETCHED":
-            groups.append("OUTSTRETCHED")
-        case _:
-            groups.append("NOT POINTING")
-    return groups
+    # split dataset 80:20, to get train - test subsets
+    # Additionally, stratify the data so that the same ratio of hand pointing behaviours are seen
+    print("Splitting into subsets")
+    train_sample_count = len(train_dataset)
+    print(f"dataset found {train_sample_count} windows")
 
-confusion_matrix_list = []
-for of, of_size, _ in output_feature_list:
-    cm = {
-        "OVERALL": {
-            "ACTUAL": [],
-            "PREDICTION": []
-        },
-        "HIPFIRE": {
-            "ACTUAL": [],
-            "PREDICTION": []
-        },
-        "PROXIMAL": {
-            "ACTUAL": [],
-            "PREDICTION": []
-        },
-        "OUTSTRETCHED": {
-            "ACTUAL": [],
-            "PREDICTION": []
-        },
-        "NOT POINTING": {
-            "ACTUAL": [],
-            "PREDICTION": []
+    # Unable to pass generator, or partially train, must provide the full set of data...
+    print("Fetching subsets")
+    train_subset_x = np.zeros((train_sample_count, len(input_features) * window_size))
+    train_subset_y = np.zeros(train_sample_count)
+
+    with Progress() as p_bar:
+        c_task = p_bar.add_task(f"Building training input and output matrices: ", total=train_sample_count)
+        for i in range(train_sample_count):
+            x, y, size, meta = train_dataset[i]
+            print(f"processing {i}, {x.shape}, {y.shape}")
+            train_subset_x[i, :] = x[:,...]
+            train_subset_y[i] = y[0]
+            p_bar.advance(c_task, 1)
+    print(train_subset_x.shape, train_subset_y.shape)
+        
+    # We also want to do 'bag-of-features', generating the mean, stddev, variance, etc, on the window to get more features.
+    ab_classifier_model = AdaBoostClassifier()
+    print("Training AdaBoost Classifier")
+    ab_classifier_model = ab_classifier_model.fit(train_subset_x, train_subset_y)
+    data_cache.clear()
+    del train_dataset
+    del train_subset_x
+    del train_subset_y
+
+    test_dataset_builder = PointingDatasetBuilder(
+        training_data_dirs, 
+        data_cache,
+        lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
+        lambda df, trial_key: get_features(df, input_features, output_features, None, predicted_frames, sample_rate), 
+        predicted_frames,
+        window_size,
+        cache_limit,
+        overlapping=True,
+        omit_nearby_windows=False,
+        flatten_sequences=True,
+        frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
+        sample_rate=sample_rate,
+        trials=test_trials
+    )
+    # collate_func = lambda data_tuple: PointingDataset.collate(data_tuple, expected_trial_length//sample_rate, window_size, predicted_frames, True)
+
+    print("Preparing Dataset")
+    test_dataset = None
+    with Progress() as p_bar: 
+        test_dataset, test_dataset_breakdown, __ignore = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+        # dataset_breakdown_ppstr = json.dumps(test_dataset_breakdown, indent=1)
+        print(f"Testing Dataset breakdown:\n{test_dataset_breakdown}")
+
+    if test_dataset is None:
+        print("Unable to successfully load the test dataset")
+        exit(1)
+    test_sample_count = len(test_dataset)
+    print(f"dataset found {test_sample_count} windows")
+    test_subset_x = np.zeros((test_sample_count, len(input_features) * window_size))
+    test_subset_y = np.zeros(test_sample_count)
+
+    with Progress() as p_bar:
+        c_task = p_bar.add_task(f"Building testing input and output matrices: ", total=test_sample_count)
+        for i in range(test_sample_count):
+            x, y, size, meta = test_dataset[i]
+            print(f"processing {i}, {x.shape}, {y.shape}")
+            test_subset_x[i, :] = x[:,...]
+            test_subset_y[i] = y[0]
+            p_bar.advance(c_task, 1)
+
+    print(test_subset_x.shape, test_subset_y.shape)
+    score = ab_classifier_model.score(test_subset_x, test_subset_y)
+    print(f"Model Accuracy = {score}")
+
+    confusion_matrix_list = []
+    for of, of_size, _ in output_feature_list:
+        cm = {
+            "OVERALL": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "HIPFIRE": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "PROXIMAL": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "OUTSTRETCHED": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "NOT POINTING": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            }
         }
-    }
-    confusion_matrix_list.append((of, of_size, cm, get_groups))
-confusion_matrix_list = confusion_matrix_list[0]
-report_func = (
-    lambda plot_dir, idx, cm=confusion_matrix_list: plot_phase_confusion_matrix(plot_dir, idx, cm),
-    lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix_list: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
-)
+        confusion_matrix_list.append((of, of_size, cm, get_groups))
+    confusion_matrix_list = confusion_matrix_list[0]
+    report_func = (
+        lambda plot_dir, idx, cm=confusion_matrix_list: plot_phase_confusion_matrix(plot_dir, idx, cm),
+        lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix_list: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
+    )
 
-# y_true = np.zeroslike(test_subset_y)
-y_pred = ab_classifier_model.predict(test_subset_x)
-for i in range(y_pred.shape[0]):
-    tinputs, tlabels, tseq_lengths, tannotations = test_dataset[i]
-    report_func[1](tlabels, y_pred[i], tseq_lengths, tannotations)
+    # y_true = np.zeroslike(test_subset_y)
+    y_pred = ab_classifier_model.predict(test_subset_x)
+    for i in range(y_pred.shape[0]):
+        tinputs, tlabels, tseq_lengths, tannotations = test_dataset[i]
+        report_func[1](tlabels, y_pred[i], tseq_lengths, tannotations)
 
-report_func[0](metrics_output_path, "TestConfusion")
+    report_func[0](metrics_output_path, "TestConfusion")
 
-with open(f'{metrics_output_path}_Metrics.txt', 'w') as metrics_file:
-    metrics_file.write(f"Model Accuracy = {score}\n")
+    with open(f'{metrics_output_path}_Metrics.txt', 'w') as metrics_file:
+        metrics_file.write(f"Model Accuracy = {score}\n")
 
-# save
-joblib.dump(ab_classifier_model, model_output_path) 
+    # save
+    joblib.dump(ab_classifier_model, model_output_path) 
+else:
+    print(f"Skipping as already trained and tested: {join(metrics_output_path, 'Test-OverallClassificationStats.csv')}")
 
 # load
 # clf2 = joblib.load(model_output_path)

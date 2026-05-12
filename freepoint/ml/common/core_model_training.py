@@ -895,7 +895,7 @@ def train_one_epoch(epoch_index, training_loader: DataLoader, optimizer, model, 
     length = len(training_loader)
     print(f"    | {fold_str} Batches within epoch: {length}")
     loss_output_frequency = 100
-    c_task = None if p_bar is None else p_bar.add_task(f"    | Training Epoch {epoch_index+1}", total=length)
+    c_task = None if p_bar is None else p_bar.add_task(f"    | {fold_str}Training Epoch {epoch_index+1}", total=length)
     # print(training_loader.dataset[0][0].dtype, training_loader.dataset[0][1].dtype)
     for i, data in enumerate(training_loader):
         # Each 'data' return is a tuple of batched input features, labels, sequence lengths (if padded), and annotations
