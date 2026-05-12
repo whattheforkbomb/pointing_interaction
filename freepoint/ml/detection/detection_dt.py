@@ -655,7 +655,7 @@ if not isfile(join(metrics_output_path, "Test-OverallClassificationStats.csv")):
 
     report_func[0](metrics_output_path, "TestConfusion")
 
-    with open(f'{metrics_output_path}_Metrics.txt', 'w') as metrics_file:
+    with open(join(metrics_output_path, "Metrics.txt"), 'w') as metrics_file:
         metrics_file.write(f"Model Accuracy = {score}\n")
 
     # save
