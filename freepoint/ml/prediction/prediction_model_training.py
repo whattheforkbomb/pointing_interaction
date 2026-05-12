@@ -85,7 +85,7 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
 
     # TODO adjust logic for non temporal models (no batches)
 
-    batched_loss = torch.zeros((len(annotations), len(output_class_sizes)), dtype=float)
+    batched_loss = torch.zeros_like(labels, dtype=float)
     # print(f"batch loss shape: {batched_loss.shape}")
     for i, class_size in enumerate(output_class_sizes):
         output_end = output_start+class_size
@@ -108,8 +108,8 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
                 case _: # HipFire might be spelt different ways...
                     loss_weight = 1.55999
 
-            j_loss = i_loss[batch_start_idx:batch_end_idx].sum()*loss_weight
-            batched_loss[j, i] = j_loss
+            j_loss = i_loss[batch_start_idx:batch_end_idx]*loss_weight
+            batched_loss[batch_start_idx:batch_end_idx, i] = j_loss
             batch_start_idx = batch_end_idx
         
         if reporting_func is not None:
@@ -119,7 +119,7 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         output_start = output_end
 
     # sum frames within each batch, then get the median, to reduce the impact of significant outliers.
-    total_loss = batched_loss.sum(dim=1).median()
+    total_loss = batched_loss.sum(dim=1).mean()
 
     # If the reporting function is given, call it with the label, prediction, and annotations (should be already unbatched)
     if reporting_func is not None:

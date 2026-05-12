@@ -546,7 +546,7 @@ def negative_log_likelihood_loss(predictions, labels, max_sigma=10):
     # ensure std.dev is > 0
     sigma = F.softplus(sigma) + 1e-5
     # ensure not 0 (or too close to 0)
-    sigma = torch.clamp(sigma, min=1e-6, max=max_sigma)
+    sigma = torch.clamp(sigma, max=max_sigma)
     
     normals = torch.distributions.Normal(mean, sigma)
     return -normals.log_prob(labels)

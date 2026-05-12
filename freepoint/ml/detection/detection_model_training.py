@@ -655,8 +655,15 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots, lpocv_average=False):
             # ax.get_images()[0].set_clim(0, 1)
         output_stats = pd.DataFrame(output_stats, columns=overall_stats_labels)
         if lpocv_average:
-            output_stats = output_stats.loc[:, overall_stats_labels[2:]].mean(axis=0, numeric_only=True).values.tolist()
-            output_stats = pd.DataFrame([[name, "LPOCV_MEAN", *output_stats]], columns=overall_stats_labels)
+            output_stats_values = output_stats.loc[:, overall_stats_labels[2:]].mean(axis=0, numeric_only=True).values
+            output_stats = pd.DataFrame({
+                overall_stats_labels[0]: name,
+                overall_stats_labels[1]: "LPOCV_MEAN",
+                overall_stats_labels[2]: output_stats_values[0],
+                overall_stats_labels[3]: output_stats_values[1],
+                overall_stats_labels[4]: output_stats_values[2],
+                overall_stats_labels[5]: output_stats_values[3]
+            }[[name, "LPOCV_MEAN", *output_stats]], columns=overall_stats_labels)
         overall_stats.append(output_stats)
 
     fig.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, cax=None, orientation='vertical', location='right', fraction=.1)
