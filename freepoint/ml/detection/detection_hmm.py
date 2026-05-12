@@ -518,6 +518,7 @@ parser.add_argument("-o", "--output_features",          type=Path, nargs="?",   
 parser.add_argument("-e", "--export_dir",               type=Path, nargs="?",   help="Path to directory to save checkpoints",           default=None)
 parser.add_argument("-1", "--one_handed",               default=False, action='store_const', const=True, help="Restrict data to just one handed")
 parser.add_argument("-c", "--cache_limit",              type=int,               help="Size of cache for trial data.",                   default=6000)
+parser.add_argument("--checkpoint",                     type=Path, nargs="?",   help="Paths to files containing input features",        default=None)
 # parser.add_argument("-r", "--resample",                 type=int,  nargs="?",   help="Factor with which to downsample data.",           default=None)
 args = parser.parse_args()
 
@@ -618,105 +619,6 @@ if train_dataset is None:
     print("Unable to successfully load the dataset")
     exit(1)
 
-print("Estimating HMM parameters")
-with Progress(transient=True) as p_bar:
-    initial_distribution, normalised_transition_matrix, means, covariances = estimate_supervised_hmm_params(
-        DataLoader(train_dataset, 1, collate_fn=collate_func), output_weights, state_count=POINTING_STATES, feature_count=len(input_features), transition_matrix = transition_matrix, t_bar=p_bar
-    )
-
-print("Creating HMM from parameters")
-hmm_model = make_hmm_from_supervised(
-    initial_distribution, normalised_transition_matrix, means, covariances
-)
-
-save_model(model_output_path, initial_distribution, normalised_transition_matrix, means, covariances)
-
-print("Testing model")
-test_dataset_builder = PointingDatasetBuilder(
-    training_data_dirs, 
-    data_cache,
-    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, OUTPUT_FEATURES, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
-    lambda df, trial_key: get_features(df, input_features, OUTPUT_FEATURES, window_size, -1, sample_rate), 
-    -1, 
-    window_size,
-    cache_limit,
-    frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
-    sample_rate=sample_rate,
-    trials=test_trials
-)
-
-test_dataset = None
-with Progress() as p_bar: 
-    test_dataset, test_dataset_breakdown, __ignore = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
-    # dataset_breakdown_ppstr = json.dumps(test_dataset_breakdown, indent=1)
-    print(f"Testing Dataset breakdown:\n{test_dataset_breakdown}")
-if test_dataset is None:
-    print("Unable to successfully load the dataset")
-    exit(1)
-
-confusion_matrix_list = []
-    
-def get_groups(a):
-    groups = ["OVERALL"]
-    match a.get(PointingDatasetBuilder.BEHAVIOUR_INFO, [None, "NOT POINTING"])[1]:
-        case "HIPFIRE" | "HIP-FIRE":
-            groups.append("HIPFIRE")
-        case "PROXIMAL":
-            groups.append("PROXIMAL")
-        case "OUTSTRETCHED":
-            groups.append("OUTSTRETCHED")
-        case _:
-            groups.append("NOT POINTING")
-    return groups
-
-if not isfile(join(output_path, "Test-OverallClassificationStats.csv")):
-    for of, of_size, _ in output_feature_list:
-        cm = {
-            "OVERALL": {
-                "ACTUAL": [],
-                "PREDICTION": []
-            },
-            "HIPFIRE": {
-                "ACTUAL": [],
-                "PREDICTION": []
-            },
-            "PROXIMAL": {
-                "ACTUAL": [],
-                "PREDICTION": []
-            },
-            "OUTSTRETCHED": {
-                "ACTUAL": [],
-                "PREDICTION": []
-            },
-            "NOT POINTING": {
-                "ACTUAL": [],
-                "PREDICTION": []
-            }
-        }
-        confusion_matrix_list.append((of, of_size, cm, get_groups))
-    confusion_matrix_list = confusion_matrix_list[0]
-
-    report_func = (
-        lambda plot_dir, idx, cm=confusion_matrix_list: plot_phase_confusion_matrix(plot_dir, idx, cm),
-        lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix_list: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
-    )
-
-    test_loader = DataLoader(test_dataset, 1, collate_fn=collate_func)
-    with Progress() as p_bar:
-        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
-
-        for i, tdata in enumerate(test_loader):
-            tinputs, tlabels, tseq_lengths, tannotations, dropped = tdata
-            logprob, tpredict = viterbi_decode(hmm_model, tinputs.cpu().numpy().squeeze(axis=0))
-            unpacked_lengths = tseq_lengths.cpu().numpy() if tseq_lengths is not None else (np.zeros_like(tannotations, dtype=int) + int(tlabels.shape[1]))
-
-            report_func[1](tlabels.cpu().numpy().squeeze(), tpredict, unpacked_lengths, tannotations)
-            p_bar.advance(t_task, advance=1)
-
-    report_func[0](output_path, "Test")
-else:
-    print(f"HMM model already trained and evaluated: {join(output_path, 'Test-OverallClassificationStats.csv')}")
-
 def train_hmm(dataset, train_indices, validate_indices, fields, collate_func, p_bar, fold_idx=None, lpocv_queue=None):
     try:
         print(f"{f'  {fold_idx} | ' if fold_idx is not None else ''}Estimating HMM parameters")
@@ -737,8 +639,22 @@ def train_hmm(dataset, train_indices, validate_indices, fields, collate_func, p_
         else:
             return None
 
+def get_groups(a):
+    groups = ["OVERALL"]
+    match a.get(PointingDatasetBuilder.BEHAVIOUR_INFO, [None, "NOT POINTING"])[1]:
+        case "HIPFIRE" | "HIP-FIRE":
+            groups.append("HIPFIRE")
+        case "PROXIMAL":
+            groups.append("PROXIMAL")
+        case "OUTSTRETCHED":
+            groups.append("OUTSTRETCHED")
+        case _:
+            groups.append("NOT POINTING")
+    return groups
+
 lpocv_queue = Queue()
 lpocv_fold_count = 3
+confusion_matrix_list = []
 with Progress(transient=True) as p_bar:
     cv_folds = train_dataset.nested_leavepout_split(
         lpocv_fold_count, 
@@ -799,6 +715,91 @@ with Progress(transient=True) as p_bar:
                         report_func[1](tlabels.cpu().numpy().squeeze(), tpredict, unpacked_lengths, tannotations)
                         p_bar.advance(t_task, advance=1)
                     report_func[0](output_path, f"LPOCV_{fold_idx}-Test")
+
+print("Estimating HMM parameters")
+with Progress(transient=True) as p_bar:
+    initial_distribution, normalised_transition_matrix, means, covariances = estimate_supervised_hmm_params(
+        DataLoader(train_dataset, 1, collate_fn=collate_func), output_weights, state_count=POINTING_STATES, feature_count=len(input_features), transition_matrix = transition_matrix, t_bar=p_bar
+    )
+
+print("Creating HMM from parameters")
+hmm_model = make_hmm_from_supervised(
+    initial_distribution, normalised_transition_matrix, means, covariances
+)
+
+save_model(model_output_path, initial_distribution, normalised_transition_matrix, means, covariances)
+
+print("Testing model")
+test_dataset_builder = PointingDatasetBuilder(
+    training_data_dirs, 
+    data_cache,
+    lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, OUTPUT_FEATURES, expected_trial_length, log=None, phase_frame_indices=phase_frame_indices),
+    lambda df, trial_key: get_features(df, input_features, OUTPUT_FEATURES, window_size, -1, sample_rate), 
+    -1, 
+    window_size,
+    cache_limit,
+    frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
+    sample_rate=sample_rate,
+    trials=test_trials
+)
+
+test_dataset = None
+with Progress() as p_bar: 
+    test_dataset, test_dataset_breakdown, __ignore = test_dataset_builder.build(progress_bar=p_bar, log_file=dataset_builder_logfile)
+    # dataset_breakdown_ppstr = json.dumps(test_dataset_breakdown, indent=1)
+    print(f"Testing Dataset breakdown:\n{test_dataset_breakdown}")
+if test_dataset is None:
+    print("Unable to successfully load the dataset")
+    exit(1)
+
+confusion_matrix_list = []
+if not isfile(join(output_path, "Test-OverallClassificationStats.csv")):
+    for of, of_size, _ in output_feature_list:
+        cm = {
+            "OVERALL": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "HIPFIRE": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "PROXIMAL": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "OUTSTRETCHED": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            },
+            "NOT POINTING": {
+                "ACTUAL": [],
+                "PREDICTION": []
+            }
+        }
+        confusion_matrix_list.append((of, of_size, cm, get_groups))
+    confusion_matrix_list = confusion_matrix_list[0]
+
+    report_func = (
+        lambda plot_dir, idx, cm=confusion_matrix_list: plot_phase_confusion_matrix(plot_dir, idx, cm),
+        lambda labels, predictions, sequence_lengths, annotations, cm=confusion_matrix_list: build_phase_confusion_matrix(labels, predictions, sequence_lengths, annotations, cm),
+    )
+
+    test_loader = DataLoader(test_dataset, 1, collate_fn=collate_func)
+    with Progress() as p_bar:
+        t_task = p_bar.add_task(f"  | Evaluating Model on Testing Data.", total=len(test_loader))
+
+        for i, tdata in enumerate(test_loader):
+            tinputs, tlabels, tseq_lengths, tannotations, dropped = tdata
+            logprob, tpredict = viterbi_decode(hmm_model, tinputs.cpu().numpy().squeeze(axis=0))
+            unpacked_lengths = tseq_lengths.cpu().numpy() if tseq_lengths is not None else (np.zeros_like(tannotations, dtype=int) + int(tlabels.shape[1]))
+
+            report_func[1](tlabels.cpu().numpy().squeeze(), tpredict, unpacked_lengths, tannotations)
+            p_bar.advance(t_task, advance=1)
+
+    report_func[0](output_path, "Test")
+else:
+    print(f"HMM model already trained and evaluated: {join(output_path, 'Test-OverallClassificationStats.csv')}")
         
 
 # # batch_size = len(test_indices) // 50
