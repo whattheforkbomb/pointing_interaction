@@ -840,10 +840,9 @@ def plot_target_crosshairs(plot_dir, idx, plots):
     plt.close(fig)
 
     # Accuracy By Target
-    target_stats = ["Target,Behaviour,Predicted Mean Yaw,Mean Yaw Error,Standard Deviation Yaw Error,Predicted Mean Pitch,Mean Pitch Error,Standard Deviation Pitch Error"]
+    target_stats = ["Target,Behaviour,Predicted Yaw Error Mean,Predicted Yaw Error Std.Dev.,Predicted Pitch Error Mean,Predicted Pitch Error Std.Dev.,Mean Predicted Target Yaw,Mean Predicted Target Pitch"]
     fig, ax = plt.subplots(figsize=(15,9))
     fig.suptitle("Average Model Accuracy")
-    target_yaws = []
     for t in plots.keys():
         target_pitch = (int(t[0]) * 25) - 25
         target_yaw = (int(t[1]) * 35) - 70
@@ -851,15 +850,18 @@ def plot_target_crosshairs(plot_dir, idx, plots):
         for k in plots[t][0].keys():
             plot_behaviour = len(plots[t][0][k]["YAW"]) > 0
             if plot_behaviour:
-                mean_yaw = np.nanmean(plots[t][0][k]["YAW"])
-                yaw_err_mean = target_yaw + mean_yaw
-                mean_pitch = np.nanmean(plots[t][0][k]["PITCH"])
-                pitch_err_mean = target_pitch + mean_pitch
-                yaw_err_std = np.nanstd(plots[t][0][k]["YAW"])
-                pitch_err_std = np.nanstd(plots[t][0][k]["PITCH"])
-                ax.errorbar(yaw_err_mean, pitch_err_mean, xerr=yaw_err_std, yerr=pitch_err_std, marker="^", capsize=3, label=k, color=behaviour_colours[k])
-                ax.plot([target_yaw, yaw_err_mean], [target_pitch, pitch_err_mean], linestyle='--', color=behaviour_colours[k])
-                target_stats.append(f"{t},{k},{mean_yaw:.4f},{yaw_err_mean:.4f},{yaw_err_std:.4f},{mean_pitch:.4f}{pitch_err_mean:.4f},{pitch_err_std:.4f}")
+                predicted_yaw_err_mean = np.nanmean(plots[t][0][k]["YAW"])
+                predicted_yaw_err_stddev = np.nanstd(plots[t][0][k]["YAW"])
+                predicted_pitch_err_mean = np.nanmean(plots[t][0][k]["PITCH"])
+                predicted_pitch_err_stddev = np.nanstd(plots[t][0][k]["PITCH"])
+
+                mean_predicted_target_yaw = target_yaw + predicted_yaw_err_mean
+                mean_predicted_target_pitch = target_pitch + predicted_pitch_err_mean
+
+                ax.errorbar(mean_predicted_target_yaw, mean_predicted_target_pitch, xerr=predicted_yaw_err_stddev, yerr=predicted_pitch_err_stddev, capsize=3, label=k, color=behaviour_colours[k])
+                ax.plot([target_yaw, mean_predicted_target_yaw], [target_pitch, mean_predicted_target_pitch], linestyle='--', color=behaviour_colours[k])
+
+                target_stats.append(f"{t},{k},{predicted_yaw_err_mean:.4f},{predicted_yaw_err_stddev:.4f},{predicted_pitch_err_mean:.4f},{predicted_pitch_err_stddev:.4f},{mean_predicted_target_yaw:.4f},{mean_predicted_target_pitch:.4f}")
     ax.set_xlabel("YAW (°)")
     ax.set_ylabel("PITCH (°)")
     plt.setp(ax, xlim=(-90, 90), ylim=(-54, 54))
