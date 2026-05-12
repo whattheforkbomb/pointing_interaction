@@ -85,7 +85,7 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
 
     # TODO adjust logic for non temporal models (no batches)
 
-    batched_loss = torch.zeros_like(labels, dtype=float)
+    batched_loss = torch.zeros((unpacked_labels.shape[0], len(output_class_sizes)), dtype=float)
     # print(f"batch loss shape: {batched_loss.shape}")
     for i, class_size in enumerate(output_class_sizes):
         output_end = output_start+class_size
