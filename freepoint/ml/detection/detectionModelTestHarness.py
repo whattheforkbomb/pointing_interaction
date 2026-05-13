@@ -1219,7 +1219,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     ]
     metrics_path = join(checkpoint_dir, "ModelConfigMetrics-LPOCV.csv")
     with open(metrics_path, 'w') as metrics_file:
-        metrics_file.write("Config Name,Strictness,Threshold,Accuracy,True Positive Rate,True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Negative Rate,Handed Accuracy,Handed True Positive Rate,Handed True Negative Rate,Handed False Positive Rate,Handed False Positive Rate (I),Handed False Positive Rate (II),Handed False Negative Rate\n")
+        metrics_file.write("Config Name,Strictness,Threshold,Accuracy,True Positive Rate,True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Negative Rate,Handed Accuracy,Handed True Positive Rate,Handed True Negative Rate,Handed False Positive Rate,Handed False Positive Rate (I),Handed False Positive Rate (II),Handed False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR\n")
 
     with Progress(console=console) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
@@ -1338,17 +1338,19 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                         frame_fp_std = lpocv_metrics['Frame-Level False Positive Rate'].std()
                         frame_fn_mean = lpocv_metrics['Frame-Level False Negative Rate'].mean()
                         frame_fn_std = lpocv_metrics['Frame-Level False Negative Rate'].std()
+                        metrics_csv.extend([frame_tp_mean, frame_tn_mean, frame_fp_mean, frame_fn_mean])
                         
                         metrics_table.add_section()
-                        metrics_table.add_row("TP Rate (SD)", f"{frame_tp_mean:.2f}% ({frame_tp_std:.2f})", "Frame-Level true positive rate, mean and standard deviation")
-                        metrics_table.add_row("TN Rate (SD)", f"{frame_tn_mean:.2f}% ({frame_tn_std:.2f})", "Frame-Level true negative rate, mean and standard deviation")
-                        metrics_table.add_row("FP Rate (SD)", f"{frame_fp_mean:.2f}% ({frame_fp_std:.2f})", "Frame-Level false positive rate, mean and standard deviation")
-                        metrics_table.add_row("FN Rate (SD)", f"{frame_fn_mean:.2f}% ({frame_fn_std:.2f})", "Frame-Level false negative rate, mean and standard deviation")
+                        metrics_table.add_row("TP Rate", f"{frame_tp_mean:.2f}% ({frame_tp_std:.2f})", "Frame-Level true positive rate, mean and standard deviation")
+                        metrics_table.add_row("TN Rate", f"{frame_tn_mean:.2f}% ({frame_tn_std:.2f})", "Frame-Level true negative rate, mean and standard deviation")
+                        metrics_table.add_row("FP Rate", f"{frame_fp_mean:.2f}% ({frame_fp_std:.2f})", "Frame-Level false positive rate, mean and standard deviation")
+                        metrics_table.add_row("FN Rate", f"{frame_fn_mean:.2f}% ({frame_fn_std:.2f})", "Frame-Level false negative rate, mean and standard deviation")
                         console.print(metrics_table)
                         with open(metrics_path, 'a') as metrics_file:
                             metrics_file.write(f"{','.join([str(m) for m in metrics_csv])}\n")
 
                         lpocv_metrics["Performance"] = performance
+                        # Only accept strictly evaluated models
                         if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
                             best_model_config = ((model_name, model_builder), (threshold_label, threshold), pointing_class)
                             best_model_score = handed_trial_accuracy_mean
@@ -1356,8 +1358,6 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                         threshold_metrics[threshold_label] = lpocv_metrics.copy()
                 
                     p_bar.advance(threshold_task)
-                # TODO - Plot the strict and relaxed evaluation results.
-                #   - If keys are numbers, plot ROC
             p_bar.advance(mc_task)
                     
     
