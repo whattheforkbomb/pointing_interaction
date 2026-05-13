@@ -207,7 +207,112 @@ class RequirePrecedingStartPhases(OutputDecoder):
                 detected_pointing_phases[idx-buffer_size] = 0
         
         # Update buffer with current start phase predictions
-        self.buffer = np.array(is_start[:-buffer_size])
+        self.buffer = np.array(is_start[buffer_size:])
+
+        # Extract pointing detection (if any)
+        pointing_event = np.nonzero(detected_pointing_phases)
+        if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
+            pointing_event = None
+        else:
+            pointing_event = pointing_event[0][0]
+
+        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
+
+class RequireMinimumHoldDuration(OutputDecoder):
+    '''
+        Rather than accepting hold-phase predictions as they come, enforce that a sequence of hold phase predictions have been made before hand.
+    '''
+    def __init__(self, pointing_label:int, threshold:int, hold_phase_count:int, buffer_size:int):
+        super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window, where it is preceded by {hold_phase_count} predicted HOLD frames within the last {buffer_size} frames")
+        self.hold_phase_count = hold_phase_count
+        self.threshold = threshold
+
+        # Will just contain True if frame contained a start phase
+        self.buffer = np.zeros(buffer_size, dtype=bool)
+
+    def decode_output(self, prediction_labels) -> PointingDetection:
+        buffer_size = self.buffer.shape[0]
+        predicted_pointing_class = np.zeros(prediction_labels.shape[0])
+        # Will only be enabled if we have a start and hold phase to predict
+        if prediction_labels.ndim == 1 or prediction_labels.shape[1] == 1:
+            predicted_pointing_class[:] = np.rint(prediction_labels).astype(int)
+        else:
+            predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
+        
+        detected_pointing_phases = predicted_pointing_class[:] == self.pointing_label
+        
+        # Find frames for which pointing was predicted and adjust for buffer length
+        hold_phase_indices = (np.nonzero(detected_pointing_phases)[0] + buffer_size).tolist()
+        # Get buffer + current predictions
+        is_hold = np.zeros(buffer_size + detected_pointing_phases.shape[0])
+        is_hold[:buffer_size] = self.buffer
+        is_hold[buffer_size:] = detected_pointing_phases # We will include hold and hold phases (we should allow pointing if multiple pointing precedes current)
+        # For each pointing prediction, validate that hold_phase_threshold frames were predicted as hold phase prior to it
+        for idx in hold_phase_indices:
+            found_hold_sequences = np.correlate(is_hold[idx-buffer_size:idx] > 0, self.valid_sequence_mask) == self.hold_phase_count
+            # Remove pointing detections if there is less than the required number of the hold phase being predicted
+            if not np.any(found_hold_sequences):
+                detected_pointing_phases[idx-buffer_size] = 0
+        
+        # Update buffer with current hold phase predictions
+        self.buffer = np.array(is_hold[buffer_size:])
+
+        # Extract pointing detection (if any)
+        pointing_event = np.nonzero(detected_pointing_phases)
+        if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
+            pointing_event = None
+        else:
+            pointing_event = pointing_event[0][0]
+
+        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
+
+class RequirePrecedingStartPhasesWithThreshold(OutputDecoder):
+    '''
+        Rather than accepting hold-phase predictions as they come, enforce that a sequence of start phase predictions have been made before hand.
+        Will track previous predictions to do so, as not all models will output greater than the necessary amount of frames.
+    '''
+    def __init__(self, pointing_label:int, threshold:int, start_phase_count:int, buffer_size:int, apply_threshold_to_hold_only:bool=False):
+        super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window, where it is preceded by {start_phase_count} predicted START frames within the last {buffer_size} frames")
+        self.start_phase_count = start_phase_count
+        self.threshold = threshold
+        self.apply_threshold_to_hold_only = apply_threshold_to_hold_only
+
+        # Will just contain True if frame contained a start phase
+        self.buffer = np.zeros(buffer_size, dtype=bool)
+
+    def decode_output(self, prediction_labels) -> PointingDetection:
+        buffer_size = self.buffer.shape[0]
+        predicted_pointing_class = np.zeros(prediction_labels.shape[0])
+        detected_pointing_phases = np.zeros(prediction_labels.shape[0])
+        # Will only be enabled if we have a start and hold phase to predict
+        if prediction_labels.ndim == 1 or prediction_labels.shape[1] == 1:
+            predicted_pointing_class[:] = np.rint(prediction_labels).astype(int)
+            detected_pointing_phases[:] = prediction_labels >= self.threshold
+        else:
+            if self.apply_threshold_to_hold_only:
+                predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
+                detected_pointing_phases[:] = (prediction_labels[:, self.pointing_label] >= self.threshold)
+            else:
+                predicted_pointing_class[(prediction_labels[:, self.pointing_label-1] >= self.threshold)] = self.pointing_label-1
+                predicted_pointing_class[(prediction_labels[:, self.pointing_label] >= self.threshold)] = self.pointing_label
+                detected_pointing_phases[:] = predicted_pointing_class == self.pointing_label
+
+        
+        # Find frames for which pointing was predicted and adjust for buffer length
+        hold_phase_indices = (np.nonzero(detected_pointing_phases)[0] + buffer_size).tolist()
+        # Get buffer + current predictions
+        is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
+        is_start[:buffer_size] = self.buffer
+        is_start[buffer_size:] = predicted_pointing_class > 0 # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
+        # For each pointing prediction, validate that start_phase_count frames were predicted as start phase prior to it
+        for idx in hold_phase_indices:
+            start_count = np.sum(is_start[idx-buffer_size:idx])
+            # Remove pointing detections if there is less than the required number of the start phase being predicted
+            if start_count < self.start_phase_count:
+                detected_pointing_phases[idx-buffer_size] = 0
+        
+        # Update buffer with current start phase predictions
+        self.buffer = np.array(is_start[buffer_size:])
 
         # Extract pointing detection (if any)
         pointing_event = np.nonzero(detected_pointing_phases)
@@ -256,7 +361,7 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
                 detected_pointing_phases[idx-buffer_size] = 0
         
         # Update buffer with current start phase predictions
-        self.buffer = np.array(is_start[:-buffer_size])
+        self.buffer = np.array(is_start[buffer_size:])
 
         # Extract pointing detection (if any)
         pointing_event = np.nonzero(detected_pointing_phases)
@@ -1076,7 +1181,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
 
     # grouped_trial_windows = group_windows_by_trial(lpocv_dataset)
 
-    lpocv_fold_count = 6
+    lpocv_fold_count = 3
     console.log(f"Generating {lpocv_fold_count} LPOCV folds")
     lpocv_folds= None
     with Progress(console=console, transient=True) as p_bar:
@@ -1104,10 +1209,13 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     relaxed_eval = ("Relaxed (START & HOLD)", [pointing_class, pointing_class-1])
 
     model_configurations = [
+        ("Require Start Threshold Model", lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes), [(f"{i} start frames out of {j} before pointing frame", (t/10.,i, j, b)) for t in range(6,9) for i in range(3,7) for j in range(5,10) for b in [True, False] if i<=j] if pointing_class > 1 else None, True), # skip if model doesn't predict start phase
+        ("Require Start Model", lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes), [(f"{i} start frames out of {j} before pointing frame", (i, j)) for i in range(3,7) for j in range(5,10) if i<=j] if pointing_class > 1 else None, True), # skip if model doesn't predict start phase
+        ("Require Contiguous Start Model", lambda t: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes), [(f"{i} start frames out of {j} before pointing frame", (i, j)) for i in range(2,7) for j in range(5,10) if i<=j] if pointing_class > 1 else None, True), # skip if model doesn't predict start phase
+        ("Require Min Hold Model", lambda t: FreePointDetection(models, lambda: RequireMinimumHoldDuration(pointing_class, *t), input_features, model_class_sizes), [(f"{i} hold frames required", (i, i)) for i in range(1,5)] if pointing_class > 1 else None, True), # skip if model doesn't predict start phase
         ("Naive Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes), [("NA", None)], False),
         ("Naive Threshold Model", lambda t: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(pointing_class, t), input_features, model_class_sizes), [(f">0.{i}", i*0.1) for i in range(1, 10)], True),
-        ("Require Start Model", lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes), [(f"{i} start frames out of {j} before pointing frame", (i, j)) for i in range(1,5) for j in range(5,10) if i<=j] if pointing_class > 1 else None, True), # skip if model doesn't predict start phase
-        ("Naive One-Handed Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, one_handed = True), [("NA", None)] if using_joint_classes else None, False), # skip if model predicts joint class for hand and phase
+        # ("Naive One-Handed Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, one_handed = True), [("NA", None)] if using_joint_classes else None, False), # skip if model predicts joint class for hand and phase
     ]
     metrics_path = join(checkpoint_dir, "ModelConfigMetrics-LPOCV.csv")
     with open(metrics_path, 'w') as metrics_file:
@@ -1241,8 +1349,9 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                             metrics_file.write(f"{','.join([str(m) for m in metrics_csv])}\n")
 
                         lpocv_metrics["Performance"] = performance
-                        if len(accepted_gt_pointing_labels) == 1 and performance > best_model_score:
+                        if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
                             best_model_config = ((model_name, model_builder), (threshold_label, threshold), pointing_class)
+                            best_model_score = handed_trial_accuracy_mean
                     
                         threshold_metrics[threshold_label] = lpocv_metrics.copy()
                 
