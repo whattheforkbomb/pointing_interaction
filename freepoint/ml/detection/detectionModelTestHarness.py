@@ -1462,6 +1462,7 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     axes.hist([hist_bins[:-1] for _ in range(3)], hist_bins, histtype='bar', stacked=True, edgecolor='k', linewidth=0.2, weights=[early_hist, valid_hist, late_hist], color=["#8F6F44","#415E85", "#850606"], label=["Early", "Valid", "Late"])
     axes.set_ylabel("Count")
     axes.set_xlabel("Prediction Windows")
+    axes.set_yscale('log')
     # axes.set_title("Invalid")
     
     # axes[1].hist(hist_bins[:-1], hist_bins, histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=valid_hist, color="#415E85")
