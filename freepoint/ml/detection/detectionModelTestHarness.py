@@ -1258,31 +1258,35 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         #     metrics_table.add_row(f"False Frame Latency ({trial_idx})", f"{r_ffpl_mean:.2f} ({r_ffpl_sd:.2f})", "How many frames before/after the hold phase was pointing predicted for each frame")
     
     tpl = np.concat(tpl)
-    tpl_mean = tpl.mean()
-    tpl_sd = tpl.std()
     fpl = np.concat(fpl)
-    fpl_mean = fpl.mean()
-    fpl_sd = fpl.std()
-    early_fpl_mean = fpl[(fpl<1)].mean()
-    early_fpl_sd = fpl[(fpl<1)].std()
-    late_fpl_mean = fpl[(fpl>0)].mean()
-    late_fpl_sd = fpl[(fpl>0)].std()
     ffpl = np.concat(ffpl)
-    ffpl_mean = ffpl.mean()
-    ffpl_sd = ffpl.std()
-    early_ffpl_mean = ffpl[(ffpl<1)].mean()
-    early_ffpl_sd = ffpl[(ffpl<1)].std()
-    late_ffpl_mean = ffpl[(ffpl>0)].mean()
-    late_ffpl_sd = ffpl[(ffpl>0)].std()
 
     if log:
+        tpl_mean = tpl.mean()
+        tpl_sd = tpl.std()
+        fpl_mean = fpl.mean()
+        fpl_sd = fpl.std()
+        early_fpl = fpl[(fpl<1)]
+        early_fpl_mean = early_fpl.mean()
+        early_fpl_sd = early_fpl.std()
+        late_fpl = fpl[(fpl>0)]
+        late_fpl_mean = late_fpl.mean()
+        late_fpl_sd = late_fpl.std()
+        ffpl_mean = ffpl.mean()
+        ffpl_sd = ffpl.std()
+        early_ffpl = ffpl[(ffpl<1)]
+        early_ffpl_mean = early_ffpl.mean()
+        early_ffpl_sd = early_ffpl.std()
+        late_ffpl = ffpl[(ffpl>0)]
+        late_ffpl_mean = late_ffpl.mean()
+        late_ffpl_sd = late_ffpl.std()
         metrics_table.add_row(f"True Latency", f"{tpl_mean:.2f} ({tpl_sd:.2f})", "How many frames after the start of the hold phase did it take for pointing to be accurately detected")
         metrics_table.add_row(f"False Latency", f"{fpl_mean:.2f} ({fpl_sd:.2f})", "How many frames before/after the hold phase was pointing predicted (<0 is before the hold phase, >0 for after)")
-        metrics_table.add_row(f"Early False Latency", f"{early_fpl_mean:.2f} (S.D.={early_fpl_sd:.2f},N={early_fpl_sd.shape[0]})", "How many frames before/after the hold phase was pointing predicted Pre-Hold")
-        metrics_table.add_row(f"Late False Latency", f"{late_fpl_mean:.2f} (S.D.={late_fpl_sd:.2f},N={late_fpl_sd.shape[0]})", "How many frames before/after the hold phase was pointing predicted Post-Hold")
+        metrics_table.add_row(f"Early False Latency", f"{early_fpl_mean:.2f} (S.D.={early_fpl_sd:.2f},N={early_fpl.shape[0]})", "How many frames before/after the hold phase was pointing predicted Pre-Hold")
+        metrics_table.add_row(f"Late False Latency", f"{late_fpl_mean:.2f} (S.D.={late_fpl_sd:.2f},N={late_fpl.shape[0]})", "How many frames before/after the hold phase was pointing predicted Post-Hold")
         metrics_table.add_row(f"False Frame Latency", f"{ffpl_mean:.2f} ({ffpl_sd:.2f})", "How many frames before/after the hold phase was pointing predicted for each frame")
-        metrics_table.add_row(f"Early False Frame Latency", f"{early_ffpl_mean:.2f} (S.D.={early_ffpl_sd:.2f},N={early_ffpl_sd.shape[0]})", "How many frames before/after the hold phase was pointing predicted for each frame")
-        metrics_table.add_row(f"Late False Frame Latency", f"{late_ffpl_mean:.2f} (S.D.={late_ffpl_sd:.2f},N={late_ffpl_sd.shape[0]})", "How many frames before/after the hold phase was pointing predicted for each frame")
+        metrics_table.add_row(f"Early False Frame Latency", f"{early_ffpl_mean:.2f} (S.D.={early_ffpl_sd:.2f},N={early_ffpl.shape[0]})", "How many frames before/after the hold phase was pointing predicted for each frame")
+        metrics_table.add_row(f"Late False Frame Latency", f"{late_ffpl_mean:.2f} (S.D.={late_ffpl_sd:.2f},N={late_ffpl.shape[0]})", "How many frames before/after the hold phase was pointing predicted for each frame")
     
     if log:
         console.print(metrics_table)
@@ -1311,15 +1315,8 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "Frame-Level True Negative Rate": handed_tn_rate,
         "Frame-Level False Negative Rate": handed_fn_rate,
         # latency
-        "True Mean Latency": tpl_mean,
         "True Raw Latencies": tpl,
-        "False Mean Latency": fpl_mean,
-        "Early False Mean Latency": early_fpl_mean,
-        "Late False Mean Latency": late_fpl_mean,
         "False Raw Latencies": fpl,
-        "False Frame Mean Latency": ffpl_mean,
-        "Early False Frame Mean Latency": early_ffpl_mean,
-        "Late False Frame Mean Latency": late_ffpl_mean,
         "False Frame Raw Latencies": ffpl
     }
 
@@ -1410,27 +1407,30 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots):
 
     # Latency
     # console.log(f'{metrics["True Mean Latency"]}')
-    true_latency = metrics["True Mean Latency"]
+    true_latency = metrics["True Raw Latencies"]
+    false_latency = metrics["False Raw Latencies"]
+    false_frame_latency = metrics["False Frame Raw Latencies"]
     true_latency_mean = true_latency.mean()
     true_latency_sd = true_latency.std()
-    false_latency = metrics["False Mean Latency"]
+
     false_latency_mean = false_latency.mean()
     false_latency_sd = false_latency.std()
-    early_false_latency = metrics["Early False Mean Latency"]
+    early_false_latency = false_latency[false_latency<1]
     early_false_latency_mean = early_false_latency.mean()
     early_false_latency_sd = early_false_latency.std()
-    late_false_latency = metrics["Late False Mean Latency"]
+    late_false_latency = false_latency[false_latency>0]
     late_false_latency_mean = late_false_latency.mean()
     late_false_latency_sd = late_false_latency.std()
-    false_frame_latency = metrics["False Frame Mean Latency"]
+
     false_frame_latency_mean = false_frame_latency.mean()
     false_frame_latency_sd = false_frame_latency.std()
-    early_false_frame_latency = metrics["Early False Frame Mean Latency"]
+    early_false_frame_latency = false_frame_latency[false_frame_latency<1]
     early_false_frame_latency_mean = early_false_frame_latency.mean()
     early_false_frame_latency_sd = early_false_frame_latency.std()
-    late_false_frame_latency = metrics["Late False Frame Mean Latency"]
+    late_false_frame_latency = false_frame_latency[false_frame_latency>0]
     late_false_frame_latency_mean = late_false_frame_latency.mean()
     late_false_frame_latency_sd = late_false_frame_latency.std()
+
     metrics_table.add_section()
     metrics_table.add_row("Model Latency", "", "How early/late pointing predictions are made compared to ground truth")
     metrics_table.add_row("Valid Event Latency", f"{true_latency_mean:.2f}% ({true_latency_sd:.2f})", "Latency of valid predictions")
@@ -1442,11 +1442,8 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots):
     metrics_table.add_row("Late Invalid Frames Latency", f"{late_false_frame_latency_mean:.2f}% ({late_false_frame_latency_sd:.2f})", "Latency of invalid predictions for each predicted pointing frame (Post-HOLD)")
     metrics_csv.extend([true_latency_mean, false_latency_mean, early_false_latency_mean, late_false_latency_mean, false_frame_latency_mean, early_false_frame_latency_mean, late_false_frame_latency_mean])
 
-    raw_true_latency = metrics["True Raw Latencies"]
-    raw_false_latency = metrics["False Raw Latencies"]
-    raw_false_frame_latency = metrics["False Frame Raw Latencies"]
-    start = np.min([raw_true_latency, raw_false_latency, raw_false_frame_latency])
-    end = np.max([raw_true_latency, raw_false_latency, raw_false_frame_latency])
+    start = min([np.min(true_latency), np.min(false_latency), np.min(false_frame_latency)])
+    end = max([np.max(true_latency), np.max(false_latency), np.max(false_frame_latency)])
     width = end-start
     bin_count = width if width < 100 else 100
     # if width/bin_count<0:
@@ -1455,9 +1452,9 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots):
     fig = plt.figure(figsize=(16,8))
     fig.clf()
     hist_bins = np.linspace(start, end, bin_count+1)
-    true_hist, _ = np.histogram(raw_true_latency, bins=hist_bins, range=(start, end))
-    false_hist, _ = np.histogram(raw_false_latency, bins=hist_bins, range=(start, end))
-    frame_hist, _ = np.histogram(raw_false_frame_latency, bins=hist_bins, range=(start, end))
+    true_hist, _ = np.histogram(true_latency, bins=hist_bins, range=(start, end))
+    false_hist, _ = np.histogram(false_latency, bins=hist_bins, range=(start, end))
+    frame_hist, _ = np.histogram(false_frame_latency, bins=hist_bins, range=(start, end))
     plt.hist(hist_bins[:-1], hist_bins, histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=[true_hist, false_hist, frame_hist], color=["#415E85", "#8F4444", "#5E1010"], labels=["Valid Events", "Invalid Events", "Invalid Frames"])
     
     plt.title(f"{title} - Latency Histogram")
