@@ -1634,7 +1634,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
 
     lpocv_dataset.loaded_data_frames.clear()
     lpocv_dataset.data.clear()
-    del lpocv_datasetv
+    del lpocv_dataset
     data_cache = OrderedDict()
     test_dataset = None
     test_dataset_builder = PointingDatasetBuilder(
