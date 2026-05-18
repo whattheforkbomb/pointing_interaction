@@ -509,6 +509,7 @@ class FreePointDetection():
         return mirrored_window
     
     def __init__(self, detection_models:list[DetectionModel], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, one_handed=False):
+        self.prediction_length = detection_models[0].prediction_length
         if len(detection_models) > 1 and not one_handed:
             self.detection_model = None
             self.left_handed_detection_model = detection_models[0]
@@ -1320,9 +1321,9 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "False Frame Raw Latencies": ffpl
     }
 
-def mean_metrics(model_config, metrics, metrics_path, metrics_plots):
+def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_length, sample_rate):
     metrics_csv = [*model_config]
-    title = f"{model_config[0]}-{model_config[1]}-{model_config[2]}"
+    title = f"{model_config[0]} | {model_config[1]} | {model_config[2]}"
     metrics_table = Table(title=title)
     metrics_table.add_column("Metric")
     metrics_table.add_column("Value")
@@ -1407,9 +1408,9 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots):
 
     # Latency
     # console.log(f'{metrics["True Mean Latency"]}')
-    true_latency = metrics["True Raw Latencies"]
-    false_latency = metrics["False Raw Latencies"]
-    false_frame_latency = metrics["False Frame Raw Latencies"]
+    true_latency = (metrics["True Raw Latencies"] / sample_rate) / prediction_length
+    false_latency = (metrics["False Raw Latencies"] / sample_rate) / prediction_length
+    false_frame_latency = (metrics["False Frame Raw Latencies"] / sample_rate) / prediction_length
     true_latency_mean = true_latency.mean()
     true_latency_sd = true_latency.std()
 
@@ -1433,38 +1434,60 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots):
 
     metrics_table.add_section()
     metrics_table.add_row("Model Latency", "", "How early/late pointing predictions are made compared to ground truth")
-    metrics_table.add_row("Valid Event Latency", f"{true_latency_mean:.2f}% ({true_latency_sd:.2f})", "Latency of valid predictions")
-    metrics_table.add_row("Invalid Event Latency", f"{false_latency_mean:.2f}% ({false_latency_sd:.2f})", "Latency of invalid predictions (negative: pre-hold, positive: post-hold)")
-    metrics_table.add_row("Early Invalid Event Latency", f"{early_false_latency_mean:.2f}% ({early_false_latency_sd:.2f})", "Latency of invalid predictions before the hold phase")
-    metrics_table.add_row("Late Invalid Event Latency", f"{late_false_latency_mean:.2f}% ({late_false_latency_sd:.2f})", "Latency of invalid predictions after the hold phase")
-    metrics_table.add_row("Invalid Frames Latency", f"{false_frame_latency_mean:.2f}% ({false_frame_latency_sd:.2f})", "Latency of invalid predictions for each predicted pointing frame")
-    metrics_table.add_row("Early Invalid Frames Latency", f"{early_false_frame_latency_mean:.2f}% ({early_false_frame_latency_sd:.2f})", "Latency of invalid predictions for each predicted pointing frame (Pre-HOLD)")
-    metrics_table.add_row("Late Invalid Frames Latency", f"{late_false_frame_latency_mean:.2f}% ({late_false_frame_latency_sd:.2f})", "Latency of invalid predictions for each predicted pointing frame (Post-HOLD)")
+    metrics_table.add_row("Valid Event Latency", f"{true_latency_mean:.2f} (S.D.={true_latency_sd:.2f}, N={true_latency.shape[0]})", "Latency of valid predictions")
+    metrics_table.add_row("Invalid Event Latency", f"{false_latency_mean:.2f} (S.D.={false_latency_sd:.2f}, N={false_latency.shape[0]})", "Latency of invalid predictions (negative: pre-hold, positive: post-hold)")
+    metrics_table.add_row("Early Invalid Event Latency", f"{early_false_latency_mean:.2f} (S.D.={early_false_latency_sd:.2f}, N={early_false_latency.shape[0]})", "Latency of invalid predictions before the hold phase")
+    metrics_table.add_row("Late Invalid Event Latency", f"{late_false_latency_mean:.2f} (S.D.={late_false_latency_sd:.2f}, N={late_false_latency.shape[0]})", "Latency of invalid predictions after the hold phase")
+    metrics_table.add_row("Invalid Frames Latency", f"{false_frame_latency_mean:.2f} (S.D.={false_frame_latency_sd:.2f}, N={false_frame_latency.shape[0]})", "Latency of invalid predictions for each predicted pointing frame")
+    metrics_table.add_row("Early Invalid Frames Latency", f"{early_false_frame_latency_mean:.2f} (S.D.={early_false_frame_latency_sd:.2f}, N={early_false_frame_latency.shape[0]})", "Latency of invalid predictions for each predicted pointing frame (Pre-HOLD)")
+    metrics_table.add_row("Late Invalid Frames Latency", f"{late_false_frame_latency_mean:.2f} (S.D.={late_false_frame_latency_sd:.2f}, N={late_false_frame_latency.shape[0]})", "Latency of invalid predictions for each predicted pointing frame (Post-HOLD)")
     metrics_csv.extend([true_latency_mean, false_latency_mean, early_false_latency_mean, late_false_latency_mean, false_frame_latency_mean, early_false_frame_latency_mean, late_false_frame_latency_mean])
 
-    start = min([np.min(true_latency), np.min(false_latency), np.min(false_frame_latency)])
-    end = max([np.max(true_latency), np.max(false_latency), np.max(false_frame_latency)])
-    width = end-start
-    bin_count = width if width < 100 else 100
+    console.print(metrics_table)
+
+    start = int(np.floor(min([np.min(true_latency), np.min(false_latency), np.min(false_frame_latency)])))
+    end = int(np.ceil(max([np.max(true_latency), np.max(false_latency), np.max(false_frame_latency)])))
+    # width = end-start
+    bin_count = 100
     # if width/bin_count<0:
     #     bin_count = width
 
-    fig = plt.figure(figsize=(16,8))
-    fig.clf()
+    fig, axes = plt.subplots(figsize=(16, 8))
     hist_bins = np.linspace(start, end, bin_count+1)
-    true_hist, _ = np.histogram(true_latency, bins=hist_bins, range=(start, end))
-    false_hist, _ = np.histogram(false_latency, bins=hist_bins, range=(start, end))
-    frame_hist, _ = np.histogram(false_frame_latency, bins=hist_bins, range=(start, end))
-    plt.hist(hist_bins[:-1], hist_bins, histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=[true_hist, false_hist, frame_hist], color=["#415E85", "#8F4444", "#5E1010"], labels=["Valid Events", "Invalid Events", "Invalid Frames"])
-    
-    plt.title(f"{title} - Latency Histogram")
-    plt.xlabel("Frames")
-    plt.ylabel("Count")
-    plt.legend()
-    plt.show(block=False)
-    fig.savefig(join(metrics_plots, f"{title}_Latency.png"))
+    valid_hist, _ = np.histogram(true_latency, bins=hist_bins, range=(start, end))
+    early_hist, _ = np.histogram(early_false_latency, bins=hist_bins, range=(start, end))
+    late_hist, _ = np.histogram(late_false_latency, bins=hist_bins, range=(start, end))
+    fig.suptitle(f"{title} - Latency Histogram")
 
-    console.print(metrics_table)
+    axes.hist([hist_bins[:-1] for _ in range(3)], hist_bins, histtype='bar', stacked=True, edgecolor='k', linewidth=0.2, weights=[early_hist, valid_hist, late_hist], color=["#8F6F44","#415E85", "#850606"], label=["Early", "Valid", "Late"])
+    axes.set_ylabel("Count")
+    axes.set_xlabel("Prediction Windows")
+    # axes.set_title("Invalid")
+    
+    # axes[1].hist(hist_bins[:-1], hist_bins, histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=valid_hist, color="#415E85")
+    # axes[1].set_ylabel("Count")
+    # axes[1].set_title("Valid")
+    
+    # axes[1].hist(hist_bins[:-1], hist_bins, histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=valid_hist, color="#8F4444")
+    # axes[1].set_ylabel("Count")
+    # axes[0].set_title("Valid")
+    
+    # axes[2].hist(hist_bins[:-1], hist_bins, histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=[late_hist], color=["#415E85", "#8F4444", "#5E1010"], labels=["Valid Events", "Invalid Events", "Invalid Frames"])
+    # axes[2].set_xlabel("Frames")
+    # axes[2].set_ylabel("Count")
+    # axes[2].set_title("Late")
+    
+    axes.legend()
+    # plt.show(block=False)
+    strict_path = join(metrics_plots, model_config[1])
+    if not isdir(strict_path):
+        mkdir(strict_path)
+    model_config_path = join(strict_path, model_config[0])
+    if not isdir(model_config_path):
+        mkdir(model_config_path)
+    latency_fig_path = join(model_config_path, f"{model_config[2]}_Latency.png")
+    fig.savefig(latency_fig_path)
+
     with open(metrics_path, 'a') as metrics_file:
         metrics_file.write(f"{','.join([str(m) for m in metrics_csv])}\n")
 
@@ -1546,41 +1569,41 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
 
     model_configurations = [
         ( 
-            "Require Minimum Start, W/ Hold Threshold", 
+            "Require Start With Hold Threshold", 
             lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes), 
             [
-                (f"{i} start frames out of {j} before pointing frame with threshold {t}", (t, i, j, b))
+                (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, b))
                 for t in [0.65, 0.7, 0.75, 0.8] for i in [3, 2, 4, 6, 8] for j in [6, 5, 10, 15] for b in [True, False] if i<=j
             ] if pointing_class > 1 else None,
             True
         ),
         (
-            "Require Contiguous Start Model", 
+            "Require Contiguous Start", 
             lambda t: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes), 
             [
-                (f"{i} start frames out of {j} before pointing frame", (i, j)) 
+                (f"{i}-contiguous-start-prior-to-hold_{j}-buffer", (i, j)) 
                 for i in range(2,7) for j in range(5,10) if i<=j
             ] if pointing_class > 1 else None, 
             True
         ),
         (
-            "Require Min Hold Model", 
+            "Require Min Hold", 
             lambda t: FreePointDetection(models, lambda: RequireMinimumHoldDuration(pointing_class, *t), input_features, model_class_sizes), 
             [
-                (f"{i} hold frames required", (i, i)) for i in range(1,5)
+                (f"{i}-hold", (i, i)) for i in range(1,5)
             ] if pointing_class > 1 else None, 
             True
         ), 
         (
-            "Naive Model", 
+            "Naive", 
             lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes), 
             [("NA", None)], 
             False
         ),
         (
-            "Naive Threshold Model", 
+            "Naive Threshold", 
             lambda t: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(pointing_class, t), input_features, model_class_sizes), 
-            [(f">0.{i}", i*0.1) for i in range(1, 10)], 
+            [(f"0.{i}-threshold", i*0.1) for i in range(1, 10)], 
             True
         ),
         # ("Naive One-Handed Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, one_handed = True), [("NA", None)] if using_joint_classes else None, False), # skip if model predicts joint class for hand and phase
@@ -1637,7 +1660,6 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                                     for k in processed_evaluation.keys():
                                         if k not in lpocv_metrics:
                                             if isinstance(processed_evaluation[k], np.ndarray):
-                                                console.log(f"Got an array")
                                                 lpocv_metrics[k] = processed_evaluation[k]
                                             else:
                                                 lpocv_metrics[k] = np.array([processed_evaluation[k]])
@@ -1650,7 +1672,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                         console.log("Processing LPOCV Metric Averages")
                         performance = lpocv_metrics["Handed True Positive Rate"].mean() / (1-lpocv_metrics["Handed False Positive Rate"].mean()) # we want a high TPR, and low FPR.
                         lpocv_metrics["Performance"] = performance
-                        handed_trial_accuracy_mean = mean_metrics((model_name, strictness_level, threshold_label), lpocv_metrics, metrics_path, metrics_plots)
+                        handed_trial_accuracy_mean = mean_metrics((model_name, strictness_level, threshold_label), lpocv_metrics, metrics_path, metrics_plots, model_params.get("predicted_frames", -1), 5)
 
                         # Only accept strictly evaluated models
                         if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
