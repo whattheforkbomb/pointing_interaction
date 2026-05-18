@@ -1263,14 +1263,26 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     fpl = np.concat(fpl)
     fpl_mean = fpl.mean()
     fpl_sd = fpl.std()
+    early_fpl_mean = fpl[(fpl<1)].mean()
+    early_fpl_sd = fpl[(fpl<1)].std()
+    late_fpl_mean = fpl[(fpl>0)].mean()
+    late_fpl_sd = fpl[(fpl>0)].std()
     ffpl = np.concat(ffpl)
     ffpl_mean = ffpl.mean()
     ffpl_sd = ffpl.std()
+    early_ffpl_mean = ffpl[(ffpl<1)].mean()
+    early_ffpl_sd = ffpl[(ffpl<1)].std()
+    late_ffpl_mean = ffpl[(ffpl>0)].mean()
+    late_ffpl_sd = ffpl[(ffpl>0)].std()
 
     if log:
         metrics_table.add_row(f"True Latency", f"{tpl_mean:.2f} ({tpl_sd:.2f})", "How many frames after the start of the hold phase did it take for pointing to be accurately detected")
         metrics_table.add_row(f"False Latency", f"{fpl_mean:.2f} ({fpl_sd:.2f})", "How many frames before/after the hold phase was pointing predicted (<0 is before the hold phase, >0 for after)")
+        metrics_table.add_row(f"Early False Latency", f"{early_fpl_mean:.2f} (S.D.={early_fpl_sd:.2f},N={early_fpl_sd.shape[0]})", "How many frames before/after the hold phase was pointing predicted Pre-Hold")
+        metrics_table.add_row(f"Late False Latency", f"{late_fpl_mean:.2f} (S.D.={late_fpl_sd:.2f},N={late_fpl_sd.shape[0]})", "How many frames before/after the hold phase was pointing predicted Post-Hold")
         metrics_table.add_row(f"False Frame Latency", f"{ffpl_mean:.2f} ({ffpl_sd:.2f})", "How many frames before/after the hold phase was pointing predicted for each frame")
+        metrics_table.add_row(f"Early False Frame Latency", f"{early_ffpl_mean:.2f} (S.D.={early_ffpl_sd:.2f},N={early_ffpl_sd.shape[0]})", "How many frames before/after the hold phase was pointing predicted for each frame")
+        metrics_table.add_row(f"Late False Frame Latency", f"{late_ffpl_mean:.2f} (S.D.={late_ffpl_sd:.2f},N={late_ffpl_sd.shape[0]})", "How many frames before/after the hold phase was pointing predicted for each frame")
     
     if log:
         console.print(metrics_table)
@@ -1302,9 +1314,13 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "True Mean Latency": tpl_mean,
         "True Raw Latencies": tpl,
         "False Mean Latency": fpl_mean,
-        "False Raw Latency": fpl,
+        "Early False Mean Latency": early_fpl_mean,
+        "Late False Mean Latency": late_fpl_mean,
+        "False Raw Latencies": fpl,
         "False Frame Mean Latency": ffpl_mean,
-        "False Frame Raw Latency": ffpl
+        "Early False Frame Mean Latency": early_ffpl_mean,
+        "Late False Frame Mean Latency": late_ffpl_mean,
+        "False Frame Raw Latencies": ffpl
     }
 
 def mean_metrics(model_config, metrics, metrics_path, metrics_plots):
@@ -1393,24 +1409,42 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots):
     metrics_table.add_row("FN Rate", f"{frame_fn_mean:.2f}% ({frame_fn_std:.2f})", "False negative rate, mean and standard deviation")
 
     # Latency
-    true_latency = np.concat(metrics["True Mean Latency"])
+    # console.log(f'{metrics["True Mean Latency"]}')
+    true_latency = metrics["True Mean Latency"]
     true_latency_mean = true_latency.mean()
     true_latency_sd = true_latency.std()
-    false_latency = np.concat(metrics["False Mean Latency"])
+    false_latency = metrics["False Mean Latency"]
     false_latency_mean = false_latency.mean()
     false_latency_sd = false_latency.std()
-    false_frame_latency = np.concat(metrics["False Frame Mean Latency"])
+    early_false_latency = metrics["Early False Mean Latency"]
+    early_false_latency_mean = early_false_latency.mean()
+    early_false_latency_sd = early_false_latency.std()
+    late_false_latency = metrics["Late False Mean Latency"]
+    late_false_latency_mean = late_false_latency.mean()
+    late_false_latency_sd = late_false_latency.std()
+    false_frame_latency = metrics["False Frame Mean Latency"]
     false_frame_latency_mean = false_frame_latency.mean()
     false_frame_latency_sd = false_frame_latency.std()
+    early_false_frame_latency = metrics["Early False Frame Mean Latency"]
+    early_false_frame_latency_mean = early_false_frame_latency.mean()
+    early_false_frame_latency_sd = early_false_frame_latency.std()
+    late_false_frame_latency = metrics["Late False Frame Mean Latency"]
+    late_false_frame_latency_mean = late_false_frame_latency.mean()
+    late_false_frame_latency_sd = late_false_frame_latency.std()
     metrics_table.add_section()
     metrics_table.add_row("Model Latency", "", "How early/late pointing predictions are made compared to ground truth")
     metrics_table.add_row("Valid Event Latency", f"{true_latency_mean:.2f}% ({true_latency_sd:.2f})", "Latency of valid predictions")
     metrics_table.add_row("Invalid Event Latency", f"{false_latency_mean:.2f}% ({false_latency_sd:.2f})", "Latency of invalid predictions (negative: pre-hold, positive: post-hold)")
+    metrics_table.add_row("Early Invalid Event Latency", f"{early_false_latency_mean:.2f}% ({early_false_latency_sd:.2f})", "Latency of invalid predictions before the hold phase")
+    metrics_table.add_row("Late Invalid Event Latency", f"{late_false_latency_mean:.2f}% ({late_false_latency_sd:.2f})", "Latency of invalid predictions after the hold phase")
     metrics_table.add_row("Invalid Frames Latency", f"{false_frame_latency_mean:.2f}% ({false_frame_latency_sd:.2f})", "Latency of invalid predictions for each predicted pointing frame")
+    metrics_table.add_row("Early Invalid Frames Latency", f"{early_false_frame_latency_mean:.2f}% ({early_false_frame_latency_sd:.2f})", "Latency of invalid predictions for each predicted pointing frame (Pre-HOLD)")
+    metrics_table.add_row("Late Invalid Frames Latency", f"{late_false_frame_latency_mean:.2f}% ({late_false_frame_latency_sd:.2f})", "Latency of invalid predictions for each predicted pointing frame (Post-HOLD)")
+    metrics_csv.extend([true_latency_mean, false_latency_mean, early_false_latency_mean, late_false_latency_mean, false_frame_latency_mean, early_false_frame_latency_mean, late_false_frame_latency_mean])
 
-    raw_true_latency = np.concat(metrics["True Raw Latencies"])
-    raw_false_latency = np.concat(metrics["False Raw Latency"])
-    raw_false_frame_latency = np.concat(metrics["False Frame Raw Latency"])
+    raw_true_latency = metrics["True Raw Latencies"]
+    raw_false_latency = metrics["False Raw Latencies"]
+    raw_false_frame_latency = metrics["False Frame Raw Latencies"]
     start = np.min([raw_true_latency, raw_false_latency, raw_false_frame_latency])
     end = np.max([raw_true_latency, raw_false_latency, raw_false_frame_latency])
     width = end-start
@@ -1559,7 +1593,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     if not isdir(metrics_plots):
         mkdir(metrics_plots)
     with open(metrics_path, 'w') as metrics_file:
-        metrics_file.write("Config Name,Strictness,Threshold,Accuracy,True Positive Rate,True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Negative Rate,Handed Accuracy,Handed True Positive Rate,Handed True Negative Rate,Handed False Positive Rate,Handed False Positive Rate (I),Handed False Positive Rate (II),Handed False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Valid Latency,Invalid Latency,Invalid Frame Latency\n")
+        metrics_file.write("Config Name,Strictness,Threshold,Accuracy,True Positive Rate,True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Negative Rate,Handed Accuracy,Handed True Positive Rate,Handed True Negative Rate,Handed False Positive Rate,Handed False Positive Rate (I),Handed False Positive Rate (II),Handed False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Valid Latency,Invalid Latency,Early Invalid Latency,Late Invalid Latency,Invalid Frame Latency,Early Invalid Frame Latency,Late Invalid Frame Latency\n")
 
     with Progress(console=console) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
@@ -1606,6 +1640,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                                     for k in processed_evaluation.keys():
                                         if k not in lpocv_metrics:
                                             if isinstance(processed_evaluation[k], np.ndarray):
+                                                console.log(f"Got an array")
                                                 lpocv_metrics[k] = processed_evaluation[k]
                                             else:
                                                 lpocv_metrics[k] = np.array([processed_evaluation[k]])
