@@ -671,8 +671,8 @@ def plot_phase_confusion_matrix(plot_dir, idx, plots, lpocv_average=False):
     # Log Stats
     overall_stats = overall_stats[0] if len(overall_stats) < 2 else pd.concat(overall_stats, axis=0, ignore_index=True)
     overall_stats.to_csv(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), index=False)
-    with open(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), 'w') as overall_err_stats_file:
-        overall_err_stats_file.write("\n".join(overall_stats))
+    # with open(join(plot_dir, f"{idx}-OverallClassificationStats.csv"), 'w') as overall_err_stats_file:
+    #     overall_err_stats_file.write("\n".join(overall_stats))
 
     fig.savefig(join(plot_dir, f"{idx}-ConfusionMatrix.png"))
     plt.close(fig)
@@ -1073,7 +1073,7 @@ def main(checkpoint_dir, sample_rate, architecture, expected_trial_length, input
                 train_model(model, (lpocv_train_loader, lpocv_validate_loader), model.optimiser, None, epoch_count=15, last_checkpoint_path=None, plot_dir=None, p_bar=p_bar, patience=5, batch_err_log_dir=batch_err_log_path, fold_idx=fold_idx)
                 model.eval()
                 with torch.no_grad():
-                    v_task = p_bar.add_task(f"    | Evaluating LPOCV({fold_idx}) Model On Validation Data.", total=validate_indices.shape())
+                    v_task = p_bar.add_task(f"    | Evaluating LPOCV({fold_idx}) Model On Validation Data.", total=validate_indices.shape[0])
                     for i, vdata in enumerate(lpocv_validate_loader):
                         vinputs, vlabels, vseq_lengths, vannotations, vdropped = vdata
                         if len(vdropped) > 0:
