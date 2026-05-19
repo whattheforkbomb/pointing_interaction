@@ -1055,7 +1055,9 @@ def evaluate_detection(
             prediction_start_frame = window_end_frame-prediction_length
             if ground_truth.ndim == 1 or ground_truth.shape[1] == 1:
                 if using_joint_classes:
-                    gt_left[ground_truth[:]<=pointing_class] = ground_truth[ground_truth[:]<=pointing_class]
+                    if ground_truth.ndim > 1:
+                        ground_truth = ground_truth.ravel()
+                    gt_left[ground_truth[:]<=pointing_class] = ground_truth[(ground_truth[:]<=pointing_class)]
                     # gt_right[ground_truth[:]==0] = ground_truth[ground_truth[:]==0, 0]
                     gt_right[ground_truth[:]>pointing_class] = ground_truth[(ground_truth[:]>pointing_class)]-pointing_class
                 else:
