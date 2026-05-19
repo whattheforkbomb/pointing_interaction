@@ -844,7 +844,7 @@ def evaluate_detection(
             (on_hand_non_pointing_frames & pointing_frames) & off_hand_non_pointing_frames
         )
 
-        non_zero_indices = np.nonzero(on_hand.detected_pointing_phases | pointing_frames)
+        non_zero_indices = np.nonzero(on_hand.detected_pointing_phases | ~pointing_frames)
         if len(non_zero_indices) > 0:
             non_zero_indices = (non_zero_indices[0]*5) + window_start
             early = (non_zero_indices <= hold_frames[0])
@@ -884,8 +884,8 @@ def evaluate_detection(
     def non_pointing_detection_accuracy(
             left_hand:PointingDetection, right_hand:PointingDetection, hand:str,
             false_positives_ii:bool, handed_false_positives_ii:bool,
-            handed_frame_fp_rate:int, handed_frame_tn_rate:int #, 
-            # gesture_frames: tuple[int,int]
+            handed_frame_fp_rate:int, handed_frame_tn_rate:int, 
+            within_latency:list[int], without_latency: list[int], gesture_frames: tuple[int,int], window_start:int
         ):
         left_hand_non_pointing_frames = ~left_hand.detected_pointing_phases
         right_hand_non_pointing_frames = ~right_hand.detected_pointing_phases
@@ -897,23 +897,48 @@ def evaluate_detection(
             (right_hand.detected_pointing_phases | left_hand.detected_pointing_phases)
         )
         
+        trial_frame = None
         match hand:
             case "LEFT":
                 if left_hand.pointing_event is not None:
+                    trial_frame = window_start + (left_hand.pointing_event*5)
                     false_positives_ii = True
                     handed_false_positives_ii = True
                 elif right_hand.pointing_event is not None:
                     handed_false_positives_ii = True
             case "RIGHT":
                 if right_hand.pointing_event is not None:
+                    trial_frame = window_start + (right_hand.pointing_event*5)
                     false_positives_ii = True
                     handed_false_positives_ii = True
                 elif left_hand.pointing_event is not None:
                     handed_false_positives_ii = True
             case _:
-                if left_hand.pointing_event is not None and right_hand.pointing_event is not None:
+                if left_hand.pointing_event is not None or right_hand.pointing_event is not None:
+                    left_trial_frame = None if left_hand.pointing_event is None else window_start + (left_hand.pointing_event*5)
+                    right_trial_frame = None if right_hand.pointing_event is None else window_start + (right_hand.pointing_event*5)
+                    # Pick the worst frame of the two
+                    if left_trial_frame is not None and left_trial_frame < gesture_frames[0]: # pre
+                        trial_frame = right_trial_frame if right_trial_frame is not None and right_trial_frame < left_trial_frame else left_trial_frame
+                    elif left_trial_frame > gesture_frames[0]: # post
+                        trial_frame = right_trial_frame if right_trial_frame is not None and right_trial_frame > left_trial_frame else left_trial_frame
+                    elif right_trial_frame is not None and (right_trial_frame < gesture_frames[0] or right_trial_frame > gesture_frames[1]): # right pre or post
+                        trial_frame = right_trial_frame
+                    elif right_trial_frame is not None and left_trial_frame is not None: # both within
+                        trial_frame = min(right_trial_frame, left_trial_frame) # take earliest
+                    else: # one within
+                        trial_frame = right_trial_frame if right_trial_frame is not None else left_trial_frame
+
                     false_positives_ii = True
                     handed_false_positives_ii = True
+        
+        if trial_frame is not None:
+            if trial_frame < gesture_frames[0]: # pre
+                without_latency.append(trial_frame-gesture_frames[0])
+            elif trial_frame > gesture_frames[1]: # post
+                without_latency.append(trial_frame-gesture_frames[1])
+            else: # within
+                within_latency.append(trial_frame-gesture_frames[0])
 
         return false_positives_ii, handed_false_positives_ii, handed_frame_fp_rate, handed_frame_tn_rate
     
@@ -952,6 +977,8 @@ def evaluate_detection(
         "True Latency": [],
         "False Latency": [],
         "False Frame Latency": [],
+        "Within Non-Pointing Gesture Latency": [],
+        "Outside Non-Pointing Gesture Latency": [],
     }
     for trial_key, (trial_annotations, trial_windows) in trials.items():
         # Trial Meta
@@ -987,9 +1014,12 @@ def evaluate_detection(
         handed_frame_tn_rate    = 0
         handed_frame_fn_rate    = 0
 
-        latency_succeeded           = []
-        latency_failed              = []
-        frame_latency_failed        = []
+        latency_succeeded       = []
+        latency_failed          = []
+        frame_latency_failed    = []
+
+        in_npg_latency          = []
+        out_npg_latency         = []
         # non_pointing_latency        = []
         # non_pointing_frame_latency  = []
 
@@ -1076,8 +1106,8 @@ def evaluate_detection(
                 false_positives_ii, handed_false_positives_ii, handed_frame_fp_rate, handed_frame_tn_rate = non_pointing_detection_accuracy(
                     left_pointing_event, right_pointing_event, hand,
                     false_positives_ii, handed_false_positives_ii, 
-                    handed_frame_fp_rate, handed_frame_tn_rate #,
-                    # latency_succeeded, latency_failed, frame_latency_failed, hold_frames, window_start_frame
+                    handed_frame_fp_rate, handed_frame_tn_rate,
+                    in_npg_latency, out_npg_latency, hold_frames, window_start_frame
                 )
 
             p_bar.advance(windows_task)
@@ -1137,6 +1167,8 @@ def evaluate_detection(
         evaluation_results["True Latency"].append(latency_succeeded)
         evaluation_results["False Latency"].append(latency_failed)
         evaluation_results["False Frame Latency"].append(frame_latency_failed)
+        evaluation_results["Within Non-Pointing Gesture Latency"].append(in_npg_latency)
+        evaluation_results["Outside Non-Pointing Gesture Latency"].append(out_npg_latency)
         p_bar.advance(trials_task)
     
     p_bar.remove_task(trials_task)
@@ -1147,8 +1179,9 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     non_pointing_trial_count = trial_count - pointing_trial_count
     any_hit_sum = np.array(evaluation_results["Any Hit"]).sum()
     any_hit = (any_hit_sum/pointing_trial_count)*100
+    t = f'Fold {fold_idx} - ' if fold_idx is not None else ""
     if log:
-        metrics_table = Table(title=f"{f'Fold {fold_idx} - ' if fold_idx is not None else ""}Evaluation For {model_config_label}")
+        metrics_table = Table(title=f"{t}Evaluation For {model_config_label}")
         metrics_table.add_column("Metric")
         metrics_table.add_column("Value")
         metrics_table.add_column("Description")
@@ -1234,10 +1267,14 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     true_pointing_latency = evaluation_results["True Latency"]
     false_pointing_latency = evaluation_results["False Latency"]
     false_frame_pointing_latency = evaluation_results["False Frame Latency"]
+    in_non_pointing_gesture_latency = evaluation_results["Within Non-Pointing Gesture Latency"]
+    out_non_pointing_gesture_latency = evaluation_results["Outside Non-Pointing Gesture Latency"]
     
     tpl = []
     fpl = []
     ffpl = []
+    in_npgl = []
+    out_npgl = []
     for trial_idx in range(len(true_pointing_latency)):
         r_tpl = np.array(true_pointing_latency[trial_idx])
         tpl.append(r_tpl)
@@ -1245,6 +1282,8 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         fpl.append(r_fpl)
         r_ffpl = np.array(false_frame_pointing_latency[trial_idx])
         ffpl.append(r_ffpl)
+        in_npgl.append(np.array(in_non_pointing_gesture_latency[trial_idx]))
+        out_npgl.append(np.array(out_non_pointing_gesture_latency[trial_idx]))
 
         # if log:
         #     r_tpl_mean = r_tpl.mean()
@@ -1261,6 +1300,8 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     tpl = np.concat(tpl)
     fpl = np.concat(fpl)
     ffpl = np.concat(ffpl)
+    in_npgl = np.concat(in_npgl)
+    out_npgl = np.concat(out_npgl)
 
     if log:
         tpl_mean = tpl.mean()
@@ -1318,7 +1359,9 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         # latency
         "True Raw Latencies": tpl,
         "False Raw Latencies": fpl,
-        "False Frame Raw Latencies": ffpl
+        "False Frame Raw Latencies": ffpl,
+        "Within Non-Pointing Gesture Raw Latencies": in_npgl,
+        "Outside Non-Pointing Gesture Raw Latencies": out_npgl
     }
 
 def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_length, sample_rate):
@@ -1406,8 +1449,7 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     metrics_table.add_row("FP Rate", f"{frame_fp_mean:.2f}% ({frame_fp_std:.2f})", "False positive rate, mean and standard deviation")
     metrics_table.add_row("FN Rate", f"{frame_fn_mean:.2f}% ({frame_fn_std:.2f})", "False negative rate, mean and standard deviation")
 
-    # Latency
-    # console.log(f'{metrics["True Mean Latency"]}')
+    # Pointing Latency
     true_latency = (metrics["True Raw Latencies"] / sample_rate) / prediction_length
     false_latency = (metrics["False Raw Latencies"] / sample_rate) / prediction_length
     false_frame_latency = (metrics["False Frame Raw Latencies"] / sample_rate) / prediction_length
@@ -1416,10 +1458,10 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
 
     false_latency_mean = false_latency.mean()
     false_latency_sd = false_latency.std()
-    early_false_latency = false_latency[false_latency<1]
+    early_false_latency = false_latency[false_latency<=0.]
     early_false_latency_mean = early_false_latency.mean()
     early_false_latency_sd = early_false_latency.std()
-    late_false_latency = false_latency[false_latency>0]
+    late_false_latency = false_latency[false_latency>0.]
     late_false_latency_mean = late_false_latency.mean()
     late_false_latency_sd = late_false_latency.std()
 
@@ -1433,7 +1475,7 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     late_false_frame_latency_sd = late_false_frame_latency.std()
 
     metrics_table.add_section()
-    metrics_table.add_row("Model Latency", "", "How early/late pointing predictions are made compared to ground truth")
+    metrics_table.add_row("Pointing Latency", "", "How early/late pointing predictions are made compared to ground truth")
     metrics_table.add_row("Valid Event Latency", f"{true_latency_mean:.2f} (S.D.={true_latency_sd:.2f}, N={true_latency.shape[0]})", "Latency of valid predictions")
     metrics_table.add_row("Invalid Event Latency", f"{false_latency_mean:.2f} (S.D.={false_latency_sd:.2f}, N={false_latency.shape[0]})", "Latency of invalid predictions (negative: pre-hold, positive: post-hold)")
     metrics_table.add_row("Early Invalid Event Latency", f"{early_false_latency_mean:.2f} (S.D.={early_false_latency_sd:.2f}, N={early_false_latency.shape[0]})", "Latency of invalid predictions before the hold phase")
@@ -1443,54 +1485,146 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     metrics_table.add_row("Late Invalid Frames Latency", f"{late_false_frame_latency_mean:.2f} (S.D.={late_false_frame_latency_sd:.2f}, N={late_false_frame_latency.shape[0]})", "Latency of invalid predictions for each predicted pointing frame (Post-HOLD)")
     metrics_csv.extend([true_latency_mean, false_latency_mean, early_false_latency_mean, late_false_latency_mean, false_frame_latency_mean, early_false_frame_latency_mean, late_false_frame_latency_mean])
 
+    # Non-Pointing Latency
+    npg_latency = (metrics["Within Non-Pointing Gesture Raw Latencies"] / sample_rate) / prediction_length
+    false_npg_latency = (metrics["Outside Non-Pointing Gesture Raw Latencies"] / sample_rate) / prediction_length
+    npg_latency_mean = npg_latency.mean()
+    npg_latency_sd = npg_latency.std()
+    early_npg_latency = false_npg_latency[false_npg_latency<=0.]
+    early_npg_latency_mean = early_npg_latency.mean()
+    early_npg_latency_sd = early_npg_latency.std()
+    late_npg_latency = false_npg_latency[false_npg_latency>0.]
+    late_npg_latency_mean = late_npg_latency.mean()
+    late_npg_latency_sd = late_npg_latency.std()
+    metrics_csv.extend([early_npg_latency_mean,npg_latency_mean,late_npg_latency])
+
+    metrics_table.add_section()
+    metrics_table.add_row("Non-Pointing Latency", "", "How early/late pointing predictions are made for non-pointing gestures")
+    metrics_table.add_row("Within Gesture Latency", f"{npg_latency_mean:.2f} (S.D.={npg_latency_sd:.2f}, N={npg_latency.shape[0]})", "Latency of predictions within non-pointing gestures")
+    metrics_table.add_row("Pre-Gesture Latency", f"{early_npg_latency_mean:.2f} (S.D.={early_npg_latency_sd:.2f}, N={early_npg_latency.shape[0]})", "Latency of predictions before non-pointing gestures")
+    metrics_table.add_row("Post-Gesture Latency", f"{late_npg_latency_mean:.2f} (S.D.={late_npg_latency_sd:.2f}, N={late_npg_latency.shape[0]})", "Latency of predictions after non-pointing gestures")
+
     console.print(metrics_table)
+    with open(metrics_path, 'a') as metrics_file:
+        metrics_file.write(f"{','.join([str(m) for m in metrics_csv])}\n")
 
-    start = int(np.floor(min([np.min(true_latency), np.min(false_latency), np.min(false_frame_latency)])))
-    end = int(np.ceil(max([np.max(true_latency), np.max(false_latency), np.max(false_frame_latency)])))
-    # width = end-start
-    bin_count = 100
-    # if width/bin_count<0:
-    #     bin_count = width
+    bin_count = 20
 
-    fig, axes = plt.subplots(figsize=(16, 8))
-    hist_bins = np.linspace(start, end, bin_count+1)
-    valid_hist, _ = np.histogram(true_latency, bins=hist_bins, range=(start, end))
-    early_hist, _ = np.histogram(early_false_latency, bins=hist_bins, range=(start, end))
-    late_hist, _ = np.histogram(late_false_latency, bins=hist_bins, range=(start, end))
-    fig.suptitle(f"{title} - Latency Histogram")
+    # Pointing Gesture Latency
+    fig, axes = plt.subplots(ncols=3, figsize=(16, 8), sharey=True)
 
-    axes.hist([hist_bins[:-1] for _ in range(3)], hist_bins, histtype='bar', stacked=True, edgecolor='k', linewidth=0.2, weights=[early_hist, valid_hist, late_hist], color=["#8F6F44","#415E85", "#850606"], label=["Early", "Valid", "Late"])
-    axes.set_ylabel("Count")
-    axes.set_xlabel("Prediction Windows")
-    axes.set_yscale('log')
-    # axes.set_title("Invalid")
-    
-    # axes[1].hist(hist_bins[:-1], hist_bins, histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=valid_hist, color="#415E85")
-    # axes[1].set_ylabel("Count")
-    # axes[1].set_title("Valid")
-    
-    # axes[1].hist(hist_bins[:-1], hist_bins, histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=valid_hist, color="#8F4444")
-    # axes[1].set_ylabel("Count")
-    # axes[0].set_title("Valid")
-    
-    # axes[2].hist(hist_bins[:-1], hist_bins, histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=[late_hist], color=["#415E85", "#8F4444", "#5E1010"], labels=["Valid Events", "Invalid Events", "Invalid Frames"])
-    # axes[2].set_xlabel("Frames")
-    # axes[2].set_ylabel("Count")
-    # axes[2].set_title("Late")
-    
-    axes.legend()
-    # plt.show(block=False)
+    ## Early
+    if early_false_latency.shape[0] > 0:
+        early_start = int(np.floor(np.min(early_false_latency)))
+        early_end = int(np.ceil(np.max(early_false_latency)))
+        early_hist_bins = np.linspace(early_start, early_end, bin_count+1)
+        early_hist, _ = np.histogram(early_false_latency, bins=early_hist_bins, range=(early_start, early_end))
+        axes[0].hist(early_hist_bins[:-1], early_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=early_hist, color="#8F6F44")
+        axes[0].set_yscale('log')
+        del early_hist_bins, early_hist
+    else:
+        axes[0].text(0.5, 0.5, "N/A...", color='r')
+    axes[0].set_ylabel("Detection Event Count (log)")
+    axes[0].set_xlabel("# Prediction Windows")
+    axes[0].set_title("Early Detection Event Latency")
+
+    ## Valid
+    if true_latency.shape[0] > 0:
+        valid_start = int(np.floor(np.min(true_latency)))
+        valid_end = int(np.ceil(np.max(true_latency)))
+        valid_hist_bins = np.linspace(valid_start, valid_end, bin_count+1)
+        valid_hist, _ = np.histogram(true_latency, bins=valid_hist_bins, range=(valid_start, valid_end))
+        axes[1].hist(valid_hist_bins[:-1], valid_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=valid_hist, color="#415E85")
+        axes[1].set_yscale('log')
+        del valid_hist_bins, valid_hist
+    else:
+        axes[1].text(0.5, 0.5, "N/A...", color='r')
+    axes[1].set_xlabel("# Prediction Windows")
+    axes[1].set_title("Valid Detection Event Latency")
+
+    ## Late
+    if late_false_latency.shape[0] > 0:
+        late_start = int(np.floor(np.min(late_false_latency)))
+        late_end = int(np.ceil(np.max(late_false_latency)))
+        late_hist_bins =  np.linspace(late_start, late_end, bin_count+1)
+        late_hist, _ = np.histogram(late_false_latency, bins=late_hist_bins, range=(late_start, late_end))
+        axes[2].hist(late_hist_bins[:-1], late_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=late_hist, color="#8F4444")
+        axes[2].set_yscale('log')
+        del late_hist_bins, late_hist
+    else:
+        axes[2].text(0.5, 0.5, "N/A...", color='r')
+    axes[2].set_xlabel("# Prediction Windows")
+    axes[2].set_title("Late Detection Event Latency")
+
+    ## Save
+    fig.suptitle(f"{title} - Pointing Gesture Detection Event Latency Histograms")
     strict_path = join(metrics_plots, model_config[1])
     if not isdir(strict_path):
         mkdir(strict_path)
     model_config_path = join(strict_path, model_config[0])
     if not isdir(model_config_path):
         mkdir(model_config_path)
-    latency_fig_path = join(model_config_path, f"{model_config[2]}_Latency.png")
+    latency_fig_path = join(model_config_path, f"{model_config[2]}_PGLatency.png")
     fig.savefig(latency_fig_path)
+    plt.close(fig)
 
-    with open(metrics_path, 'a') as metrics_file:
-        metrics_file.write(f"{','.join([str(m) for m in metrics_csv])}\n")
+    # Non-Pointing Gesture Latency
+    fig, axes = plt.subplots(ncols=3, figsize=(16, 8), sharey=True)
+
+    ## Early
+    if early_npg_latency.shape[0] > 0:
+        early_start = int(np.floor(np.min(early_npg_latency)))
+        early_end = int(np.ceil(np.max(early_npg_latency)))
+        early_hist_bins = np.linspace(early_start, early_end, bin_count+1)
+        early_hist, _ = np.histogram(early_npg_latency, bins=early_hist_bins, range=(early_start, early_end))
+        axes[0].hist(early_hist_bins[:-1], early_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=early_hist, color="#8F6F44")
+        axes[0].set_yscale('log')
+        del early_hist_bins, early_hist
+    else:
+        axes[0].text(0.5, 0.5, "N/A...", color='r')
+    axes[0].set_ylabel("Detection Event Count (log)")
+    axes[0].set_xlabel("# Prediction Windows")
+    axes[0].set_title("Pre-Gesture Detection Event Latency")
+
+    ## Valid
+    if npg_latency.shape[0] > 0:
+        valid_start = int(np.floor(np.min(npg_latency)))
+        valid_end = int(np.ceil(np.max(npg_latency)))
+        valid_hist_bins = np.linspace(valid_start, valid_end, bin_count+1)
+        valid_hist, _ = np.histogram(npg_latency, bins=valid_hist_bins, range=(valid_start, valid_end))
+        axes[1].hist(valid_hist_bins[:-1], valid_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=valid_hist, color="#415E85")
+        axes[1].set_yscale('log')
+        del valid_hist_bins, valid_hist
+    else:
+        axes[1].text(0.5, 0.5, "N/A...", color='r')
+    axes[1].set_xlabel("# Prediction Windows")
+    axes[1].set_title("In-Gesture Detection Event Latency")
+
+    ## Late
+    if late_npg_latency.shape[0] > 0:
+        late_start = int(np.floor(np.min(late_npg_latency)))
+        late_end = int(np.ceil(np.max(late_npg_latency)))
+        late_hist_bins =  np.linspace(late_start, late_end, bin_count+1)
+        late_hist, _ = np.histogram(late_npg_latency, bins=late_hist_bins, range=(late_start, late_end))
+        axes[2].hist(late_hist_bins[:-1], late_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=late_hist, color="#8F4444")
+        axes[2].set_yscale('log')
+        del late_hist_bins, late_hist
+    else:
+        axes[2].text(0.5, 0.5, "N/A...", color='r')
+    axes[2].set_xlabel("# Prediction Windows")
+    axes[2].set_title("Post-Gesture Detection Event Latency")
+
+    ## Save
+    fig.suptitle(f"{title} - Non-Pointing Gesture Detection Event Latency Histograms")
+    strict_path = join(metrics_plots, model_config[1])
+    if not isdir(strict_path):
+        mkdir(strict_path)
+    model_config_path = join(strict_path, model_config[0])
+    if not isdir(model_config_path):
+        mkdir(model_config_path)
+    latency_fig_path = join(model_config_path, f"{model_config[2]}_NPGLatency.png")
+    fig.savefig(latency_fig_path)
+    plt.close(fig)
 
     return handed_trial_accuracy_mean
 
@@ -1569,31 +1703,49 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     relaxed_eval = ("Relaxed (START & HOLD)", [pointing_class, pointing_class-1])
 
     model_configurations = [
-        ( 
-            "Require Start With Hold Threshold", 
-            lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes), 
-            [
-                (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, b))
-                for t in [0.65, 0.7, 0.75, 0.8] for i in [3, 2, 4, 6, 8] for j in [6, 5, 10, 15] for b in [True, False] if i<=j
-            ] if pointing_class > 1 else None,
-            True
-        ),
         (
             "Require Contiguous Start", 
             lambda t: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes), 
             [
-                (f"{i}-contiguous-start-prior-to-hold_{j}-buffer", (i, j)) 
-                for i in range(2,7) for j in range(5,10) if i<=j
+                (f"{i}-contiguous-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j)) 
+                for t in [0.75,0.8] for i in [3,5,7] for j in [7,10,15] if i<=j
             ] if pointing_class > 1 else None, 
-            True
+            False
         ),
+        ( 
+            "Require Start With Hold Threshold", 
+            lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes), 
+            [
+                (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True))
+                for t in [0.75,0.8] for i in [4, 6, 8] for j in [6, 5, 10, 15] if i<=j
+            ] if pointing_class > 1 else None,
+            False
+        ),
+        # ( 
+        #     "Require Start With Hold Threshold", 
+        #     lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes), 
+        #     [
+        #         (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, b))
+        #         for t in [0.65, 0.7, 0.75, 0.8] for i in [3, 2, 4, 6, 8] for j in [6, 5, 10, 15] for b in [True, False] if i<=j
+        #     ] if pointing_class > 1 else None,
+        #     False
+        # ),
+        # (
+        #     "Require Contiguous Start", 
+        #     lambda t: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes), 
+        #     [
+        #         (f"{i}-contiguous-start-prior-to-hold_{j}-buffer", (i, j)) 
+        #         for i in range(2,7) for j in range(5,10) if i<=j
+        #     ] if pointing_class > 1 else None, 
+        #     True
+        # ),
         (
             "Require Min Hold", 
             lambda t: FreePointDetection(models, lambda: RequireMinimumHoldDuration(pointing_class, *t), input_features, model_class_sizes), 
             [
-                (f"{i}-hold", (i, i)) for i in range(1,5)
+                (f"{i}-hold_threshold-{t}", (t, i, i)) for t in [0.75,0.8] for i in range(1,4)
             ] if pointing_class > 1 else None, 
-            True
+            False
         ), 
         (
             "Naive", 
@@ -1614,7 +1766,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     if not isdir(metrics_plots):
         mkdir(metrics_plots)
     with open(metrics_path, 'w') as metrics_file:
-        metrics_file.write("Config Name,Strictness,Threshold,Accuracy,True Positive Rate,True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Negative Rate,Handed Accuracy,Handed True Positive Rate,Handed True Negative Rate,Handed False Positive Rate,Handed False Positive Rate (I),Handed False Positive Rate (II),Handed False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Valid Latency,Invalid Latency,Early Invalid Latency,Late Invalid Latency,Invalid Frame Latency,Early Invalid Frame Latency,Late Invalid Frame Latency\n")
+        metrics_file.write("Config Name,Strictness,Threshold,Accuracy,True Positive Rate,True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Negative Rate,Handed Accuracy,Handed True Positive Rate,Handed True Negative Rate,Handed False Positive Rate,Handed False Positive Rate (I),Handed False Positive Rate (II),Handed False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Valid Latency,Invalid Latency,Early Invalid Latency,Late Invalid Latency,Invalid Frame Latency,Early Invalid Frame Latency,Late Invalid Frame Latency,Pre Non-Pointing Latency,Within Non-Pointing Latency,Post Non-Pointing Latency\n")
 
     with Progress(console=console) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
@@ -1625,7 +1777,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
             if thresholds is None:
                 console.print(f"Skipping {model_name} as it is not applicable for the underlying model")
                 continue
-            for strictness_level, accepted_gt_pointing_labels in [strict_eval] if strict_evaluation_only else [strict_eval, relaxed_eval]:
+            for strictness_level, accepted_gt_pointing_labels in [strict_eval] if strict_evaluation_only else [relaxed_eval, strict_eval]:
                 if len(accepted_gt_pointing_labels) > pointing_class:
                     console.print(f"Skipping {strictness_level} evaluation as there are no start phases in the ground truth")
                     continue
