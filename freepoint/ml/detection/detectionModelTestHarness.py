@@ -407,13 +407,9 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
             predicted_pointing_class[:] = np.rint(prediction_labels).astype(int)
             detected_pointing_phases[:] = prediction_labels >= self.threshold
         else:
-            if self.apply_threshold_to_hold_only:
-                predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
-                detected_pointing_phases[:] = (prediction_labels[:, self.pointing_label] >= self.threshold)
-            else:
-                predicted_pointing_class[(prediction_labels[:, self.pointing_label-1] >= self.threshold)] = self.pointing_label-1
-                predicted_pointing_class[(prediction_labels[:, self.pointing_label] >= self.threshold)] = self.pointing_label
-                detected_pointing_phases[:] = (predicted_pointing_class == self.pointing_label)
+            predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
+            detected_pointing_phases[:] = (prediction_labels[:, self.pointing_label] >= self.threshold)
+            
         
         # Find frames for which pointing was predicted and adjust for buffer length
         hold_phase_indices = (np.nonzero(detected_pointing_phases)[0] + buffer_size).tolist()
