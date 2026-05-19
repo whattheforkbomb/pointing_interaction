@@ -392,7 +392,7 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
     '''
     def __init__(self, pointing_label:int, threshold:float, min_start_sequence_length:int, buffer_size:int):
         super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window, where it is preceded by {min_start_sequence_length} predicted START frames within the last {buffer_size} frames")
-        # self.start_phase_threshold = start_phase_threshold
+        self.threshold = threshold
         self.min_start_sequence_length = min_start_sequence_length
         self.valid_sequence_mask = np.full(self.min_start_sequence_length, 1)
         # Will just contain True if frame contained a start phase
@@ -1055,9 +1055,9 @@ def evaluate_detection(
             prediction_start_frame = window_end_frame-prediction_length
             if ground_truth.ndim == 1 or ground_truth.shape[1] == 1:
                 if using_joint_classes:
-                    gt_left[ground_truth[:]<=pointing_class] = ground_truth[ground_truth[:]<=pointing_class, 0]
+                    gt_left[ground_truth[:]<=pointing_class] = ground_truth[ground_truth[:]<=pointing_class]
                     # gt_right[ground_truth[:]==0] = ground_truth[ground_truth[:]==0, 0]
-                    gt_right[ground_truth[:]>pointing_class] = ground_truth[(ground_truth[:]>pointing_class), 0]-pointing_class
+                    gt_right[ground_truth[:]>pointing_class] = ground_truth[(ground_truth[:]>pointing_class)]-pointing_class
                 else:
                     if "mirror" in trial_key:
                         if not model.one_handed:
