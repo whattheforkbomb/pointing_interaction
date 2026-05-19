@@ -39,7 +39,7 @@ import matplotlib as mpl
 import torch
 from hmmlearn.hmm import GaussianHMM
 
-console = Console()
+console = Console(width=120)
 
 class PointingDetection():
     def __init__(self, raw_labels, detected_pointing_phases, pointing_event):
