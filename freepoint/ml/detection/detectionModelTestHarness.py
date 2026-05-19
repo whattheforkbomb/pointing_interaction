@@ -563,11 +563,11 @@ class FreePointDetection():
             else:
                 # joint labels (5 classes)
                 left_predictions = np.zeros((predictions.shape[0], 3))
-                left_predictions[:, 1:] = predictions[1:3]
+                left_predictions[:, 1:] = predictions[:, 1:3]
                 left_predictions[:, 0] = np.max(predictions[:, [0,3,4]], dim=1)
 
                 right_predictions = np.zeros((predictions.shape[0], 3))
-                right_predictions[:, 1:] = predictions[3:]
+                right_predictions[:, 1:] = predictions[:, 3:]
                 right_predictions[:, 0] = np.max(predictions[:, [0,1,2]], dim=1)
 
         # TODO - Ideally, once frames are labelled, post-hoc processing should be handled in another thread, processing off a queue.
