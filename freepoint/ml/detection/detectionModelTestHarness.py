@@ -909,14 +909,15 @@ def evaluate_detection(
                     handed_false_positives_ii = True
                 elif left_hand.pointing_event is not None:
                     handed_false_positives_ii = True
-            case _:
+            case _: # Both
                 if left_hand.pointing_event is not None or right_hand.pointing_event is not None:
                     left_trial_frame = None if left_hand.pointing_event is None else window_start + (left_hand.pointing_event*5)
                     right_trial_frame = None if right_hand.pointing_event is None else window_start + (right_hand.pointing_event*5)
+
                     # Pick the worst frame of the two
                     if left_trial_frame is not None and left_trial_frame < gesture_frames[0]: # pre
                         trial_frame = right_trial_frame if right_trial_frame is not None and right_trial_frame < left_trial_frame else left_trial_frame
-                    elif left_trial_frame > gesture_frames[0]: # post
+                    elif left_trial_frame is not None and left_trial_frame > gesture_frames[0]: # post
                         trial_frame = right_trial_frame if right_trial_frame is not None and right_trial_frame > left_trial_frame else left_trial_frame
                     elif right_trial_frame is not None and (right_trial_frame < gesture_frames[0] or right_trial_frame > gesture_frames[1]): # right pre or post
                         trial_frame = right_trial_frame
