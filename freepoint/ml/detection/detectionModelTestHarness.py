@@ -810,59 +810,61 @@ def load_model_and_dataset(checkpoint_dir, trials, model_path, architecture, exp
 def evaluate_detection(
         model:FreePointDetection, using_joint_classes: bool, pointing_class: int,
         dataset:PointingDataset, trials:dict[str,tuple[dict[str,Any],list[tuple[int,int,int]]]], 
-        p_bar:Progress, accepted_gt_pointing_labels:list[int], fold_idx:int
+        p_bar:Progress, accepted_gt_pointing_labels:list[int], distance:int, fold_idx:int
     ):
     # TP - Pointing detected only during the hold phase of a pointing gesture
     # FP (I) - Pointing detected in non-pointing phase of a pointing gesture (early or late detection)
     # FN - Pointing not detected during a pointing gesture
     def pointing_detection_accuracy(
-            on_hand:PointingDetection, off_hand:PointingDetection, gt:np.ndarray, accepted_gt_pointing_labels:list[int], anyHit:bool,
-            true_positives:bool, false_positives_i:bool, handed_true_positives:bool, handed_false_positives_i:bool, 
-            handed_frame_tp_rate:int, handed_frame_fp_rate:int, handed_frame_tn_rate:int, handed_frame_fn_rate:int, 
-            latency_succeeded:list[int], latency_failed:list[int], frame_latency_failed:list[int], hold_frames: tuple[int,int], window_start:int
+            on_hand:PointingDetection, off_hand:PointingDetection, gt:np.ndarray, accepted_gt_pointing_labels:list[int], distance:int,
+            any_hit:bool, true_positives_i:bool, true_positives_ii:bool, false_positives_i:bool, false_positives_ii:bool,
+            handed_frame_tp_rate:int, handed_frame_fp_rate:int, handed_frame_tn_rate:int, handed_frame_fn_rate:int, pointing_frames:int,
+            latency_succeeded:list[int], latency_failed:list[int], hold_frames: tuple[int,int], window_start:int
         ):
         
-        pointing_frames = np.isin(gt, accepted_gt_pointing_labels)
-        non_pointing_frames = ~pointing_frames
-        off_hand_non_pointing_frames = ~off_hand.detected_pointing_phases
+        accepted_pointing_frames = np.isin(gt, accepted_gt_pointing_labels)
+        actual_pointing_frames = (gt == pointing_class)
+        pointing_frames = pointing_frames + np.sum(actual_pointing_frames)
+        non_pointing_frames = ~actual_pointing_frames
         on_hand_non_pointing_frames = ~on_hand.detected_pointing_phases
+        off_hand_non_pointing_frames = ~off_hand.detected_pointing_phases
 
+        # During Pointing (only pointing frames relevant)
+        # Pointing detected when it occurs
         handed_frame_tp_rate = handed_frame_tp_rate + np.sum(
-            (on_hand.detected_pointing_phases & off_hand_non_pointing_frames) & pointing_frames
+            actual_pointing_frames & (on_hand.detected_pointing_phases & off_hand_non_pointing_frames)
         )
+        # During Pointing and wrong hand, or outside pointing and pointing hand (all frames relevant)
+        # Pointing detected when it didn't
         handed_frame_fp_rate = handed_frame_fp_rate + np.sum(
-            (on_hand.detected_pointing_phases & non_pointing_frames) | off_hand.detected_pointing_phases
+            off_hand.detected_pointing_phases | (non_pointing_frames & on_hand.detected_pointing_phases)
         )
+        # During Non-Pointing (only care about non-pointing frames)
+        # No pointing detected while not pointing
         handed_frame_tn_rate = handed_frame_tn_rate + np.sum(
-            (on_hand_non_pointing_frames & non_pointing_frames) & off_hand_non_pointing_frames
+            non_pointing_frames & (off_hand_non_pointing_frames & on_hand_non_pointing_frames)
         )
+        # During pointing (only pointing frames relevant)
+        # No pointing detected when pointing occurred
         handed_frame_fn_rate = handed_frame_fn_rate + np.sum(
-            (on_hand_non_pointing_frames & pointing_frames) & off_hand_non_pointing_frames
+            actual_pointing_frames & (on_hand_non_pointing_frames & off_hand_non_pointing_frames)
         )
-
-        non_zero_indices = np.nonzero(on_hand.detected_pointing_phases | ~pointing_frames)
-        if len(non_zero_indices) > 0:
-            non_zero_indices = (non_zero_indices[0]*5) + window_start
-            early = (non_zero_indices <= hold_frames[0])
-            non_zero_indices[early] = non_zero_indices[early] - hold_frames[0]
-            non_zero_indices[~early] = non_zero_indices[~early] - hold_frames[1]
-            frame_latency_failed.extend(non_zero_indices.tolist())
 
         if on_hand.pointing_event is not None:
             trial_frame = window_start + (on_hand.pointing_event*5)
             # Pointing is detected
-            if pointing_frames[on_hand.pointing_event]:
-                anyHit = True
+            if accepted_pointing_frames[on_hand.pointing_event] and (hold_frames[0]-trial_frame < distance):
+                any_hit = True
                 latency_succeeded.append(trial_frame-hold_frames[0])
                 if not false_positives_i:
-                    true_positives = True
-                if not handed_false_positives_i:
-                    handed_true_positives = True
+                    true_positives_i = True
+                if not false_positives_ii:
+                    true_positives_ii = True
             else:
                 false_positives_i = True
-                handed_false_positives_i = True
-                true_positives = False
-                handed_true_positives = False
+                false_positives_ii = True
+                true_positives_i = False
+                true_positives_ii = False
                 if trial_frame <= hold_frames[0]:
                     latency_failed.append(trial_frame-hold_frames[0])
                 else:
@@ -870,17 +872,22 @@ def evaluate_detection(
                     latency_failed.append(delay if delay > 0 else 1)
         
         if off_hand.pointing_event is not None:
-            handed_false_positives_i = True
-            handed_true_positives = False
+            false_positives_ii = True
+            true_positives_ii = False
+            trial_frame = window_start + (off_hand.pointing_event*5)
+            if trial_frame <= hold_frames[0]:
+                latency_failed.append(trial_frame-hold_frames[0])
+            else:
+                delay = trial_frame-hold_frames[1]
+                latency_failed.append(delay if delay > 0 else 1)
 
-        return anyHit, true_positives, false_positives_i, handed_true_positives, handed_false_positives_i, handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate
+        return any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames
     
     # TN - Pointing not detected during non-pointing gestures
     # FP (II) - Pointing detected in non-pointing gesture
     def non_pointing_detection_accuracy(
-            left_hand:PointingDetection, right_hand:PointingDetection, hand:str,
-            false_positives_ii:bool, handed_false_positives_ii:bool,
-            handed_frame_fp_rate:int, handed_frame_tn_rate:int, 
+            left_hand:PointingDetection, right_hand:PointingDetection,
+            false_positives_iii:bool, handed_frame_fp_rate:int, handed_frame_tn_rate:int, 
             within_latency:list[int], without_latency: list[int], gesture_frames: tuple[int,int], window_start:int
         ):
         left_hand_non_pointing_frames = ~left_hand.detected_pointing_phases
@@ -894,41 +901,24 @@ def evaluate_detection(
         )
         
         trial_frame = None
-        match hand:
-            case "LEFT":
-                if left_hand.pointing_event is not None:
-                    trial_frame = window_start + (left_hand.pointing_event*5)
-                    false_positives_ii = True
-                    handed_false_positives_ii = True
-                elif right_hand.pointing_event is not None:
-                    handed_false_positives_ii = True
-            case "RIGHT":
-                if right_hand.pointing_event is not None:
-                    trial_frame = window_start + (right_hand.pointing_event*5)
-                    false_positives_ii = True
-                    handed_false_positives_ii = True
-                elif left_hand.pointing_event is not None:
-                    handed_false_positives_ii = True
-            case _: # Both
-                if left_hand.pointing_event is not None or right_hand.pointing_event is not None:
-                    left_trial_frame = None if left_hand.pointing_event is None else window_start + (left_hand.pointing_event*5)
-                    right_trial_frame = None if right_hand.pointing_event is None else window_start + (right_hand.pointing_event*5)
+        if left_hand.pointing_event is not None or right_hand.pointing_event is not None:
+            false_positives_iii = True
 
-                    # Pick the worst frame of the two
-                    if left_trial_frame is not None and left_trial_frame < gesture_frames[0]: # pre
-                        trial_frame = right_trial_frame if right_trial_frame is not None and right_trial_frame < left_trial_frame else left_trial_frame
-                    elif left_trial_frame is not None and left_trial_frame > gesture_frames[0]: # post
-                        trial_frame = right_trial_frame if right_trial_frame is not None and right_trial_frame > left_trial_frame else left_trial_frame
-                    elif right_trial_frame is not None and (right_trial_frame < gesture_frames[0] or right_trial_frame > gesture_frames[1]): # right pre or post
-                        trial_frame = right_trial_frame
-                    elif right_trial_frame is not None and left_trial_frame is not None: # both within
-                        trial_frame = min(right_trial_frame, left_trial_frame) # take earliest
-                    else: # one within
-                        trial_frame = right_trial_frame if right_trial_frame is not None else left_trial_frame
+            left_trial_frame = None if left_hand.pointing_event is None else window_start + (left_hand.pointing_event*5)
+            right_trial_frame = None if right_hand.pointing_event is None else window_start + (right_hand.pointing_event*5)
 
-                    false_positives_ii = True
-                    handed_false_positives_ii = True
-        
+            # Pick the worst frame of the two
+            if left_trial_frame is not None and left_trial_frame < gesture_frames[0]: # pre
+                trial_frame = right_trial_frame if right_trial_frame is not None and right_trial_frame < left_trial_frame else left_trial_frame
+            elif left_trial_frame is not None and left_trial_frame > gesture_frames[0]: # post
+                trial_frame = right_trial_frame if right_trial_frame is not None and right_trial_frame > left_trial_frame else left_trial_frame
+            elif right_trial_frame is not None and (right_trial_frame < gesture_frames[0] or right_trial_frame > gesture_frames[1]): # right pre or post
+                trial_frame = right_trial_frame
+            elif right_trial_frame is not None and left_trial_frame is not None: # both within
+                trial_frame = min(right_trial_frame, left_trial_frame) # take earliest
+            else: # one within
+                trial_frame = right_trial_frame if right_trial_frame is not None else left_trial_frame
+
         if trial_frame is not None:
             if trial_frame < gesture_frames[0]: # pre
                 without_latency.append(trial_frame-gesture_frames[0])
@@ -937,7 +927,7 @@ def evaluate_detection(
             else: # within
                 within_latency.append(trial_frame-gesture_frames[0])
 
-        return false_positives_ii, handed_false_positives_ii, handed_frame_fp_rate, handed_frame_tn_rate
+        return false_positives_iii, handed_frame_fp_rate, handed_frame_tn_rate
     
     evaluation_results = {}
     
@@ -954,17 +944,13 @@ def evaluate_detection(
         # How often do we successfully detect a gesture, independent of any erroneous predictions for the trial
         "Any Hit": [], # where the hold phase was correctly identified for at least one valid frame, or null for non-pointing gesture
         # Trial Level 'accuracy', only accounting for the 'on-hand'
-        "True Positives": [], # Pointing detected only during the hold phase of a pointing gesture
+        "True Positives (I)": [], # Pointing detected only during the hold phase of a pointing gesture
+        "True Positives (II)": [], # Pointing detected only during the hold phase of a pointing gesture
         "True Negatives": [], # Pointing not detected during non-pointing gestures
-        "False Positives (I)": [], # Pointing detected in non-pointing phase of a pointing gesture (early or late detection)
-        "False Positives (II)": [], # Pointing detected in non-pointing gesture
+        "False Positives (I)": [], # Pointing detected in non-pointing phase of a pointing gesture (early or late detection) (Pointing Hand)
+        "False Positives (II)": [], # Pointing detected in non-pointing phase of a pointing gesture (early or late detection) (Either hand)
+        "False Positives (III)": [], # Pointing detected in non-pointing gesture
         "False Negatives": [], # Pointing not detected during a pointing gesture
-        # Trial Level 'accuracy', accounting both hands
-        "Handed True Positives": [], # Pointing detected only during the hold phase of a pointing gesture
-        "Handed True Negatives": [], # Pointing not detected during non-pointing gestures
-        "Handed False Positives (I)": [], # Pointing detected in non-pointing phase of a pointing gesture (early or late detection)
-        "Handed False Positives (II)": [], # Pointing detected in non-pointing gesture
-        "Handed False Negatives": [], # Pointing not detected during a pointing gesture
         # What's the window/frame level accuracy when looking at both hands?
         "Handed Frame-Level TP Rate": [],
         "Handed Frame-Level TN Rate": [],
@@ -991,18 +977,13 @@ def evaluate_detection(
 
         # Trial Level Accuracy
         any_hit             = False # Was pointing accurately detected at least once?
-        true_positives      = False # TP      - Pointing detected only during the hold phase of a pointing gesture
-        false_positives_i   = False # FP (I)  - Pointing detected in non-pointing phase of a pointing gesture (early or late detection)
-        false_positives_ii  = False # FP (II) - Pointing detected in non-pointing gesture
-        true_negatives      = False # TN      - Pointing not detected during non-pointing gestures
-        false_negatives     = False # FN      - Pointing not detected during a pointing gesture
-        
-        # Handed Trial Level Accuracy - As above, but with no pointing events on off-hand
-        handed_true_positives       = False
-        handed_false_positives_i    = False
-        handed_false_positives_ii   = False
-        handed_true_negatives       = False
-        handed_false_negatives      = False
+        true_positives_i    = False # TP (I)   - Pointing detected only during the hold phase of a pointing gesture (Pointing hand Only)
+        true_positives_ii   = False # TP (II)  - Pointing detected only during the hold phase of a pointing gesture (Either hand)
+        false_positives_i   = False # FP (I)   - Pointing detected in non-pointing phase of a pointing gesture (early or late detection) (Pointing hand Only)
+        false_positives_ii  = False # FP (II)  - Pointing detected in non-pointing phase of a pointing gesture (early or late detection) (Either hand)
+        false_positives_iii = False # FP (III) - Pointing detected in non-pointing gesture
+        true_negatives      = False # TN       - Pointing not detected during non-pointing gestures
+        false_negatives     = False # FN       - Pointing not detected during a pointing gesture
         
         # Handed Frame Level Accuracy - As above, but getting the rates over each frame
         #   e.g. looking at accuracy of each predicted frame
@@ -1013,20 +994,9 @@ def evaluate_detection(
 
         latency_succeeded       = []
         latency_failed          = []
-        frame_latency_failed    = []
 
         in_npg_latency          = []
         out_npg_latency         = []
-        # non_pointing_latency        = []
-        # non_pointing_frame_latency  = []
-
-        # # Handed Window Level Accuracy - As above, but getting the rates for each window
-        # #   e.g. look at detection from window
-        # handed_window_tp_rate    = 0
-        # handed_window_fpi_rate   = 0
-        # handed_window_fpii_rate  = 0
-        # handed_window_tn_rate    = 0
-        # handed_window_fn_rate    = 0
 
         # process trial windows in order
         trial_windows = sorted(trial_windows, key=lambda x: x[0])
@@ -1071,16 +1041,15 @@ def evaluate_detection(
                 gt_left[:] = ground_truth[:, 0]
                 gt_right[:] = ground_truth[:, 1]
 
-            pointing_frames = pointing_frames + np.sum(np.isin(ground_truth, accepted_gt_pointing_labels))
             
             # evaluate the window accuracy
             if is_left_pointing_gesture:
                 # use the left hand data
-                any_hit, true_positives, false_positives_i, handed_true_positives, handed_false_positives_i, handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate = pointing_detection_accuracy(
-                        left_pointing_event, right_pointing_event, gt_left, accepted_gt_pointing_labels, any_hit, 
-                        true_positives, false_positives_i, handed_true_positives, handed_false_positives_i, 
-                        handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate,
-                        latency_succeeded, latency_failed, frame_latency_failed, hold_frames, prediction_start_frame
+                any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames = pointing_detection_accuracy(
+                        left_pointing_event, right_pointing_event, gt_left, accepted_gt_pointing_labels, distance,
+                        any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, 
+                        handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames,
+                        latency_succeeded, latency_failed, hold_frames, prediction_start_frame
                     )
                 # if (left_pointing_event.pointing_event is not None):
                 #     scaled_frame = prediction_start_frame + (left_pointing_event.pointing_event*5)
@@ -1089,11 +1058,11 @@ def evaluate_detection(
                 #     console.log(f"{window_idx} | {window_start_frame} -> {prediction_start_frame} -> {window_end_frame}: N/A | {hold_frames} -> {scaled_frame-hold_frames[0]}")
             elif is_right_pointing_gesture:
                 # use the right hand data
-                any_hit, true_positives, false_positives_i, handed_true_positives, handed_false_positives_i, handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate = pointing_detection_accuracy(
-                        right_pointing_event, left_pointing_event, gt_right, accepted_gt_pointing_labels, any_hit, 
-                        true_positives, false_positives_i, handed_true_positives, handed_false_positives_i, 
-                        handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate,
-                        latency_succeeded, latency_failed, frame_latency_failed, hold_frames, prediction_start_frame
+                any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames = pointing_detection_accuracy(
+                        left_pointing_event, right_pointing_event, gt_left, accepted_gt_pointing_labels, distance,
+                        any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, 
+                        handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames,
+                        latency_succeeded, latency_failed, hold_frames, prediction_start_frame
                     )
                 # if (right_pointing_event.pointing_event is not None):
                 #     scaled_frame = prediction_start_frame + (right_pointing_event.pointing_event*5)
@@ -1102,10 +1071,9 @@ def evaluate_detection(
                 #     console.log(f"{window_idx} | {window_start_frame} -> {prediction_start_frame} -> {window_end_frame}: N/A | {hold_frames} -> {scaled_frame-hold_frames[0]}")
             else:
                 # We can ignore the ground truth, as it will be all 0, regardless of the hand
-                false_positives_ii, handed_false_positives_ii, handed_frame_fp_rate, handed_frame_tn_rate = non_pointing_detection_accuracy(
-                    left_pointing_event, right_pointing_event, hand,
-                    false_positives_ii, handed_false_positives_ii, 
-                    handed_frame_fp_rate, handed_frame_tn_rate,
+                false_positives_iii, handed_frame_fp_rate, handed_frame_tn_rate = non_pointing_detection_accuracy(
+                    left_pointing_event, right_pointing_event, 
+                    false_positives_iii, handed_frame_fp_rate, handed_frame_tn_rate,
                     in_npg_latency, out_npg_latency, hold_frames, window_start_frame
                 )
 
@@ -1123,21 +1091,19 @@ def evaluate_detection(
         #     console.log(f"  | {trial_log_key} - Right classes: {list(zip(right_classes.values, right_classes.counts))}")
 
         # Could end-up with a window selection that doesn't contain the hold phase depending on resample idx...
-        # Treat instead as a true negative
-        if is_pointing_gesture and pointing_frames < 1 and not true_positives: 
+        #   Treat instead as a true negative
+        if is_pointing_gesture and pointing_frames < 1 and len(accepted_gt_pointing_labels) < 2:
             is_pointing_gesture = False
+        
+        # Validate Negative predictions
         if is_pointing_gesture:
-            if not false_positives_i and not true_positives:
+            if not false_positives_ii and not true_positives_ii:
                 # pointing was not predicted for a pointing gesture
                 false_negatives = True
-            if not handed_false_positives_i and not handed_true_positives:
-                handed_false_negatives = True
         else:
-            if not false_positives_ii:
+            if not false_positives_iii:
                 # pointing was not predicted for a non-pointing gesture
                 true_negatives = True
-            if not handed_false_positives_ii:
-                handed_true_negatives = True
         
         evaluation_results["Is Pointing"].append(1 if is_pointing_gesture else 0)
         evaluation_results["Behaviour"].append(behaviour)
@@ -1146,17 +1112,13 @@ def evaluate_detection(
         evaluation_results["Observed Pointing Frames"].append(pointing_frames)
         evaluation_results["Predicted Frames"].append(predicted_frame_count)
 
-        evaluation_results["True Positives"].append(true_positives)
+        evaluation_results["True Positives (I)"].append(true_positives_i)
+        evaluation_results["True Positives (II)"].append(true_positives_ii)
         evaluation_results["False Positives (I)"].append(false_positives_i)
         evaluation_results["False Positives (II)"].append(false_positives_ii)
+        evaluation_results["False Positives (III)"].append(false_positives_iii)
         evaluation_results["True Negatives"].append(true_negatives)
         evaluation_results["False Negatives"].append(false_negatives)
-
-        evaluation_results["Handed True Positives"].append(handed_true_positives)
-        evaluation_results["Handed False Positives (I)"].append(handed_false_positives_i)
-        evaluation_results["Handed False Positives (II)"].append(handed_false_positives_ii)
-        evaluation_results["Handed True Negatives"].append(handed_true_negatives)
-        evaluation_results["Handed False Negatives"].append(handed_false_negatives)
 
         evaluation_results["Handed Frame-Level TP Rate"].append(handed_frame_tp_rate)
         evaluation_results["Handed Frame-Level FP Rate"].append(handed_frame_fp_rate)
@@ -1165,7 +1127,6 @@ def evaluate_detection(
 
         evaluation_results["True Latency"].append(latency_succeeded)
         evaluation_results["False Latency"].append(latency_failed)
-        evaluation_results["False Frame Latency"].append(frame_latency_failed)
         evaluation_results["Within Non-Pointing Gesture Latency"].append(in_npg_latency)
         evaluation_results["Outside Non-Pointing Gesture Latency"].append(out_npg_latency)
         p_bar.advance(trials_task)
@@ -1196,60 +1157,40 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     if log:
         metrics_table.add_section()
         metrics_table.add_row("One Handed Accuracy", "", "Trial Level Accuracy For Hand Used In Gesture")
-    true_positives = np.array(evaluation_results["True Positives"]).sum()
-    tpr = (true_positives/pointing_trial_count)*100
+    true_positives_i = np.array(evaluation_results["True Positives (I)"]).sum()
+    tpr_i = (true_positives_i/pointing_trial_count)*100
+    true_positives_ii = np.array(evaluation_results["True Positives (II)"]).sum()
+    tpr_ii = (true_positives_ii/pointing_trial_count)*100
     true_negatives = np.array(evaluation_results["True Negatives"]).sum()
     tnr = (true_negatives/non_pointing_trial_count)*100
     false_positives_i = np.array(evaluation_results["False Positives (I)"]).sum()
     fpr_i = (false_positives_i/pointing_trial_count)*100
     false_positives_ii = np.array(evaluation_results["False Positives (II)"]).sum()
-    fpr_ii = (false_positives_ii/non_pointing_trial_count)*100
-    false_positives = false_positives_i + false_positives_ii
+    fpr_ii = (false_positives_ii/pointing_trial_count)*100
+    false_positives_iii = np.array(evaluation_results["False Positives (III)"]).sum()
+    fpr_iii = (false_positives_iii/non_pointing_trial_count)*100
+    false_positives = false_positives_ii + false_positives_iii
     fpr = (false_positives / trial_count)*100
     false_negatives = np.array(evaluation_results["False Negatives"]).sum()
     fnr = (false_negatives/pointing_trial_count)*100
-    accuracy = ((true_positives + true_negatives) / trial_count)*100
+    accuracy = ((true_positives_ii + true_negatives) / trial_count)*100
     if log:
         metrics_table.add_row("Accuracy", f"{accuracy:.2f}%", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
-        metrics_table.add_row("True Positives", f"{true_positives} ({tpr:.2f}%)", "Pointing event/s detected during pointing gesture only")
+        metrics_table.add_row("True Positives (II)", f"{true_positives_ii} ({tpr_ii:.2f}%)", "Pointing event/s correctly detected on the pointing hand only")
+        metrics_table.add_row("False Positives (III)", f"{false_positives_iii} ({fpr_iii:.2f}%)", "Pointing event/s detected during non-pointing gestures")
+        metrics_table.add_row("False Negatives", f"{false_negatives} ({fnr:.2f}%)", "Pointing event/s not detected during pointing gestures\n")
         metrics_table.add_row("True Negatives", f"{true_negatives} ({tnr:.2f}%)", "Pointing event/s not detected during non-pointing gestures")
-        metrics_table.add_row("False Positives", f"{false_positives} ({fpr:.2f}%)", "Pointing event/s detected early/late for pointing gesture")
-        metrics_table.add_row("False Positives (I)", f"{false_positives_i} ({fpr_i:.2f}%)", "Pointing event/s detected early/late for pointing gesture")
-        metrics_table.add_row("False Positives (II)", f"{false_positives_ii} ({fpr_ii:.2f}%)", "Pointing event/s detected during non-pointing gestures")
-        metrics_table.add_row("False Negatives", f"{false_negatives} ({fnr:.2f}%)", "Pointing event/s not detected during pointing gestures")
-
-    # Handed Metrics
-    if log:
-        metrics_table.add_section()
-        metrics_table.add_row("Two Handed Accuracy", "", "Trial Level Accuracy Using Predictions From Both Hands")
-    handed_true_positives = np.array(evaluation_results["Handed True Positives"]).sum()
-    handed_tpr = (handed_true_positives/pointing_trial_count)*100
-    handed_true_negatives = np.array(evaluation_results["Handed True Negatives"]).sum()
-    handed_tnr = (handed_true_negatives/non_pointing_trial_count)*100
-    handed_false_positives_i = np.array(evaluation_results["Handed False Positives (I)"]).sum()
-    handed_fpr_i = (handed_false_positives_i/pointing_trial_count)*100
-    handed_false_positives_ii = np.array(evaluation_results["Handed False Positives (II)"]).sum()
-    handed_fpr_ii = (handed_false_positives_ii/non_pointing_trial_count)*100
-    handed_false_positives = handed_false_positives_i + handed_false_positives_ii
-    handed_fpr = (handed_false_positives / trial_count)*100
-    handed_false_negatives = np.array(evaluation_results["Handed False Negatives"]).sum()
-    handed_fnr = (handed_false_negatives/pointing_trial_count)*100
-    handed_accuracy = ((handed_true_positives + handed_true_negatives) / trial_count)*100
-    if log:
-        metrics_table.add_row("Accuracy", f"{handed_accuracy:.2f}%", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
-        metrics_table.add_row("True Positives", f"{handed_true_positives} ({handed_tpr:.2f}%)", "Pointing event/s detected during pointing gesture only")
-        metrics_table.add_row("True Negatives", f"{handed_true_negatives} ({handed_tnr:.2f}%)", "Pointing event/s not detected during non-pointing gestures")
-        metrics_table.add_row("False Positives", f"{handed_false_positives} ({handed_fpr:.2f}%)", "Pointing event/s detected early/late for pointing gesture")
-        metrics_table.add_row("False Positives (I)", f"{handed_false_positives_i} ({handed_fpr_i:.2f}%)", "Pointing event/s detected early/late for pointing gesture")
-        metrics_table.add_row("False Positives (II)", f"{handed_false_positives_ii} ({handed_fpr_ii:.2f}%)", "Pointing event/s detected during non-pointing gestures")
-        metrics_table.add_row("False Negatives", f"{handed_false_negatives} ({handed_fnr:.2f}%)", "Pointing event/s not detected during pointing gestures")
+        metrics_table.add_row("False Positives (II)", f"{false_positives_ii} ({fpr_ii:.2f}%)", "Pointing event/s detected early/late or on the wrong hand\n")
+        metrics_table.add_row("False Positives", f"{false_positives} ({fpr:.2f}%)", "Pointing event/s detected when pointing was not occurring")
+        metrics_table.add_row("True Positives (I)", f"{true_positives_i} ({tpr_i:.2f}%)", "Pointing event/s correctly detected on the pointing hand")
+        metrics_table.add_row("False Positives (I)", f"{false_positives_i} ({fpr_i:.2f}%)", "Pointing event/s detected early/late on the pointing hand")
 
     # Frame-Level
     if log:
         metrics_table.add_section()
         metrics_table.add_row("Frame-Level Accuracy", "", "Trial Level Accuracy Of Model Pointing Detection at Frame Level, accounting for both hands")
     handed_tp_rate = (np.array(evaluation_results["Handed Frame-Level TP Rate"]).sum() / possible_pointing_frames_to_detect)*100
-    handed_fp_rate = (np.array(evaluation_results["Handed Frame-Level FP Rate"]).sum() / possible_non_pointing_frames_to_detect)*100
+    handed_fp_rate = (np.array(evaluation_results["Handed Frame-Level FP Rate"]).sum() / predicted_frames)*100
     handed_tn_rate = (np.array(evaluation_results["Handed Frame-Level TN Rate"]).sum() / possible_non_pointing_frames_to_detect)*100
     handed_fn_rate = (np.array(evaluation_results["Handed Frame-Level FN Rate"]).sum() / possible_pointing_frames_to_detect)*100
     if log:
@@ -1265,13 +1206,11 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         metrics_table.add_row("Latency", "", "How Early/Late the predicted pointing frames were detected relative to the hold phase.")
     true_pointing_latency = evaluation_results["True Latency"]
     false_pointing_latency = evaluation_results["False Latency"]
-    false_frame_pointing_latency = evaluation_results["False Frame Latency"]
     in_non_pointing_gesture_latency = evaluation_results["Within Non-Pointing Gesture Latency"]
     out_non_pointing_gesture_latency = evaluation_results["Outside Non-Pointing Gesture Latency"]
     
     tpl = []
     fpl = []
-    ffpl = []
     in_npgl = []
     out_npgl = []
     for trial_idx in range(len(true_pointing_latency)):
@@ -1279,8 +1218,6 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         tpl.append(r_tpl)
         r_fpl = np.array(false_pointing_latency[trial_idx])
         fpl.append(r_fpl)
-        r_ffpl = np.array(false_frame_pointing_latency[trial_idx])
-        ffpl.append(r_ffpl)
         in_npgl.append(np.array(in_non_pointing_gesture_latency[trial_idx]))
         out_npgl.append(np.array(out_non_pointing_gesture_latency[trial_idx]))
 
@@ -1298,7 +1235,6 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     
     tpl = np.concat(tpl)
     fpl = np.concat(fpl)
-    ffpl = np.concat(ffpl)
     in_npgl = np.concat(in_npgl)
     out_npgl = np.concat(out_npgl)
 
@@ -1313,21 +1249,10 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         late_fpl = fpl[(fpl>0)]
         late_fpl_mean = late_fpl.mean()
         late_fpl_sd = late_fpl.std()
-        ffpl_mean = ffpl.mean()
-        ffpl_sd = ffpl.std()
-        early_ffpl = ffpl[(ffpl<1)]
-        early_ffpl_mean = early_ffpl.mean()
-        early_ffpl_sd = early_ffpl.std()
-        late_ffpl = ffpl[(ffpl>0)]
-        late_ffpl_mean = late_ffpl.mean()
-        late_ffpl_sd = late_ffpl.std()
         metrics_table.add_row(f"True Latency", f"{tpl_mean:.2f} ({tpl_sd:.2f})", "How many frames after the start of the hold phase did it take for pointing to be accurately detected")
         metrics_table.add_row(f"False Latency", f"{fpl_mean:.2f} ({fpl_sd:.2f})", "How many frames before/after the hold phase was pointing predicted (<0 is before the hold phase, >0 for after)")
         metrics_table.add_row(f"Early False Latency", f"{early_fpl_mean:.2f} (S.D.={early_fpl_sd:.2f},N={early_fpl.shape[0]})", "How many frames before/after the hold phase was pointing predicted Pre-Hold")
         metrics_table.add_row(f"Late False Latency", f"{late_fpl_mean:.2f} (S.D.={late_fpl_sd:.2f},N={late_fpl.shape[0]})", "How many frames before/after the hold phase was pointing predicted Post-Hold")
-        metrics_table.add_row(f"False Frame Latency", f"{ffpl_mean:.2f} ({ffpl_sd:.2f})", "How many frames before/after the hold phase was pointing predicted for each frame")
-        metrics_table.add_row(f"Early False Frame Latency", f"{early_ffpl_mean:.2f} (S.D.={early_ffpl_sd:.2f},N={early_ffpl.shape[0]})", "How many frames before/after the hold phase was pointing predicted for each frame")
-        metrics_table.add_row(f"Late False Frame Latency", f"{late_ffpl_mean:.2f} (S.D.={late_ffpl_sd:.2f},N={late_ffpl.shape[0]})", "How many frames before/after the hold phase was pointing predicted for each frame")
     
     if log:
         console.print(metrics_table)
@@ -1336,20 +1261,14 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "Any Hit Count": any_hit,
         # one handed
         "Accuracy": accuracy,
-        "True Positive Rate": tpr,
+        "True Positive Rate (I)": tpr_i,
+        "True Positive Rate (II)": tpr_ii,
         "False Positive Rate": fpr,
         "False Positive Rate (I)": fpr_i,
         "False Positive Rate (II)": fpr_ii,
+        "False Positive Rate (III)": fpr_iii,
         "True Negative Rate": tnr,
         "False Negative Rate": fnr,
-        # two handed
-        "Handed Accuracy": handed_accuracy,
-        "Handed True Positive Rate": handed_tpr,
-        "Handed False Positive Rate": handed_fpr,
-        "Handed False Positive Rate (I)": handed_fpr_i,
-        "Handed False Positive Rate (II)": handed_fpr_ii,
-        "Handed True Negative Rate": handed_tnr,
-        "Handed False Negative Rate": handed_fnr,
         # frame-level
         "Frame-Level True Positive Rate": handed_tp_rate,
         "Frame-Level False Positive Rate": handed_fp_rate,
@@ -1358,7 +1277,6 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         # latency
         "True Raw Latencies": tpl,
         "False Raw Latencies": fpl,
-        "False Frame Raw Latencies": ffpl,
         "Within Non-Pointing Gesture Raw Latencies": in_npgl,
         "Outside Non-Pointing Gesture Raw Latencies": out_npgl
     }
@@ -1374,13 +1292,14 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     any_hit_std = metrics['Any Hit Count'].std()
     
     metrics_table.add_row("Any Hit Count", f"{any_hit_mean:.2f}% ({any_hit_std:.2f})", "At least one pointing event detected during pointing")
-    metrics_table.add_row("TPR / 1 - FPR", f"{metrics['Performance']:.2f}", "Ratio of True Positive Rate against inverse of False Positive Rate")
-    
-    # One Handed
+
+    # Accuracy Metrics
     trial_accuracy_mean = metrics['Accuracy'].mean()
     trial_accuracy_std = metrics['Accuracy'].std()
-    trial_tp_mean = metrics['True Positive Rate'].mean()
-    trial_tp_std = metrics['True Positive Rate'].std()
+    trial_tpi_mean = metrics['True Positive Rate (I)'].mean()
+    trial_tpi_std = metrics['True Positive Rate (I)'].std()
+    trial_tpii_mean = metrics['True Positive Rate (II)'].mean()
+    trial_tpii_std = metrics['True Positive Rate (II)'].std()
     trial_tn_mean = metrics['True Negative Rate'].mean()
     trial_tn_std = metrics['True Negative Rate'].std()
     trial_fp_mean = metrics['False Positive Rate'].mean()
@@ -1389,46 +1308,23 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     trial_fpi_std = metrics['False Positive Rate (I)'].std()
     trial_fpii_mean = metrics['False Positive Rate (II)'].mean()
     trial_fpii_std = metrics['False Positive Rate (II)'].std()
+    trial_fpiii_mean = metrics['False Positive Rate (III)'].mean()
+    trial_fpiii_std = metrics['False Positive Rate (III)'].std()
     trial_fn_mean = metrics['False Negative Rate'].mean()
     trial_fn_std = metrics['False Negative Rate'].std()
-    metrics_csv.extend([trial_accuracy_mean, trial_tp_mean, trial_tn_mean, trial_fp_mean, trial_fpi_mean, trial_fpii_mean, trial_fn_mean])
+    metrics_csv.extend([any_hit_mean, trial_accuracy_mean, trial_tpi_mean,trial_tpii_mean, trial_tn_mean, trial_fp_mean, trial_fpi_mean, trial_fpii_mean, trial_fpiii_mean, trial_fn_mean])
 
     metrics_table.add_section()
-    metrics_table.add_row("One Handed Accuracy", "", "Trial Level Accuracy For Hand Used In Gesture")
+    metrics_table.add_row("Accuracy Metrics", "", "Trial Level Accuracy")
     metrics_table.add_row("Accuracy", f"{trial_accuracy_mean:.2f}% ({trial_accuracy_std:.2f})", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
-    metrics_table.add_row("True Positives", f"{trial_tp_mean:.2f}% ({trial_tp_std:.2f})", "Pointing event/s detected during pointing gesture only")
-    metrics_table.add_row("True Negatives", f"{trial_tn_mean:.2f}% ({trial_tn_std:.2f})", "Pointing event/s not detected during non-pointing gestures")
-    metrics_table.add_row("False Positives", f"{trial_fp_mean:.2f}% ({trial_fp_std:.2f})", "Pointing event/s detected early/late for pointing gesture")
-    metrics_table.add_row("False Positives (I)", f"{trial_fpi_mean:.2f}% ({trial_fpi_std:.2f})", "Pointing event/s detected early/late for pointing gesture")
-    metrics_table.add_row("False Positives (II)", f"{trial_fpii_mean:.2f}% ({trial_fpii_std:.2f})", "Pointing event/s detected during non-pointing gestures")
-    metrics_table.add_row("False Negatives", f"{trial_fn_mean:.2f}% ({trial_fn_std:.2f})", "Pointing event/s not detected during pointing gestures")
-
-    # Two Handed
-    handed_trial_accuracy_mean = metrics['Handed Accuracy'].mean()
-    handed_trial_accuracy_std = metrics['Handed Accuracy'].std()
-    handed_trial_tp_mean = metrics['Handed True Positive Rate'].mean()
-    handed_trial_tp_std = metrics['Handed True Positive Rate'].std()
-    handed_trial_tn_mean = metrics['Handed True Negative Rate'].mean()
-    handed_trial_tn_std = metrics['Handed True Negative Rate'].std()
-    handed_trial_fp_mean = metrics['Handed False Positive Rate'].mean()
-    handed_trial_fp_std = metrics['Handed False Positive Rate'].std()
-    handed_trial_fpi_mean = metrics['Handed False Positive Rate (I)'].mean()
-    handed_trial_fpi_std = metrics['Handed False Positive Rate (I)'].std()
-    handed_trial_fpii_mean = metrics['Handed False Positive Rate (II)'].mean()
-    handed_trial_fpii_std = metrics['Handed False Positive Rate (II)'].std()
-    handed_trial_fn_mean = metrics['Handed False Negative Rate'].mean()
-    handed_trial_fn_std = metrics['Handed False Negative Rate'].std()
-    metrics_csv.extend([handed_trial_accuracy_mean, handed_trial_tp_mean, handed_trial_tn_mean, handed_trial_fp_mean, handed_trial_fpi_mean, handed_trial_fpii_mean, handed_trial_fn_mean])
-
-    metrics_table.add_section()
-    metrics_table.add_row("Two Handed Accuracy", "", "Trial Level Accuracy Of Model Pointing Detection, accounting for both hands")
-    metrics_table.add_row("Accuracy", f"{handed_trial_accuracy_mean:.2f}% ({handed_trial_accuracy_std:.2f})", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
-    metrics_table.add_row("True Positives", f"{handed_trial_tp_mean:.2f}% ({handed_trial_tp_std:.2f})", "Pointing event/s detected during pointing gesture only")
-    metrics_table.add_row("True Negatives", f"{handed_trial_tn_mean:.2f}% ({handed_trial_tn_std:.2f})", "Pointing event/s not detected during non-pointing gestures")
-    metrics_table.add_row("False Positives", f"{handed_trial_fp_mean:.2f}% ({handed_trial_fp_std:.2f})", "Pointing event/s detected early/late for pointing gesture")
-    metrics_table.add_row("False Positives (I)", f"{handed_trial_fpi_mean:.2f}% ({handed_trial_fpi_std:.2f})", "Pointing event/s detected early/late for pointing gesture")
-    metrics_table.add_row("False Positives (II)", f"{handed_trial_fpii_mean:.2f}% ({handed_trial_fpii_std:.2f})", "Pointing event/s detected during non-pointing gestures")
-    metrics_table.add_row("False Negatives", f"{handed_trial_fn_mean:.2f}% ({handed_trial_fn_std:.2f})", "Pointing event/s not detected during pointing gestures")
+    metrics_table.add_row("True Positives (II)", f"{trial_tpii_mean:.2f}% ({trial_tpii_std:.2f})", "Pointing event/s correctly detected on the pointing hand ONLY")
+    metrics_table.add_row("False Positives (III)", f"{trial_fpiii_mean:.2f}% ({trial_fpiii_std:.2f})", "Pointing event/s detected during non-pointing gestures")
+    metrics_table.add_row("False Negatives", f"{trial_fn_mean:.2f}% ({trial_fn_std:.2f})", "Pointing event/s not detected during pointing gestures\n")
+    metrics_table.add_row("False Positives (II)", f"{trial_fpii_mean:.2f}% ({trial_fpii_std:.2f})", "Pointing event/s detected early/late or on the wrong hand")
+    metrics_table.add_row("True Negatives", f"{trial_tn_mean:.2f}% ({trial_tn_std:.2f})", "Pointing event/s not detected during non-pointing gestures\n")
+    metrics_table.add_row("False Positives", f"{trial_fp_mean:.2f}% ({trial_fp_std:.2f})", "Pointing event/s detected when pointing was not occurring")
+    metrics_table.add_row("True Positives (I)", f"{trial_tpi_mean:.2f}% ({trial_tpi_std:.2f})", "Pointing event/s correctly detected on the pointing hand (ignoring off hand)")
+    metrics_table.add_row("False Positives (I)", f"{trial_fpi_mean:.2f}% ({trial_fpi_std:.2f})", "Pointing event/s detected early/late on the pointing hand")
 
     # Frame Metrics
     frame_tp_mean = metrics['Frame-Level True Positive Rate'].mean()
@@ -1449,9 +1345,8 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     metrics_table.add_row("FN Rate", f"{frame_fn_mean:.2f}% ({frame_fn_std:.2f})", "False negative rate, mean and standard deviation")
 
     # Pointing Latency
-    true_latency = (metrics["True Raw Latencies"] / sample_rate) / prediction_length
-    false_latency = (metrics["False Raw Latencies"] / sample_rate) / prediction_length
-    false_frame_latency = (metrics["False Frame Raw Latencies"] / sample_rate) / prediction_length
+    true_latency = (metrics["True Raw Latencies"]) * 10
+    false_latency = (metrics["False Raw Latencies"]) * 10
     true_latency_mean = true_latency.mean()
     true_latency_sd = true_latency.std()
 
@@ -1463,15 +1358,7 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     late_false_latency = false_latency[false_latency>0.]
     late_false_latency_mean = late_false_latency.mean()
     late_false_latency_sd = late_false_latency.std()
-
-    false_frame_latency_mean = false_frame_latency.mean()
-    false_frame_latency_sd = false_frame_latency.std()
-    early_false_frame_latency = false_frame_latency[false_frame_latency<1]
-    early_false_frame_latency_mean = early_false_frame_latency.mean()
-    early_false_frame_latency_sd = early_false_frame_latency.std()
-    late_false_frame_latency = false_frame_latency[false_frame_latency>0]
-    late_false_frame_latency_mean = late_false_frame_latency.mean()
-    late_false_frame_latency_sd = late_false_frame_latency.std()
+    metrics_csv.extend([true_latency_mean,early_false_latency_mean,late_false_latency_mean])
 
     metrics_table.add_section()
     metrics_table.add_row("Pointing Latency", "", "How early/late pointing predictions are made compared to ground truth")
@@ -1479,14 +1366,10 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     metrics_table.add_row("Invalid Event Latency", f"{false_latency_mean:.2f} (S.D.={false_latency_sd:.2f}, N={false_latency.shape[0]})", "Latency of invalid predictions (negative: pre-hold, positive: post-hold)")
     metrics_table.add_row("Early Invalid Event Latency", f"{early_false_latency_mean:.2f} (S.D.={early_false_latency_sd:.2f}, N={early_false_latency.shape[0]})", "Latency of invalid predictions before the hold phase")
     metrics_table.add_row("Late Invalid Event Latency", f"{late_false_latency_mean:.2f} (S.D.={late_false_latency_sd:.2f}, N={late_false_latency.shape[0]})", "Latency of invalid predictions after the hold phase")
-    metrics_table.add_row("Invalid Frames Latency", f"{false_frame_latency_mean:.2f} (S.D.={false_frame_latency_sd:.2f}, N={false_frame_latency.shape[0]})", "Latency of invalid predictions for each predicted pointing frame")
-    metrics_table.add_row("Early Invalid Frames Latency", f"{early_false_frame_latency_mean:.2f} (S.D.={early_false_frame_latency_sd:.2f}, N={early_false_frame_latency.shape[0]})", "Latency of invalid predictions for each predicted pointing frame (Pre-HOLD)")
-    metrics_table.add_row("Late Invalid Frames Latency", f"{late_false_frame_latency_mean:.2f} (S.D.={late_false_frame_latency_sd:.2f}, N={late_false_frame_latency.shape[0]})", "Latency of invalid predictions for each predicted pointing frame (Post-HOLD)")
-    metrics_csv.extend([true_latency_mean, false_latency_mean, early_false_latency_mean, late_false_latency_mean, false_frame_latency_mean, early_false_frame_latency_mean, late_false_frame_latency_mean])
 
     # Non-Pointing Latency
-    npg_latency = (metrics["Within Non-Pointing Gesture Raw Latencies"] / sample_rate) / prediction_length
-    false_npg_latency = (metrics["Outside Non-Pointing Gesture Raw Latencies"] / sample_rate) / prediction_length
+    npg_latency = (metrics["Within Non-Pointing Gesture Raw Latencies"]) * 10
+    false_npg_latency = (metrics["Outside Non-Pointing Gesture Raw Latencies"]) * 10
     npg_latency_mean = npg_latency.mean()
     npg_latency_sd = npg_latency.std()
     early_npg_latency = false_npg_latency[false_npg_latency<=0.]
@@ -1507,7 +1390,7 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     with open(metrics_path, 'a') as metrics_file:
         metrics_file.write(f"{','.join([str(m) for m in metrics_csv])}\n")
 
-    bin_count = 20
+    bin_count = 50
 
     # Pointing Gesture Latency
     fig, axes = plt.subplots(ncols=3, figsize=(16, 8), sharey=True)
@@ -1524,8 +1407,8 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     else:
         axes[0].text(0.5, 0.5, "N/A...", color='r')
     axes[0].set_ylabel("Detection Event Count (log)")
-    axes[0].set_xlabel("# Prediction Windows")
-    axes[0].set_title("Early Detection Event Latency")
+    axes[0].set_xlabel("Latency (ms)")
+    axes[0].set_title("Early Detection Event")
 
     ## Valid
     if true_latency.shape[0] > 0:
@@ -1538,8 +1421,8 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
         del valid_hist_bins, valid_hist
     else:
         axes[1].text(0.5, 0.5, "N/A...", color='r')
-    axes[1].set_xlabel("# Prediction Windows")
-    axes[1].set_title("Valid Detection Event Latency")
+    axes[1].set_xlabel("Latency (ms)")
+    axes[1].set_title("Valid Detection Events")
 
     ## Late
     if late_false_latency.shape[0] > 0:
@@ -1552,8 +1435,8 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
         del late_hist_bins, late_hist
     else:
         axes[2].text(0.5, 0.5, "N/A...", color='r')
-    axes[2].set_xlabel("# Prediction Windows")
-    axes[2].set_title("Late Detection Event Latency")
+    axes[2].set_xlabel("Latency (ms)")
+    axes[2].set_title("Late Detection Events")
 
     ## Save
     fig.suptitle(f"{title} - Pointing Gesture Detection Event Latency Histograms")
@@ -1582,8 +1465,8 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     else:
         axes[0].text(0.5, 0.5, "N/A...", color='r')
     axes[0].set_ylabel("Detection Event Count (log)")
-    axes[0].set_xlabel("# Prediction Windows")
-    axes[0].set_title("Pre-Gesture Detection Event Latency")
+    axes[0].set_xlabel("Latency (ms)")
+    axes[0].set_title("Pre-Gesture Detection Events")
 
     ## Valid
     if npg_latency.shape[0] > 0:
@@ -1596,8 +1479,8 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
         del valid_hist_bins, valid_hist
     else:
         axes[1].text(0.5, 0.5, "N/A...", color='r')
-    axes[1].set_xlabel("# Prediction Windows")
-    axes[1].set_title("In-Gesture Detection Event Latency")
+    axes[1].set_xlabel("Latency (ms)")
+    axes[1].set_title("In-Gesture Detection Events")
 
     ## Late
     if late_npg_latency.shape[0] > 0:
@@ -1610,8 +1493,8 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
         del late_hist_bins, late_hist
     else:
         axes[2].text(0.5, 0.5, "N/A...", color='r')
-    axes[2].set_xlabel("# Prediction Windows")
-    axes[2].set_title("Post-Gesture Detection Event Latency")
+    axes[2].set_xlabel("Latency (ms)")
+    axes[2].set_title("Post-Gesture Detection Events")
 
     ## Save
     fig.suptitle(f"{title} - Non-Pointing Gesture Detection Event Latency Histograms")
@@ -1625,7 +1508,7 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     fig.savefig(latency_fig_path)
     plt.close(fig)
 
-    return handed_trial_accuracy_mean
+    return trial_accuracy_mean
 
 def plot_ROC(evaluation):
     pass
@@ -1649,10 +1532,10 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
 
         return grouped_test_trials
     
-    def process_lpocv_fold(fold_grouped_trial_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, p_bar, lpocv_task, fold_idx, lpocv_queue:Queue):
+    def process_lpocv_fold(fold_grouped_trial_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, p_bar, lpocv_task, fold_idx, lpocv_queue:Queue):
         try:
             model = model_builder(threshold)
-            evaluation = evaluate_detection(model, using_joint_classes, pointing_class, lpocv_dataset, fold_grouped_trial_windows, p_bar, accepted_gt_pointing_labels, fold_idx)
+            evaluation = evaluate_detection(model, using_joint_classes, pointing_class, lpocv_dataset, fold_grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx)
             
             # lpocv_evaluations.append(processed_evaluation)
             lpocv_queue.put((fold_idx, evaluation))
@@ -1673,7 +1556,8 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     models, model_params, lpocv_dataset, input_features, model_class_sizes, pointing_class, using_joint_classes = load_model_and_dataset(checkpoint_dir, train_trials | validate_trials, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit)
 
     # grouped_trial_windows = group_windows_by_trial(lpocv_dataset)
-
+    # 250ms / sample_rate = prediction frame distance
+    valid_early_distance = 250 // (10)
     lpocv_fold_count = 3
     console.log(f"Generating {lpocv_fold_count} LPOCV folds")
     lpocv_folds= None
@@ -1707,7 +1591,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
             lambda t: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes), 
             [
                 (f"{i}-contiguous-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j)) 
-                for t in [0.75,0.8] for i in [3,5,7,10] for j in [1,2,3] if i<=j
+                for t in [0.75,0.8] for i in [3,5,7,10] for j in [1,2,3]
             ] if pointing_class > 1 else None, 
             False
         ),
@@ -1716,7 +1600,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
             lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes), 
             [
                 (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True))
-                for t in [0.75,0.8] for i in [3,5,7,10] for j in [1,2,3] if i<=j
+                for t in [0.75,0.8] for i in [3,5,7,10] for j in [1,2,3]
             ] if pointing_class > 1 else None,
             False
         ),
@@ -1765,7 +1649,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     if not isdir(metrics_plots):
         mkdir(metrics_plots)
     with open(metrics_path, 'w') as metrics_file:
-        metrics_file.write("Config Name,Strictness,Threshold,Accuracy,True Positive Rate,True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Negative Rate,Handed Accuracy,Handed True Positive Rate,Handed True Negative Rate,Handed False Positive Rate,Handed False Positive Rate (I),Handed False Positive Rate (II),Handed False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Valid Latency,Invalid Latency,Early Invalid Latency,Late Invalid Latency,Invalid Frame Latency,Early Invalid Frame Latency,Late Invalid Frame Latency,Pre Non-Pointing Latency,Within Non-Pointing Latency,Post Non-Pointing Latency\n")
+        metrics_file.write("Config Name,Strictness,Threshold,Any Hit,Accuracy,True Positive Rate (I),True Positive Rate (II),True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Positive Rate (III),False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Valid Latency,Early Latency,Late Latency,Pre Non-Pointing Latency,Within Non-Pointing Latency,Post Non-Pointing Latency\n")
 
     with Progress(console=console) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
@@ -1784,11 +1668,12 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                 for threshold_label, threshold in thresholds:
                     lpocv_queue = Queue()
                     p_bar.reset(lpocv_task, description=f"Evaluating against LPOCV Folds", total=lpocv_fold_count)
+                    console.log(f"Accepting Early detections if within {valid_early_distance} frames")
                     with ThreadPoolExecutor(max_workers=6) as executor:
                         futures = []
                         for fold_idx, fold_trial_grouped_windows in enumerate(grouped_trial_lpocv_folds):
                             console.log(f"{fold_idx} | Evaluating {len(fold_grouped_trial_windows)} Resampled Trials")
-                            f = executor.submit(process_lpocv_fold, fold_trial_grouped_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, p_bar, lpocv_task, fold_idx, lpocv_queue)
+                            f = executor.submit(process_lpocv_fold, fold_trial_grouped_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, p_bar, lpocv_task, fold_idx, lpocv_queue)
                             futures.append(f)
                     
                         lpocv_metrics = {}
@@ -1822,8 +1707,6 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                                                 lpocv_metrics[k] = np.concat((lpocv_metrics[k], [processed_evaluation[k]]), axis=0)
 
                         console.log("Processing LPOCV Metric Averages")
-                        performance = lpocv_metrics["Handed True Positive Rate"].mean() / (1-lpocv_metrics["Handed False Positive Rate"].mean()) # we want a high TPR, and low FPR.
-                        lpocv_metrics["Performance"] = performance
                         handed_trial_accuracy_mean = mean_metrics((model_name, strictness_level, threshold_label), lpocv_metrics, metrics_path, metrics_plots, model_params.get("predicted_frames", -1), 5)
 
                         # Only accept strictly evaluated models
