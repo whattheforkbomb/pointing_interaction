@@ -18,6 +18,7 @@ from itertools import groupby
 # Plotting
 import matplotlib.pyplot as plt
 import matplotlib as mpl
+import matplotlib.ticker as ticker
 
 # Logging
 from rich.console import Console
@@ -30,8 +31,8 @@ from rich.progress import Progress
 AUGMENTED_TRIAL_DIR = "AUGMENTED"
 DATA_DIRS = [
     f"OldPointingData/{AUGMENTED_TRIAL_DIR}",
-    f"NewPointingData/{AUGMENTED_TRIAL_DIR}",
-    f"NonPointingData/{AUGMENTED_TRIAL_DIR}"
+    f"NewPointingData/{AUGMENTED_TRIAL_DIR}"# ,
+    # f"NonPointingData/{AUGMENTED_TRIAL_DIR}"
 ]
 RANDOM_SEED = 31415697
 
@@ -66,6 +67,8 @@ class OnlineStats:
         self.M2s: dict[str, np.ndarray|float] = {}
         self.histograms: dict[str, np.ndarray] = {}
         self.max_length = 0
+        self.target_yaw = {}
+        self.target_pitch = {}
 
     def update_batch(self, feature_keys: list[str], trimmed_df: pd.DataFrame, temporal_features: dict[str, int], trial_length: int, trial_idx: int, hold_phase: np.ndarray):
         length = trimmed_df.shape[0]
@@ -74,6 +77,12 @@ class OnlineStats:
             if key in trimmed_df:
                 if "OPTIMAL" in key or "FRC" in key:
                     hold_df = trimmed_df.loc[hold_phase,[key]].values.reshape(-1)
+                    k = key.split(" ")[0]
+                    if "YAW" in key:
+                        self.target_yaw[k] = hold_df if k not in self.target_yaw else np.concat((hold_df, self.target_yaw[k]), axis=0)
+                    elif "PITCH" in key:
+                        self.target_pitch[k] = hold_df if k not in self.target_pitch else np.concat((hold_df, self.target_pitch[k]), axis=0)
+
                     if not np.all(np.isnan(hold_df)):
                         self.update_frame_feature(key, hold_df, hold_df.shape[0])
                 else:
@@ -81,6 +90,7 @@ class OnlineStats:
 
         for temporal_key, temporal_val in temporal_features.items():
             self.update_trial_feature(temporal_key, temporal_val, 1 if "DURATION" in temporal_key else trial_length, trial_idx)
+
 
     # For features evaluated across the whole trial (e.g. durations, phase counts)
     def update_trial_feature(self, key: str, stat: int, length: int, trial_idx: int):
@@ -178,8 +188,14 @@ class OnlineStats:
                 finalise_frame_stats(key, trim_hold_length, hold_frame_rows)
             else:
                 finalise_frame_stats(key, trim_gesture_length, gesture_frame_rows)
+
+        target_angles = {}
+        # print(self.target_yaw.keys(), self.target_pitch.keys())
+        for k in self.target_yaw.keys():
+            target_angles[k] = np.column_stack((self.target_yaw[k], self.target_pitch[k]))
+        # print(target_angles.keys())
         
-        return pd.DataFrame(gesture_frame_rows), pd.DataFrame(hold_frame_rows), pd.DataFrame(stats), histograms
+        return pd.DataFrame(gesture_frame_rows), pd.DataFrame(hold_frame_rows), pd.DataFrame(stats), histograms, target_angles
 
 def fetch_trials(data_dirs: list[str], limit: int = -1, restrictions: Callable[[str, dict[str, Any]], bool] | None = None) -> None|dict[str, tuple[str, dict[str,Any]]]:
     trials = {}
@@ -212,7 +228,6 @@ def fetch_trials(data_dirs: list[str], limit: int = -1, restrictions: Callable[[
     return trials if len(trials) > 0 else None
 
 
-# TODO - update this to allow passing in an extractor
 def build_group_key(metadata: dict[str,Any], grouping_cols: list[str]) -> str:
     if not grouping_cols:
         return "ALL"
@@ -347,9 +362,11 @@ def main(root_dir: Path, plot_dir: Path):
             match annotations["LEVEL_OF_FOCUS"]:
                 case "FOCUSED":
                     focused_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
+                    # pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
                     groups["Level of Focus"] = "Focused"
                 case "DISTRACTED":
                     distracted_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
+                    # pointing_stats.update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
                     groups["Level of Focus"] = "Distracted"
                 case _:
                     pass
@@ -359,14 +376,22 @@ def main(root_dir: Path, plot_dir: Path):
                 plot_rows.append((trimmed_df, hold_phase_index if "Non" not in annotations[DATASET_ID] else None, groups))
 
     # Finalise means/std
-    overall_gesture_mean_std, overall_hold_mean_std, overall_stats, overall_histograms = overall_stats.finalise(max_gesture_length, max_hold_length)
-    pointing_gesture_mean_std, pointing_hold_mean_std, pointing_stats, pointing_histograms = pointing_stats.finalise(max_gesture_length, max_hold_length)
-    non_pointing_gesture_mean_std, non_pointing_hold_mean_std, non_pointing_stats, non_pointing_histograms = non_pointing_stats.finalise(max_gesture_length, max_hold_length)
-    hipfire_gesture_mean_std, hipfire_hold_mean_std, hipfire_stats, hipfire_histograms = hipfire_stats.finalise(max_gesture_length, max_hold_length)
-    proximal_gesture_mean_std, proximal_hold_mean_std, proximal_stats, proximal_histograms = proximal_stats.finalise(max_gesture_length, max_hold_length)
-    outstretched_gesture_mean_std, outstretched_hold_mean_std, outstretched_stats, outstretched_histograms = outstretched_stats.finalise(max_gesture_length, max_hold_length)
-    focused_gesture_mean_std, focused_hold_mean_std, focused_stats, focused_histograms = focused_stats.finalise(max_gesture_length, max_hold_length)
-    distracted_gesture_mean_std, distracted_hold_mean_std, distracted_stats, distracted_histograms = distracted_stats.finalise(max_gesture_length, max_hold_length)
+    # print("OVERALL")
+    overall_gesture_mean_std, overall_hold_mean_std, overall_stats, overall_histograms, overall_angles = overall_stats.finalise(max_gesture_length, max_hold_length)
+    # print("POINTING")
+    pointing_gesture_mean_std, pointing_hold_mean_std, pointing_stats, pointing_histograms, pointing_angles = pointing_stats.finalise(max_gesture_length, max_hold_length)
+    # print("NON")
+    non_pointing_gesture_mean_std, non_pointing_hold_mean_std, non_pointing_stats, non_pointing_histograms, __ = non_pointing_stats.finalise(max_gesture_length, max_hold_length)
+    # print("HIP_FIRE")
+    hipfire_gesture_mean_std, hipfire_hold_mean_std, hipfire_stats, hipfire_histograms, hipfire_angles = hipfire_stats.finalise(max_gesture_length, max_hold_length)
+    # print("PROXIMAL")
+    proximal_gesture_mean_std, proximal_hold_mean_std, proximal_stats, proximal_histograms, proximal_angles = proximal_stats.finalise(max_gesture_length, max_hold_length)
+    # print("OUTSTRETCHED")
+    outstretched_gesture_mean_std, outstretched_hold_mean_std, outstretched_stats, outstretched_histograms, outstretched_angles = outstretched_stats.finalise(max_gesture_length, max_hold_length)
+    # print("FOCUSED")
+    focused_gesture_mean_std, focused_hold_mean_std, focused_stats, focused_histograms, focused_angles = focused_stats.finalise(max_gesture_length, max_hold_length)
+    # print("DISTRACTED")
+    distracted_gesture_mean_std, distracted_hold_mean_std, distracted_stats, distracted_histograms, distracted_angles = distracted_stats.finalise(max_gesture_length, max_hold_length)
 
     # Assemble plotting data
     # plot_df = pd.concat(plot_rows, ignore_index=True) if plot_rows else pd.DataFrame(columns=["file", "group", "t", "y"])
@@ -385,6 +410,8 @@ def main(root_dir: Path, plot_dir: Path):
         stat_df.to_csv(join(plot_dir, f"{gk}_stats.csv"))
 
         n_col = len(histograms.keys())
+        if n_col < 1:
+            continue
         fig, axes = plt.subplots(ncols=n_col, figsize=(6 * n_col, 4), squeeze=False)
         for i, (f, hist_kwargs) in enumerate(histograms.items()):
             axes[0, i].hist(hist_kwargs["bins"][:-1], hist_kwargs["bins"], histtype='bar', stacked=False, edgecolor='k', linewidth=0.2, weights=hist_kwargs['weights'], color="#415E85")
@@ -394,6 +421,51 @@ def main(root_dir: Path, plot_dir: Path):
 
 
         fig_name = f"{gk}_gesture_histograms.png"
+        fig.savefig(join(plot_dir, fig_name))
+        plt.close()
+
+    for gk, optimal_angles in [
+        ("Overall", overall_angles),
+        ("Pointing", pointing_angles),
+        ("Outstretched", outstretched_angles),
+        ("Hipfire", hipfire_angles),
+        ("Proximal", proximal_angles),
+        ("Focused", focused_angles),
+        ("Distracted", distracted_angles),
+    ]:
+        n_col = len(optimal_angles.keys())
+        if n_col < 1:
+            continue
+        fig, axes = plt.subplots(nrows=n_col, figsize=(8,16))
+        for i, k in enumerate(optimal_angles.keys()):
+            a = optimal_angles[k]
+            mn = np.min(a, axis=0)
+            yaw_min = int(np.floor(mn[0]))
+            pitch_min = int(np.floor(mn[1]))
+            mx = np.max(a, axis=0)
+            yaw_max = int(np.ceil(mx[0]))+1
+            pitch_max = int(np.ceil(mx[1]))+1
+            precision = 1
+            # build heatmap
+            heatmap = np.zeros(((pitch_max-pitch_min)*precision, (yaw_max-yaw_min)*precision))
+            for sample in a[:]:
+                # print(sample)
+                heatmap[int(np.rint(sample[1])-pitch_min)*precision, int(np.rint(sample[0])-yaw_min)*precision] += 10
+            
+            axes[i].imshow(heatmap, extent=[yaw_min*precision,yaw_max*precision,pitch_max*precision,pitch_min*precision])
+            # axes[i].set_xlim(yaw_min, yaw_max)
+            axes[i].xaxis.set_ticks(np.arange(yaw_min, yaw_max, (yaw_max-yaw_min)//10))
+            axes[i].set_xlabel("Yaw")
+
+            # axes[i].set_ylim(pitch_min, pitch_max)
+            axes[i].yaxis.set_ticks(np.arange(pitch_min, pitch_max, (pitch_max-pitch_min)//10))
+            axes[i].set_ylabel("Pitch")
+            axes[i].set_title(f"{k} Angles")
+
+            axes[i].set_box_aspect(heatmap.shape[0]/heatmap.shape[1])
+        fig.suptitle(f"{gk} Optimal Pointing Vector Angles")
+
+        fig_name = f"{gk}_optimal_vector_distribution.png"
         fig.savefig(join(plot_dir, fig_name))
         plt.close()
     
@@ -425,9 +497,11 @@ def main(root_dir: Path, plot_dir: Path):
         for feature in feature_cols:
             n_groups = max(1, len(groupings))
             ncols = n_groups
+            if n_col < 1:
+                continue
             # nrows = int(np.ceil(n_groups / ncols))
 
-            for with_full_plots in [True, False]:
+            for with_full_plots in [False]:
                 fig, axes = plt.subplots(ncols=ncols, figsize=(6 * ncols, 4), squeeze=False, sharex=True, sharey=True)
                 for i, (group_name, group_stats) in enumerate(groupings):
                     ax = axes[0, i]
