@@ -39,7 +39,7 @@ import matplotlib as mpl
 import torch
 from hmmlearn.hmm import GaussianHMM
 
-console = Console(width=120)
+console = Console(width=145)
 
 class PointingDetection():
     def __init__(self, raw_labels, detected_pointing_phases, possible_events, pointing_event):
@@ -916,8 +916,7 @@ def evaluate_detection(
             # Pointing is detected
             if (accepted_pointing_frames[on_hand.pointing_event] and (hold_frames[0]-trial_frame < distance)) or (hold_frames[0] < trial_frame <= hold_frames[1]+distance):
                 any_hit = True
-                if off_hand.pointing_event is not None:
-                    latency_succeeded.append(trial_frame-hold_frames[0])
+                latency_succeeded.append(trial_frame-hold_frames[0])
                 if not false_positives_i:
                     true_positives_i = True
                 if not false_positives_ii:
@@ -1101,7 +1100,6 @@ def evaluate_detection(
             else:
                 gt_left[:] = ground_truth[:, 0]
                 gt_right[:] = ground_truth[:, 1]
-
             
             # evaluate the window accuracy
             if is_left_pointing_gesture:
@@ -1120,7 +1118,7 @@ def evaluate_detection(
             elif is_right_pointing_gesture:
                 # use the right hand data
                 any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames = pointing_detection_accuracy(
-                        left_pointing_event, right_pointing_event, gt_left, accepted_gt_pointing_labels, distance,
+                        right_pointing_event, left_pointing_event, gt_right, accepted_gt_pointing_labels, distance,
                         any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, 
                         handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames,
                         latency_succeeded, latency_failed, hold_frames, prediction_start_frame
