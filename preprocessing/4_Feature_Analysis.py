@@ -286,7 +286,7 @@ def main(root_dir: Path, plot_dir: Path):
         "HEAD YAW", "RIGHT_FINGER_FLEXION VECTOR_COSINE"
     ]
     hold_feature_cols = [
-        "OPTIMAL_HEAD YAW", "OPTIMAL_HEAD PITCH", "OPTIMAL_TORSO YAW", "OPTIMAL_TORSO PITCH", "OPTIMAL_HAND YAW", "OPTIMAL_HAND PITCH", "HFRC ERROR_YAW", "HFRC ERROR_PITCH", "IFRC ERROR_YAW", "IFRC ERROR_PITCH"
+        "OPTIMAL_HEAD YAW", "OPTIMAL_HEAD PITCH", "OPTIMAL_TORSO YAW", "OPTIMAL_TORSO PITCH", "OPTIMAL_HAND YAW", "OPTIMAL_HAND PITCH", "OPTIMAL_FINGER YAW", "OPTIMAL_FINGER PITCH", "HFRC YAW", "HFRC PITCH", "IFRC YAW", "IFRC PITCH"
     ]
     temporal_cols = [
         "LEFT_IS_NULL_PHASE", "RIGHT_IS_NULL_PHASE", "RIGHT_IS_START_PHASE", "RIGHT_IS_POINTING_PHASE", "IS_NULL_PHASE", "IS_START_PHASE", "IS_POINTING_PHASE"
@@ -436,7 +436,9 @@ def main(root_dir: Path, plot_dir: Path):
         n_col = len(optimal_angles.keys())
         if n_col < 1:
             continue
-        fig, axes = plt.subplots(nrows=n_col, figsize=(8,16))
+        
+        # TODO - Polar coord plot?
+        fig, axes = plt.subplots(nrows=n_col, figsize=(10,24))
         for i, k in enumerate(optimal_angles.keys()):
             a = optimal_angles[k]
             mn = np.nanmin(a, axis=0)

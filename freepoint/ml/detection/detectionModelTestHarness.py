@@ -600,11 +600,13 @@ class FreePointDetection():
                             right_pointing.pointing_event = None
                         else:
                             left_pointing.pointing_event = None
+
                     case self.HIGHEST_CONFIDENCE:
-                        if left_pointing.raw_labels[left_pointing.pointing_event, self.pointing_class] > right_pointing.pointing_event.raw_labels[left_pointing.pointing_event, self.pointing_class]:
+                        if left_pointing.raw_labels[left_pointing.pointing_event, self.pointing_class] > right_pointing.raw_labels[left_pointing.pointing_event, self.pointing_class]:
                             right_pointing.pointing_event = None
                         else:
                             left_pointing.pointing_event = None
+
                     case _: # OMIT
                         # Find the next valid event
                         next_lefts = None
@@ -1502,7 +1504,10 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     strict_path = join(metrics_plots, model_config[1])
     if not isdir(strict_path):
         mkdir(strict_path)
-    model_config_path = join(strict_path, model_config[0])
+    resolution_config_path = join(strict_path, model_config[3])
+    if not isdir(resolution_config_path):
+        mkdir(resolution_config_path)
+    model_config_path = join(resolution_config_path, model_config[0])
     if not isdir(model_config_path):
         mkdir(model_config_path)
     latency_fig_path = join(model_config_path, f"{model_config[2]}_PGLatency.png")
@@ -1713,7 +1718,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                 for threshold_label, threshold in thresholds:
                     console.log(f"Accepting Early detections if within {valid_early_distance} frames")
                     p_bar.reset(multipoint, description=f"Evaluating against different multiple pointing event resolution", total=3)
-                    for dual_pointing_resulution_strategy in [FreePointDetection.OMIT, FreePointDetection.FIRST_EVENT, FreePointDetection.HIGHEST_CONFIDENCE]:
+                    for dual_pointing_resulution_strategy in [FreePointDetection.HIGHEST_CONFIDENCE, FreePointDetection.OMIT, FreePointDetection.FIRST_EVENT]:
                         lpocv_queue = Queue()
                         p_bar.reset(lpocv_task, description=f"Evaluating against LPOCV Folds with {dual_pointing_resulution_strategy} resolution", total=lpocv_fold_count)
                         futures = []
