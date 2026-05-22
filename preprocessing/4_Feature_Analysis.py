@@ -439,16 +439,18 @@ def main(root_dir: Path, plot_dir: Path):
         fig, axes = plt.subplots(nrows=n_col, figsize=(8,16))
         for i, k in enumerate(optimal_angles.keys()):
             a = optimal_angles[k]
-            mn = np.min(a, axis=0)
+            mn = np.nanmin(a, axis=0)
             yaw_min = int(np.floor(mn[0]))
             pitch_min = int(np.floor(mn[1]))
-            mx = np.max(a, axis=0)
+            mx = np.nanmax(a, axis=0)
             yaw_max = int(np.ceil(mx[0]))+1
             pitch_max = int(np.ceil(mx[1]))+1
             precision = 1
             # build heatmap
             heatmap = np.zeros(((pitch_max-pitch_min)*precision, (yaw_max-yaw_min)*precision))
             for sample in a[:]:
+                if np.any(np.isnan(sample)): # should only occur for body ray cast vectors
+                    continue
                 # print(sample)
                 heatmap[int(np.rint(sample[1])-pitch_min)*precision, int(np.rint(sample[0])-yaw_min)*precision] += 10
             

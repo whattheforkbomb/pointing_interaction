@@ -42,9 +42,10 @@ from hmmlearn.hmm import GaussianHMM
 console = Console(width=120)
 
 class PointingDetection():
-    def __init__(self, raw_labels, detected_pointing_phases, pointing_event):
+    def __init__(self, raw_labels, detected_pointing_phases, possible_events, pointing_event):
         self.raw_labels: np.ndarray[int] = raw_labels
         self.detected_pointing_phases: np.ndarray[bool] = detected_pointing_phases
+        self.possible_events: np.ndarray[bool] = detected_pointing_phases
         self.pointing_event: int = pointing_event
 
 class DetectionModel():
@@ -193,9 +194,10 @@ class RequirePrecedingStartPhases(OutputDecoder):
             predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
         
         detected_pointing_phases = predicted_pointing_class[:] == self.pointing_label
+        possible_pointing_events = np.copy(detected_pointing_phases)
         
         # Find frames for which pointing was predicted and adjust for buffer length
-        hold_phase_indices = (np.nonzero(detected_pointing_phases)[0] + buffer_size).tolist()
+        hold_phase_indices = (np.nonzero(possible_pointing_events)[0] + buffer_size).tolist()
         # Get buffer + current predictions
         is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
         is_start[:buffer_size] = self.buffer
@@ -205,19 +207,19 @@ class RequirePrecedingStartPhases(OutputDecoder):
             start_count = np.sum(is_start[idx-buffer_size:idx])
             # Remove pointing detections if there is less than the required number of the start phase being predicted
             if start_count < self.start_phase_threshold:
-                detected_pointing_phases[idx-buffer_size] = False
+                possible_pointing_events[idx-buffer_size] = False
         
         # Update buffer with current start phase predictions
         self.buffer = np.array(is_start[buffer_size:])
 
         # Extract pointing detection (if any)
-        pointing_event = np.nonzero(detected_pointing_phases)
+        pointing_event = np.nonzero(possible_pointing_events)
         if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
             pointing_event = None
         else:
             pointing_event = pointing_event[0][0]
 
-        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
+        return PointingDetection(prediction_labels, detected_pointing_phases, possible_pointing_events, pointing_event)
 
 class RequireMinimumHoldDuration(OutputDecoder):
     '''
@@ -241,32 +243,32 @@ class RequireMinimumHoldDuration(OutputDecoder):
         else:
             predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
             detected_pointing_phases = (predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label] >= self.threshold)
-        
+        possible_pointing_events = np.copy(detected_pointing_phases)
         
         # Find frames for which pointing was predicted and adjust for buffer length
-        hold_phase_indices = (np.nonzero(detected_pointing_phases)[0] + buffer_size).tolist()
+        hold_phase_indices = (np.nonzero(possible_pointing_events)[0] + buffer_size).tolist()
         # Get buffer + current predictions
-        is_hold = np.zeros(buffer_size + detected_pointing_phases.shape[0])
+        is_hold = np.zeros(buffer_size + possible_pointing_events.shape[0])
         is_hold[:buffer_size] = self.buffer
-        is_hold[buffer_size:] = detected_pointing_phases # We will include hold and hold phases (we should allow pointing if multiple pointing precedes current)
+        is_hold[buffer_size:] = possible_pointing_events # We will include hold and hold phases (we should allow pointing if multiple pointing precedes current)
         # For each pointing prediction, validate that hold_phase_threshold frames were predicted as hold phase prior to it
         for idx in hold_phase_indices:
             found_hold_sequences = np.correlate(is_hold[idx-buffer_size:idx] > 0, self.valid_sequence_mask) == self.hold_phase_count
             # Remove pointing detections if there is less than the required number of the hold phase being predicted
             if not np.any(found_hold_sequences):
-                detected_pointing_phases[idx-buffer_size] = 0
+                possible_pointing_events[idx-buffer_size] = 0
         
         # Update buffer with current hold phase predictions
         self.buffer = np.array(is_hold[buffer_size:])
 
         # Extract pointing detection (if any)
-        pointing_event = np.nonzero(detected_pointing_phases)
+        pointing_event = np.nonzero(possible_pointing_events)
         if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
             pointing_event = None
         else:
             pointing_event = pointing_event[0][0]
 
-        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
+        return PointingDetection(prediction_labels, detected_pointing_phases, possible_pointing_events, pointing_event)
 
 # class RequireMinimumStartAndHoldCountWithHoldThreshold(OutputDecoder):
 #     '''
@@ -361,8 +363,9 @@ class RequirePrecedingStartPhasesWithThreshold(OutputDecoder):
                 predicted_pointing_class[(prediction_labels[:, self.pointing_label] >= self.threshold)] = self.pointing_label
                 detected_pointing_phases[:] = (predicted_pointing_class == self.pointing_label)
         
+        possible_pointing_events = np.copy(detected_pointing_phases)
         # Find frames for which pointing was predicted and adjust for buffer length
-        hold_phase_indices = (np.nonzero(detected_pointing_phases)[0] + buffer_size).tolist()
+        hold_phase_indices = (np.nonzero(possible_pointing_events)[0] + buffer_size).tolist()
         # Get buffer + current predictions
         is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
         is_start[:buffer_size] = self.buffer
@@ -372,19 +375,19 @@ class RequirePrecedingStartPhasesWithThreshold(OutputDecoder):
             start_count = np.sum(is_start[0:idx])
             # Remove pointing detections if there is less than the required number of the start phase being predicted
             if start_count < self.start_phase_count:
-                detected_pointing_phases[idx-buffer_size] = False
+                possible_pointing_events[idx-buffer_size] = False
         
         # Update buffer with current start phase predictions
         self.buffer = np.array(is_start[buffer_size:])
 
         # Extract pointing detection (if any)
-        pointing_event = np.nonzero(detected_pointing_phases)
+        pointing_event = np.nonzero(possible_pointing_events)
         if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
             pointing_event = None
         else:
             pointing_event = pointing_event[0][0]
 
-        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
+        return PointingDetection(prediction_labels, detected_pointing_phases, possible_pointing_events, pointing_event)
     
 class RequireContiguousPrecedingStartPhases(OutputDecoder):
     '''
@@ -410,31 +413,32 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
         else:
             predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
             detected_pointing_phases[:] = (predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label] >= self.threshold)
+        possible_pointing_events = np.copy(detected_pointing_phases)
             
         # Find frames for which pointing was predicted and adjust for buffer length
-        hold_phase_indices = (np.nonzero(detected_pointing_phases)[0] + buffer_size).tolist()
+        hold_phase_indices = (np.nonzero(possible_pointing_events)[0] + buffer_size).tolist()
         # Get buffer + current predictions
         is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
         is_start[:buffer_size] = self.buffer
         is_start[buffer_size:] = (predicted_pointing_class != self.pointing_label) & (predicted_pointing_class != 0) # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
         # For each pointing prediction, validate that start_phase_count frames were predicted as start phase prior to it
         for idx in hold_phase_indices:
-            found_start_sequences = np.correlate(is_start[idx-buffer_size:idx] > 0, self.valid_sequence_mask) == self.min_start_sequence_length
+            found_start_sequences = np.correlate(is_start[idx-buffer_size:idx] > 0, self.valid_sequence_mask) >= self.min_start_sequence_length
             # Remove pointing detections if there is less than the required number of the start phase being predicted
             if not np.any(found_start_sequences):
-                detected_pointing_phases[idx-buffer_size] = False
+                possible_pointing_events[idx-buffer_size] = False
         
         # Update buffer with current start phase predictions
         self.buffer = np.array(is_start[buffer_size:])
 
         # Extract pointing detection (if any)
-        pointing_event = np.nonzero(detected_pointing_phases)
+        pointing_event = np.nonzero(possible_pointing_events)
         if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
             pointing_event = None
         else:
             pointing_event = pointing_event[0][0]
 
-        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
+        return PointingDetection(prediction_labels, detected_pointing_phases, possible_pointing_events, pointing_event)
 
 class NaiveModelHeuristics(OutputDecoder):
     def __init__(self, pointing_label:int):
@@ -456,7 +460,7 @@ class NaiveModelHeuristics(OutputDecoder):
         else:
             pointing_event = pointing_event[0][0]
 
-        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
+        return PointingDetection(prediction_labels, detected_pointing_phases, detected_pointing_phases, pointing_event)
 
 class PointingClassThresholdHeuristics(OutputDecoder):
     def __init__(self, pointing_label:int, threshold:float):
@@ -480,11 +484,15 @@ class PointingClassThresholdHeuristics(OutputDecoder):
         else:
             pointing_event = pointing_event[0][0]
 
-        return PointingDetection(prediction_labels, detected_pointing_phases, pointing_event)
+        return PointingDetection(prediction_labels, detected_pointing_phases, detected_pointing_phases, pointing_event)
 
 # TODO
 # - Add pointing detection cool down, e.g. ignore subsequent pointing events if detected within x frames
 class FreePointDetection():
+    FIRST_EVENT = "FIRST"
+    HIGHEST_CONFIDENCE = "CONFIDENCE"
+    OMIT = "OMIT"
+
     @staticmethod
     def get_feature_indices(input_features: list[str]) -> list[int]:
         provided_joints = set([j for j in UPPER_BODY_SKELETON_JOINTS if f"{j} Y" in set(input_features)])
@@ -504,7 +512,8 @@ class FreePointDetection():
         mirrored_window[:, feature_indices] = -mirrored_window[:, feature_indices]
         return mirrored_window
     
-    def __init__(self, detection_models:list[DetectionModel], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, one_handed=False):
+    def __init__(self, detection_models:list[DetectionModel], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, pointing_class:int, one_handed=False, two_hand_strategy:str=OMIT):
+        self.two_hand_strategy = two_hand_strategy
         self.prediction_length = detection_models[0].prediction_length
         if len(detection_models) > 1 and not one_handed:
             self.detection_model = None
@@ -518,6 +527,7 @@ class FreePointDetection():
         self.right_output_decoder = output_decoder_builder()
         self.input_feature_count = len(input_features)
         self.class_sizes = class_sizes
+        self.pointing_class = pointing_class
         self.one_handed = one_handed
         model_description = f"using an underlying {'1' if one_handed else '2'} handed {self.detection_model.model_name} model" if self.detection_model is not None else f"using 2 underlying (Left: {self.left_handed_detection_model.model_name}, Right: {self.right_handed_detection_model.model_name}) models, one for each hand"
         self.description = f"{self.left_output_decoder.description}\n\t{model_description}"
@@ -579,6 +589,54 @@ class FreePointDetection():
             print("Unable to make predictions with given input")
         
         # Return details on detected pointing gestures (_pointing is None if no pointing detected) and phase labels (_predictions, possibly smoothed after heuristics)
+
+        if left_pointing is not None and right_pointing is not None:
+            if left_pointing.pointing_event is not None and right_pointing.pointing_event is not None:
+                # how to choose the correct event
+                match self.two_hand_strategy:
+                    case self.FIRST_EVENT:
+                        # Pick first
+                        if left_pointing.pointing_event < right_pointing.pointing_event:
+                            right_pointing.pointing_event = None
+                        else:
+                            left_pointing.pointing_event = None
+                    case self.HIGHEST_CONFIDENCE:
+                        if left_pointing.raw_labels[left_pointing.pointing_event, self.pointing_class] > right_pointing.pointing_event.raw_labels[left_pointing.pointing_event, self.pointing_class]:
+                            right_pointing.pointing_event = None
+                        else:
+                            left_pointing.pointing_event = None
+                    case _: # OMIT
+                        # Find the next valid event
+                        next_lefts = None
+                        next_rights = None
+                        if left_pointing.pointing_event < left_pointing.possible_events.shape[0]-1:
+                            next_lefts = np.nonzero(left_pointing.possible_events[left_pointing.pointing_event+1:])
+                            if next_lefts[0].shape[0] < 1:
+                                next_lefts = None
+                            else:
+                                next_lefts = next_lefts[0]
+                        if right_pointing.pointing_event < right_pointing.possible_events.shape[0]-1:
+                            next_rights = np.nonzero(right_pointing.possible_events[right_pointing.pointing_event+1:])
+                            if next_rights[0].shape[0] < 1:
+                                next_rights = None
+                            else:
+                                next_rights = next_rights[0]
+                        
+                        if next_lefts is not None and next_rights is not None:
+                            for i in range(max(next_lefts.shape[0], next_lefts.shape[0])):
+                                l = next_lefts[i] if i < next_lefts.shape[0] else left_pointing.possible_events.shape[0]+1
+                                r = next_rights[i] if i < next_rights.shape[0] else right_pointing.possible_events.shape[0]+1
+                                if l == r:
+                                    continue
+                                
+                                if l < r:
+                                    left_pointing.pointing_event = l
+                                    right_pointing.pointing_event = None
+                                else:
+                                    left_pointing.pointing_event = None
+                                    right_pointing.pointing_event = r
+                                break
+                        
         return left_pointing, right_pointing
 
 def get_file_path(path, local_override=None):
@@ -812,9 +870,10 @@ def evaluate_detection(
         dataset:PointingDataset, trials:dict[str,tuple[dict[str,Any],list[tuple[int,int,int]]]], 
         p_bar:Progress, accepted_gt_pointing_labels:list[int], distance:int, fold_idx:int
     ):
-    # TP - Pointing detected only during the hold phase of a pointing gesture
+    # TP (I) - Pointing detected only during the hold phase of a pointing gesture
+    # TP (I) - Pointing detected only during the hold phase of a pointing gesture
     # FP (I) - Pointing detected in non-pointing phase of a pointing gesture (early or late detection)
-    # FN - Pointing not detected during a pointing gesture
+    # FP (II) - Pointing detected in non-pointing phase of a pointing gesture (early or late detection)
     def pointing_detection_accuracy(
             on_hand:PointingDetection, off_hand:PointingDetection, gt:np.ndarray, accepted_gt_pointing_labels:list[int], distance:int,
             any_hit:bool, true_positives_i:bool, true_positives_ii:bool, false_positives_i:bool, false_positives_ii:bool,
@@ -853,9 +912,10 @@ def evaluate_detection(
         if on_hand.pointing_event is not None:
             trial_frame = window_start + (on_hand.pointing_event*5)
             # Pointing is detected
-            if accepted_pointing_frames[on_hand.pointing_event] and (hold_frames[0]-trial_frame < distance):
+            if (accepted_pointing_frames[on_hand.pointing_event] and (hold_frames[0]-trial_frame < distance)) or (hold_frames[0] < trial_frame <= hold_frames[1]+distance):
                 any_hit = True
-                latency_succeeded.append(trial_frame-hold_frames[0])
+                if off_hand.pointing_event is not None:
+                    latency_succeeded.append(trial_frame-hold_frames[0])
                 if not false_positives_i:
                     true_positives_i = True
                 if not false_positives_ii:
@@ -874,17 +934,16 @@ def evaluate_detection(
         if off_hand.pointing_event is not None:
             false_positives_ii = True
             true_positives_ii = False
-            trial_frame = window_start + (off_hand.pointing_event*5)
-            if trial_frame <= hold_frames[0]:
-                latency_failed.append(trial_frame-hold_frames[0])
-            else:
-                delay = trial_frame-hold_frames[1]
-                latency_failed.append(delay if delay > 0 else 1)
+            # trial_frame = window_start + (off_hand.pointing_event*5)
+            # if trial_frame <= hold_frames[0]:
+            #     latency_failed.append(trial_frame-hold_frames[0])
+            # else:
+            #     delay = trial_frame-hold_frames[1]
+            #     latency_failed.append(delay if delay > 0 else 1)
 
         return any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames
     
-    # TN - Pointing not detected during non-pointing gestures
-    # FP (II) - Pointing detected in non-pointing gesture
+    # FP (III) - Pointing detected in non-pointing gesture
     def non_pointing_detection_accuracy(
             left_hand:PointingDetection, right_hand:PointingDetection,
             false_positives_iii:bool, handed_frame_fp_rate:int, handed_frame_tn_rate:int, 
@@ -1177,10 +1236,10 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     if log:
         metrics_table.add_row("Accuracy", f"{accuracy:.2f}%", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
         metrics_table.add_row("True Positives (II)", f"{true_positives_ii} ({tpr_ii:.2f}%)", "Pointing event/s correctly detected on the pointing hand only")
-        metrics_table.add_row("False Positives (III)", f"{false_positives_iii} ({fpr_iii:.2f}%)", "Pointing event/s detected during non-pointing gestures")
+        metrics_table.add_row("False Positives (II)", f"{false_positives_ii} ({fpr_ii:.2f}%)", "Pointing event/s detected early/late or on the wrong hand")
         metrics_table.add_row("False Negatives", f"{false_negatives} ({fnr:.2f}%)", "Pointing event/s not detected during pointing gestures\n")
         metrics_table.add_row("True Negatives", f"{true_negatives} ({tnr:.2f}%)", "Pointing event/s not detected during non-pointing gestures")
-        metrics_table.add_row("False Positives (II)", f"{false_positives_ii} ({fpr_ii:.2f}%)", "Pointing event/s detected early/late or on the wrong hand\n")
+        metrics_table.add_row("False Positives (III)", f"{false_positives_iii} ({fpr_iii:.2f}%)", "Pointing event/s detected during non-pointing gestures\n")
         metrics_table.add_row("False Positives", f"{false_positives} ({fpr:.2f}%)", "Pointing event/s detected when pointing was not occurring")
         metrics_table.add_row("True Positives (I)", f"{true_positives_i} ({tpr_i:.2f}%)", "Pointing event/s correctly detected on the pointing hand")
         metrics_table.add_row("False Positives (I)", f"{false_positives_i} ({fpr_i:.2f}%)", "Pointing event/s detected early/late on the pointing hand")
@@ -1283,7 +1342,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
 
 def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_length, sample_rate):
     metrics_csv = [*model_config]
-    title = f"{model_config[0]} | {model_config[1]} | {model_config[2]}"
+    title = f"{model_config[0]} ({model_config[3]}) | {model_config[1]} | {model_config[2]}"
     metrics_table = Table(title=title)
     metrics_table.add_column("Metric")
     metrics_table.add_column("Value")
@@ -1318,9 +1377,9 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     metrics_table.add_row("Accuracy Metrics", "", "Trial Level Accuracy")
     metrics_table.add_row("Accuracy", f"{trial_accuracy_mean:.2f}% ({trial_accuracy_std:.2f})", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
     metrics_table.add_row("True Positives (II)", f"{trial_tpii_mean:.2f}% ({trial_tpii_std:.2f})", "Pointing event/s correctly detected on the pointing hand ONLY")
-    metrics_table.add_row("False Positives (III)", f"{trial_fpiii_mean:.2f}% ({trial_fpiii_std:.2f})", "Pointing event/s detected during non-pointing gestures")
-    metrics_table.add_row("False Negatives", f"{trial_fn_mean:.2f}% ({trial_fn_std:.2f})", "Pointing event/s not detected during pointing gestures\n")
     metrics_table.add_row("False Positives (II)", f"{trial_fpii_mean:.2f}% ({trial_fpii_std:.2f})", "Pointing event/s detected early/late or on the wrong hand")
+    metrics_table.add_row("False Negatives", f"{trial_fn_mean:.2f}% ({trial_fn_std:.2f})", "Pointing event/s not detected during pointing gestures\n")
+    metrics_table.add_row("False Positives (III)", f"{trial_fpiii_mean:.2f}% ({trial_fpiii_std:.2f})", "Pointing event/s detected during non-pointing gestures")
     metrics_table.add_row("True Negatives", f"{trial_tn_mean:.2f}% ({trial_tn_std:.2f})", "Pointing event/s not detected during non-pointing gestures\n")
     metrics_table.add_row("False Positives", f"{trial_fp_mean:.2f}% ({trial_fp_std:.2f})", "Pointing event/s detected when pointing was not occurring")
     metrics_table.add_row("True Positives (I)", f"{trial_tpi_mean:.2f}% ({trial_tpi_std:.2f})", "Pointing event/s correctly detected on the pointing hand (ignoring off hand)")
@@ -1501,7 +1560,10 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     strict_path = join(metrics_plots, model_config[1])
     if not isdir(strict_path):
         mkdir(strict_path)
-    model_config_path = join(strict_path, model_config[0])
+    resolution_config_path = join(strict_path, model_config[3])
+    if not isdir(resolution_config_path):
+        mkdir(resolution_config_path)
+    model_config_path = join(resolution_config_path, model_config[0])
     if not isdir(model_config_path):
         mkdir(model_config_path)
     latency_fig_path = join(model_config_path, f"{model_config[2]}_NPGLatency.png")
@@ -1532,9 +1594,9 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
 
         return grouped_test_trials
     
-    def process_lpocv_fold(fold_grouped_trial_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, p_bar, lpocv_task, fold_idx, lpocv_queue:Queue):
+    def process_lpocv_fold(fold_grouped_trial_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, p_bar, lpocv_task, fold_idx, lpocv_queue:Queue):
         try:
-            model = model_builder(threshold)
+            model = model_builder(threshold, dual_pointing_resulution_strategy)
             evaluation = evaluate_detection(model, using_joint_classes, pointing_class, lpocv_dataset, fold_grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx)
             
             # lpocv_evaluations.append(processed_evaluation)
@@ -1588,7 +1650,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     model_configurations = [
         (
             "Require Contiguous Start", 
-            lambda t: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes), 
+            lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
                 (f"{i}-contiguous-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j)) 
                 for t in [0.75,0.8] for i in [3,5,7,10] for j in [1,2,3]
@@ -1597,34 +1659,16 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
         ),
         ( 
             "Require Start With Hold Threshold", 
-            lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes), 
+            lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
                 (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True))
                 for t in [0.75,0.8] for i in [3,5,7,10] for j in [1,2,3]
             ] if pointing_class > 1 else None,
             False
         ),
-        # ( 
-        #     "Require Start With Hold Threshold", 
-        #     lambda t: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes), 
-        #     [
-        #         (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, b))
-        #         for t in [0.65, 0.7, 0.75, 0.8] for i in [3, 2, 4, 6, 8] for j in [6, 5, 10, 15] for b in [True, False] if i<=j
-        #     ] if pointing_class > 1 else None,
-        #     False
-        # ),
-        # (
-        #     "Require Contiguous Start", 
-        #     lambda t: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes), 
-        #     [
-        #         (f"{i}-contiguous-start-prior-to-hold_{j}-buffer", (i, j)) 
-        #         for i in range(2,7) for j in range(5,10) if i<=j
-        #     ] if pointing_class > 1 else None, 
-        #     True
-        # ),
         (
             "Require Min Hold", 
-            lambda t: FreePointDetection(models, lambda: RequireMinimumHoldDuration(pointing_class, *t), input_features, model_class_sizes), 
+            lambda t, r: FreePointDetection(models, lambda: RequireMinimumHoldDuration(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
                 (f"{i}-hold_threshold-{t}", (t, i, 1)) for t in [0.75,0.8] for i in range(1,4)
             ] if pointing_class > 1 else None, 
@@ -1632,13 +1676,13 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
         ), 
         (
             "Naive", 
-            lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes), 
+            lambda _, r: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [("NA", None)], 
             False
         ),
         (
             "Naive Threshold", 
-            lambda t: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(pointing_class, t), input_features, model_class_sizes), 
+            lambda t, r: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(pointing_class, t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [(f"0.{i}-threshold", i*0.1) for i in range(1, 10)], 
             True
         ),
@@ -1651,10 +1695,11 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     with open(metrics_path, 'w') as metrics_file:
         metrics_file.write("Config Name,Strictness,Threshold,Any Hit,Accuracy,True Positive Rate (I),True Positive Rate (II),True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Positive Rate (III),False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Valid Latency,Early Latency,Late Latency,Pre Non-Pointing Latency,Within Non-Pointing Latency,Post Non-Pointing Latency\n")
 
-    with Progress(console=console) as p_bar:
+    with Progress(console=console) as p_bar, ThreadPoolExecutor(max_workers=6) as executor:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
         threshold_task = p_bar.add_task("Evaluating current model configuration against thresholds", total=None)
         lpocv_task = p_bar.add_task("Evaluating trial level performance for model configuration", total=None)
+        multipoint = p_bar.add_task("Evaluating against different multiple pointing event resolution", total=None)
         for model_name, model_builder, thresholds, strict_evaluation_only in model_configurations:
             # Some decoders may not be applicable to all underlying models due to the number of classes they predict, so we want to skip if the case.
             if thresholds is None:
@@ -1666,14 +1711,15 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                     continue
                 p_bar.reset(threshold_task, description=f"{strictness_level} evaluation (Pointing Detected in {accepted_gt_pointing_labels}) of {model_name}", total=len(thresholds))
                 for threshold_label, threshold in thresholds:
-                    lpocv_queue = Queue()
-                    p_bar.reset(lpocv_task, description=f"Evaluating against LPOCV Folds", total=lpocv_fold_count)
                     console.log(f"Accepting Early detections if within {valid_early_distance} frames")
-                    with ThreadPoolExecutor(max_workers=6) as executor:
+                    p_bar.reset(multipoint, description=f"Evaluating against different multiple pointing event resolution", total=3)
+                    for dual_pointing_resulution_strategy in [FreePointDetection.OMIT, FreePointDetection.FIRST_EVENT, FreePointDetection.HIGHEST_CONFIDENCE]:
+                        lpocv_queue = Queue()
+                        p_bar.reset(lpocv_task, description=f"Evaluating against LPOCV Folds with {dual_pointing_resulution_strategy} resolution", total=lpocv_fold_count)
                         futures = []
                         for fold_idx, fold_trial_grouped_windows in enumerate(grouped_trial_lpocv_folds):
                             console.log(f"{fold_idx} | Evaluating {len(fold_grouped_trial_windows)} Resampled Trials")
-                            f = executor.submit(process_lpocv_fold, fold_trial_grouped_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, p_bar, lpocv_task, fold_idx, lpocv_queue)
+                            f = executor.submit(process_lpocv_fold, fold_trial_grouped_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, dual_pointing_resulution_strategy, p_bar, lpocv_task, fold_idx, lpocv_queue)
                             futures.append(f)
                     
                         lpocv_metrics = {}
@@ -1690,7 +1736,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                                     trial_count = len(fold_eval["Behaviour"])
                                     pointing_trials = np.array(fold_eval["Is Pointing"]).sum()
                                     
-                                    processed_evaluation = process_evaluation(fold_eval, f"{model_name} with {threshold_label} - {strictness_level}", trial_count, pointing_trials, fold_idx)
+                                    processed_evaluation = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, fold_idx)
 
                                     # TODO: Breakdown by behaviour
 
@@ -1707,13 +1753,14 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                                                 lpocv_metrics[k] = np.concat((lpocv_metrics[k], [processed_evaluation[k]]), axis=0)
 
                         console.log("Processing LPOCV Metric Averages")
-                        handed_trial_accuracy_mean = mean_metrics((model_name, strictness_level, threshold_label), lpocv_metrics, metrics_path, metrics_plots, model_params.get("predicted_frames", -1), 5)
+                        handed_trial_accuracy_mean = mean_metrics((model_name, strictness_level, threshold_label, dual_pointing_resulution_strategy), lpocv_metrics, metrics_path, metrics_plots, model_params.get("predicted_frames", -1), 5)
 
                         # Only accept strictly evaluated models
                         if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
-                            best_model_config = ((model_name, model_builder), (threshold_label, threshold), pointing_class)
+                            best_model_config = ((model_name, model_builder), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
                             best_model_score = handed_trial_accuracy_mean
-                                    
+                            
+                        p_bar.advance(multipoint)                
                     p_bar.advance(threshold_task)
             p_bar.advance(mc_task)
                     
@@ -1756,14 +1803,14 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     test_group_windows = group_windows_by_trial(test_dataset)
     with Progress(console=console, transient=True) as p_bar:
         threshold = best_model_config[1]
-        model = best_model_config[0][1](threshold[1])
+        model = best_model_config[0][1](threshold[1],threshold[2])
         model_name = best_model_config[0][0]
         test_metrics = evaluate_detection(model, using_joint_classes, best_model_config[2], test_dataset, test_group_windows, p_bar, [best_model_config[2]], -1)
         test_trial_count = len(test_metrics["Behaviour"])
         test_pointing_trials = np.array(test_metrics["Is Pointing"]).sum()
-        processed_evaluation = process_evaluation(test_metrics, f"{model_name} with {threshold[0]} - HOLD ONLY", test_trial_count, test_pointing_trials)
+        processed_evaluation = process_evaluation(test_metrics, f"{model_name} ({threshold[2]}) with {threshold[0]} - HOLD ONLY", test_trial_count, test_pointing_trials)
 
-        json.dump(processed_evaluation | {"Model": model_name, "Threshold": threshold[1]}, join(checkpoint_dir, "OptimalModelConfigTestMetrics.json"))
+        json.dump(processed_evaluation | {"Model": model_name, "Threshold": threshold[1], "Concurrent Pointing Resolution Strategy": threshold[2]}, join(checkpoint_dir, "OptimalModelConfigTestMetrics.json"))
 
 
 if __name__ == '__main__':
