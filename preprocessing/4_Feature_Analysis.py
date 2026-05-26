@@ -237,6 +237,63 @@ def build_group_key(metadata: dict[str,Any], grouping_cols: list[str]) -> str:
         parts.append(f"{c}={val}")
     return " | ".join(parts)
 
+def plot_target_angles(optimal_angles, gk, plot_dir):
+    mark = np.array([
+        [0,1,1,1,0],
+        [1,3,5,3,1],
+        [1,5,10,5,1],
+        [1,3,5,3,1],
+        [0,1,1,1,0]
+    ])
+
+    n_col = len(optimal_angles.keys())
+    if n_col < 1:
+        return
+
+    # TODO - Polar coord plot?
+    fig, axes = plt.subplots(nrows=n_col, figsize=(10,24))
+    print(gk)
+    for i, k in enumerate(optimal_angles.keys()):
+        a = optimal_angles[k]
+        mn = np.nanmin(a, axis=0)
+        means = np.nanmean(a, axis=0)
+        precision = 2
+        deviations = np.nanstd(a, axis=0)
+        yaw_min = (int(np.floor(mn[0]))-10)*precision
+        pitch_min = (int(np.floor(mn[1]))-10)*precision
+        mx = np.nanmax(a, axis=0)
+        yaw_max = (int(np.ceil(mx[0]))+10)*precision
+        pitch_max = (int(np.ceil(mx[1]))+10)*precision
+        # print(means, deviations, mn, mx)
+        # build heatmap
+        heatmap = np.zeros(((pitch_max-pitch_min),(yaw_max-yaw_min)))
+        for sample in a[:]:
+            if np.any(np.isnan(sample)): # should only occur for body ray cast vectors
+                continue
+            # print(sample)
+            p = int(np.rint(sample[1]*precision)-pitch_min)
+            y = int(np.rint(sample[0]*precision)-yaw_min)
+            heatmap[p-2:p+3, y-2:y+3] += mark
+        
+        axes[i].imshow(heatmap, extent=[yaw_min//precision,yaw_max//precision,pitch_max//precision,pitch_min//precision])
+        # axes[i].set_xlim(yaw_min, yaw_max)
+        axes[i].xaxis.set_ticks(np.arange(yaw_min//precision, yaw_max//precision, ((yaw_max//precision)-(yaw_min//precision))//10))
+        axes[i].set_xlabel("Yaw")
+        print(f"{k} - Averages")
+        print(f"Yaw: {means[0]:.2f} ({deviations[0]:.2f})")
+        print(f"Pitch: {means[1]:.2f} ({deviations[1]:.2f})")
+        # axes[i].set_ylim(pitch_min, pitch_max)
+        axes[i].yaxis.set_ticks(np.arange(pitch_min//precision, pitch_max//precision, ((pitch_max//precision)-(pitch_min//precision))//10))
+        axes[i].set_ylabel("Pitch")
+        axes[i].set_title(f"{k} Angles")
+
+        axes[i].set_box_aspect(heatmap.shape[0]/heatmap.shape[1])
+    fig.suptitle(f"{gk} Optimal Pointing Vector Angles")
+
+    fig_name = f"{gk}_optimal_vector_distribution.png"
+    fig.savefig(join(plot_dir, fig_name))
+    plt.close()
+
 def main(root_dir: Path, plot_dir: Path):
     random.seed(RANDOM_SEED)
     np.random.seed(RANDOM_SEED)
@@ -272,6 +329,7 @@ def main(root_dir: Path, plot_dir: Path):
     proximal_stats = OnlineStats(frame_count, trial_count)
     distracted_stats = OnlineStats(frame_count, trial_count)
     focused_stats = OnlineStats(frame_count, trial_count)
+    target_stats = {}
     # participant_stats = OnlineStats(450) # show plots for a single participant
     # target_stats = OnlineStats(450) # show plots for a single target
 
@@ -370,6 +428,13 @@ def main(root_dir: Path, plot_dir: Path):
                     groups["Level of Focus"] = "Distracted"
                 case _:
                     pass
+
+            if "Target" in annotations and annotations["Target"] != "NA":
+                t_id = annotations["Target"][:2]
+                if t_id not in target_stats:
+                    target_stats[t_id] = OnlineStats(frame_count, trial_count)
+                target_stats[t_id].update_batch(feature_cols, trimmed_df, trial_temporal_stats, trial_length, trial_idx, hold_phase_index)
+            
             t_bar.advance(t_task, 1)
             # Keep this whole trial only if sampled for plotting
             if trial_key in plot_files:
@@ -424,6 +489,23 @@ def main(root_dir: Path, plot_dir: Path):
         fig.savefig(join(plot_dir, fig_name))
         plt.close()
 
+    target_colours = [
+        ["#FA5E5E", "#A23F3F", "#5A1515"],
+        ["#FAF75E", "#A28C3F", "#5A4015"],
+        ["#5EFA66", "#3FA260", "#155A31"],
+        ["#5EC9FA", "#3F70A2", "#15355A"],
+        ["#755EFA", "#703FA2", "#3E155A"],
+    ]
+    processed_targets = {}
+    for t in target_stats.keys():
+        t_stats = target_stats[t]
+        target_id = f"Target-R{t[0]}-C{t[1]}"
+        t_gesture_mean_std, t_hold_mean_std, t_stats, t_histograms, t_angles = t_stats.finalise(max_gesture_length, max_hold_length)
+        processed_targets[target_id] = (t_hold_mean_std, target_colours[int(t[1])][int(t[0])])
+        t_stats.to_csv(join(plot_dir, f"{target_id}_stats.csv"))
+        plot_target_angles(t_angles, target_id, plot_dir)
+
+
     for gk, optimal_angles in [
         ("Overall", overall_angles),
         ("Pointing", pointing_angles),
@@ -433,52 +515,8 @@ def main(root_dir: Path, plot_dir: Path):
         ("Focused", focused_angles),
         ("Distracted", distracted_angles),
     ]:
-        n_col = len(optimal_angles.keys())
-        if n_col < 1:
-            continue
+        plot_target_angles(optimal_angles, gk, plot_dir)
         
-        # TODO - Polar coord plot?
-        fig, axes = plt.subplots(ncols=n_col, figsize=(24,10))
-        for i, k in enumerate(optimal_angles.keys()):
-            a = optimal_angles[k]
-            mn = np.nanmin(a, axis=0)
-            means = np.nanmean(a, axis=0)
-            deviations = np.nanstd(a, axis=0)
-            yaw_min = int(np.floor(mn[0]))
-            pitch_min = int(np.floor(mn[1]))
-            mx = np.nanmax(a, axis=0)
-            yaw_max = int(np.ceil(mx[0]))+1
-            pitch_max = int(np.ceil(mx[1]))+1
-            precision = 1
-            print(means, deviations, mn, mx)
-            # build heatmap
-            heatmap = np.zeros(((yaw_max-yaw_min)*precision, (pitch_max-pitch_min)*precision))
-            for sample in a[:]:
-                if np.any(np.isnan(sample)): # should only occur for body ray cast vectors
-                    continue
-                # print(sample)
-                heatmap[int(np.rint(sample[1])-pitch_min)*precision, int(np.rint(sample[0])-yaw_min)*precision] += 10
-            
-            axes[i].imshow(heatmap, extent=[pitch_max*precision,pitch_min*precision,yaw_min*precision,yaw_max*precision])
-            # axes[i].set_xlim(yaw_min, yaw_max)
-            axes[i].xaxis.set_ticks(np.arange(yaw_min, yaw_max, (yaw_max-yaw_min)//10))
-            axes[i].set_xlabel("Yaw")
-            axes[i].text(1.1, 0.4, f"Averages", ha="left")
-            axes[i].text(1.1, 0.5, f"Yaw: {means[0]:.2f} ({deviations[0]:.2f})", ha="left")
-            axes[i].text(1.1, 0.6, f"Pitch: {means[1]:.2f} ({deviations[1]:.2f})", ha="left")
-
-            # axes[i].set_ylim(pitch_min, pitch_max)
-            axes[i].yaxis.set_ticks(np.arange(pitch_min, pitch_max, (pitch_max-pitch_min)//10))
-            axes[i].set_ylabel("Pitch")
-            axes[i].set_title(f"{k} Angles")
-
-            axes[i].set_box_aspect(heatmap.shape[0]/heatmap.shape[1])
-        fig.suptitle(f"{gk} Optimal Pointing Vector Angles")
-
-        fig_name = f"{gk}_optimal_vector_distribution.png"
-        fig.savefig(join(plot_dir, fig_name))
-        plt.close()
-    
     # Plot per group in subplots
 
     # How to group data to plot for comparison
@@ -503,6 +541,10 @@ def main(root_dir: Path, plot_dir: Path):
                 "Distracted" : (distracted_mean_std, "#2C3697")
             })
         ]
+        if plot_name == "Hold":
+            groupings.append(( "Target", {
+               t: processed_targets[t] for t in processed_targets.keys()
+            }))
 
         for feature in feature_cols:
             n_groups = max(1, len(groupings))

@@ -201,7 +201,7 @@ class RequirePrecedingStartPhases(OutputDecoder):
         # Get buffer + current predictions
         is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
         is_start[:buffer_size] = self.buffer
-        is_start[buffer_size:] = (predicted_pointing_class != self.pointing_label) & (predicted_pointing_class != 0) # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
+        is_start[buffer_size:] = (predicted_pointing_class > 0) # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
         # For each pointing prediction, validate that start_phase_threshold frames were predicted as start phase prior to it
         for idx in hold_phase_indices:
             start_count = np.sum(is_start[idx-buffer_size:idx])
@@ -210,7 +210,7 @@ class RequirePrecedingStartPhases(OutputDecoder):
                 possible_pointing_events[idx-buffer_size] = False
         
         # Update buffer with current start phase predictions
-        self.buffer = np.array(is_start[buffer_size:])
+        self.buffer = np.array(is_start[is_start.shape[0]-buffer_size:])
 
         # Extract pointing detection (if any)
         pointing_event = np.nonzero(possible_pointing_events)
@@ -259,7 +259,7 @@ class RequireMinimumHoldDuration(OutputDecoder):
                 possible_pointing_events[idx-buffer_size] = 0
         
         # Update buffer with current hold phase predictions
-        self.buffer = np.array(is_hold[buffer_size:])
+        self.buffer = np.array(is_hold[is_hold.shape[0]-buffer_size:])
 
         # Extract pointing detection (if any)
         pointing_event = np.nonzero(possible_pointing_events)
@@ -369,16 +369,16 @@ class RequirePrecedingStartPhasesWithThreshold(OutputDecoder):
         # Get buffer + current predictions
         is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
         is_start[:buffer_size] = self.buffer
-        is_start[buffer_size:] = (predicted_pointing_class != self.pointing_label) & (predicted_pointing_class != 0) # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
+        is_start[buffer_size:] = (predicted_pointing_class > 0) # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
         # For each pointing prediction, validate that start_phase_count frames were predicted as start phase prior to it
         for idx in hold_phase_indices:
-            start_count = np.sum(is_start[0:idx])
+            start_count = np.sum(is_start[idx-buffer_size:idx])
             # Remove pointing detections if there is less than the required number of the start phase being predicted
             if start_count < self.start_phase_count:
                 possible_pointing_events[idx-buffer_size] = False
         
         # Update buffer with current start phase predictions
-        self.buffer = np.array(is_start[buffer_size:])
+        self.buffer = np.array(is_start[is_start.shape[0]-buffer_size:])
 
         # Extract pointing detection (if any)
         pointing_event = np.nonzero(possible_pointing_events)
@@ -420,7 +420,7 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
         # Get buffer + current predictions
         is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
         is_start[:buffer_size] = self.buffer
-        is_start[buffer_size:] = (predicted_pointing_class != self.pointing_label) & (predicted_pointing_class != 0) # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
+        is_start[buffer_size:] = (predicted_pointing_class > 0) # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
         # For each pointing prediction, validate that start_phase_count frames were predicted as start phase prior to it
         for idx in hold_phase_indices:
             found_start_sequences = np.correlate(is_start[idx-buffer_size:idx] > 0, self.valid_sequence_mask) >= self.min_start_sequence_length
@@ -429,7 +429,7 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
                 possible_pointing_events[idx-buffer_size] = False
         
         # Update buffer with current start phase predictions
-        self.buffer = np.array(is_start[buffer_size:])
+        self.buffer = np.array(is_start[is_start.shape[0]-buffer_size:])
 
         # Extract pointing detection (if any)
         pointing_event = np.nonzero(possible_pointing_events)
@@ -1656,7 +1656,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
             lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
                 (f"{i}-contiguous-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j)) 
-                for t in [0.75,0.8] for i in [3,5,7,10] for j in [1,2,3]
+                for t in [0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3,5]
             ] if pointing_class > 1 else None, 
             False
         ),
@@ -1665,7 +1665,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
             lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
                 (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True))
-                for t in [0.75,0.8] for i in [3,5,7,10] for j in [1,2,3]
+                for t in [0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3,5]
             ] if pointing_class > 1 else None,
             False
         ),
@@ -1673,7 +1673,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
             "Require Min Hold", 
             lambda t, r: FreePointDetection(models, lambda: RequireMinimumHoldDuration(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
-                (f"{i}-hold_threshold-{t}", (t, i, 1)) for t in [0.75,0.8] for i in range(1,4)
+                (f"{i}-hold_threshold-{t}", (t, i, 1)) for t in [0.65,0.7,0.75,0.8] for i in range(1,4)
             ] if pointing_class > 1 else None, 
             False
         ), 
