@@ -417,9 +417,10 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
         Rather than accepting hold-phase predictions as they come, enforce that a sequence of start phase predictions have been made before hand.
         Will track previous predictions to do so, as not all models will output greater than the necessary amount of frames.
     '''
-    def __init__(self, pointing_label:int, threshold:float, min_start_sequence_length:int, distance:int, treat_hold_as_start:bool=False):
+    def __init__(self, pointing_label:int, threshold:float, min_start_sequence_length:int, distance:int, treat_hold_as_start:bool=False, start_threshold:float|None=None):
         super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window, where it is preceded by {min_start_sequence_length} predicted START frames within {distance} frames")
         self.threshold = threshold
+        self.start_threshold = start_threshold
         self.min_start_sequence_length = min_start_sequence_length
         self.valid_sequence_mask = np.full(self.min_start_sequence_length, 1)
         self.treat_hold_as_start = treat_hold_as_start
@@ -444,7 +445,13 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
         # Get buffer + current predictions
         is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
         is_start[:buffer_size] = self.buffer
-        is_start[buffer_size:] = (predicted_pointing_class > 0) if self.treat_hold_as_start else (predicted_pointing_class != 0) & (predicted_pointing_class != self.pointing_label)
+        if self.treat_hold_as_start:
+            if self.start_threshold is not None:
+                is_start[buffer_size:] = (predicted_pointing_class[:] == self.pointing_label-1) | ((predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label-1] >= self.start_threshold))
+            else:
+                is_start[buffer_size:] = (predicted_pointing_class[:] > 0)
+        else:
+            is_start[buffer_size:] = ((predicted_pointing_class[:] == self.pointing_label-1) | (prediction_labels[:, self.pointing_label-1] >= self.start_threshold)) if self.start_threshold is not None else (predicted_pointing_class[:] == self.pointing_label-1)
         # For each pointing prediction, validate that start_phase_count frames were predicted as start phase prior to it
         for idx in hold_phase_indices:
             found_start_sequences = np.correlate(is_start[idx-buffer_size:idx] > 0, self.valid_sequence_mask) >= self.min_start_sequence_length
@@ -2104,8 +2111,17 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
             "Require Contiguous Start", 
             lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
-                (f"{i}-contiguous-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, False)) 
+                (f"{i}-contiguous-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, False, None)) 
                 for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3]
+            ] if pointing_class > 1 else None, 
+            False
+        ),
+        (
+            "Require Contiguous Start/Hold Thresholded", 
+            lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            [
+                (f"{i}-contiguous-startOrHoldThresholded-prior-to-hold_{t}-threshold", (t, i, 1, True, j)) 
+                for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [0.6,0.65,0.7,0.75,0.8]
             ] if pointing_class > 1 else None, 
             False
         ),
@@ -2113,7 +2129,7 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
             "Require Contiguous Start/Hold", 
             lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
-                (f"{i}-contiguous-startOrHold-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True)) 
+                (f"{i}-contiguous-startOrHold-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True, None)) 
                 for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3]
             ] if pointing_class > 1 else None, 
             False
