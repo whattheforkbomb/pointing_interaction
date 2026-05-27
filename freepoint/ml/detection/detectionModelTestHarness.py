@@ -39,7 +39,7 @@ import matplotlib as mpl
 import torch
 from hmmlearn.hmm import GaussianHMM
 
-console = Console(width=145)
+console = Console(width=140)
 
 class PointingDetection():
     def __init__(self, raw_labels, detected_pointing_phases, possible_events, pointing_event):
@@ -104,9 +104,30 @@ class HMMWrapper(DetectionModel):
         return predictions[:-self.prediction_length]
 
 class NetworkWrapper(DetectionModel):
-    def __init__(self, model: LSTMPointingRecognition | GraphPointingRecognition | TCNPointingRecognition, window_size, prediction_length, device='cuda:0'):
-        super().__init__(model.name, window_size, prediction_length)
-        self.model = model
+    def __init__(self, model: LSTMPointingRecognition | GraphPointingRecognition | TCNPointingRecognition, model_params, model_path, device='cuda:0'):
+        super().__init__(model.name, model_params.get("window_size", 1), model_params.get("predicted_frames", 1))
+        self.model = model(None)
+        if model is not None and model_params is not None and len(model_params) > 0:
+            model.build_network(model_params)
+        else:
+            print(f"Unable to load model ({architecture}) or model params ({model_path})")
+            exit(3)
+
+        if model_path.name.endswith(".pt2"):
+            print(f"Loading checkpoint from: {model_path}")
+            checkpoint_data = torch.load(model_path, weights_only=True)
+            model.load_state_dict(checkpoint_data[ModelKeys.MODEL_WEIGHTS])
+            print(f"Model weights loaded for epoch: {checkpoint_data[ModelKeys.EPOCH_NUM]}")
+        else:
+            print(f"Loading model weights from: {model_path}")
+            model.load_state_dict(torch.load(model_path, weights_only=True))
+
+        # Disable training specific features (e.g. dropout)
+        model.eval()
+        # disable gradients
+        for param in model.parameters():
+            param.requires_grad_(False)
+        
         self.device = device
         self.nan_strategy = self.model.nan_strategy
 
@@ -178,9 +199,10 @@ class RequirePrecedingStartPhases(OutputDecoder):
         Rather than accepting hold-phase predictions as they come, enforce that a sequence of start phase predictions have been made before hand.
         Will track previous predictions to do so, as not all models will output greater than the necessary amount of frames.
     '''
-    def __init__(self, pointing_label:int, start_phase_threshold:int, distance:int):
+    def __init__(self, pointing_label:int, start_phase_threshold:int, distance:int, treat_hold_as_start:bool=False):
         super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window, where it is preceded by {start_phase_threshold} predicted START frames within the {distance} frames of the hold frame")
         self.start_phase_threshold = start_phase_threshold
+        self.treat_hold_as_start = treat_hold_as_start
         # Will just contain True if frame contained a start phase
         self.buffer = np.zeros(start_phase_threshold+distance, dtype=bool)
 
@@ -201,7 +223,7 @@ class RequirePrecedingStartPhases(OutputDecoder):
         # Get buffer + current predictions
         is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
         is_start[:buffer_size] = self.buffer
-        is_start[buffer_size:] = (predicted_pointing_class > 0) # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
+        is_start[buffer_size:] = (predicted_pointing_class > 0) if self.treat_hold_as_start else (predicted_pointing_class != 0) & (predicted_pointing_class != self.pointing_label) 
         # For each pointing prediction, validate that start_phase_threshold frames were predicted as start phase prior to it
         for idx in hold_phase_indices:
             start_count = np.sum(is_start[idx-buffer_size:idx])
@@ -337,11 +359,11 @@ class RequirePrecedingStartPhasesWithThreshold(OutputDecoder):
         Rather than accepting hold-phase predictions as they come, enforce that a sequence of start phase predictions have been made before hand.
         Will track previous predictions to do so, as not all models will output greater than the necessary amount of frames.
     '''
-    def __init__(self, pointing_label:int, threshold:float, start_phase_count:int, distance:int, apply_threshold_to_hold_only:bool=False):
+    def __init__(self, pointing_label:int, threshold:float, start_phase_count:int, distance:int, treat_hold_as_start:bool=False):
         super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window, where it is preceded by {start_phase_count} predicted START frames within the last {distance} frames")
         self.start_phase_count = start_phase_count
         self.threshold = threshold
-        self.apply_threshold_to_hold_only = apply_threshold_to_hold_only
+        self.treat_hold_as_start = treat_hold_as_start
 
         # Will just contain True if frame contained a start phase
         self.buffer = np.zeros(start_phase_count+distance, dtype=bool)
@@ -369,7 +391,7 @@ class RequirePrecedingStartPhasesWithThreshold(OutputDecoder):
         # Get buffer + current predictions
         is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
         is_start[:buffer_size] = self.buffer
-        is_start[buffer_size:] = (predicted_pointing_class > 0) # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
+        is_start[buffer_size:] = (predicted_pointing_class > 0) if self.treat_hold_as_start else (predicted_pointing_class != 0) & (predicted_pointing_class != self.pointing_label) 
         # For each pointing prediction, validate that start_phase_count frames were predicted as start phase prior to it
         for idx in hold_phase_indices:
             start_count = np.sum(is_start[idx-buffer_size:idx])
@@ -394,11 +416,12 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
         Rather than accepting hold-phase predictions as they come, enforce that a sequence of start phase predictions have been made before hand.
         Will track previous predictions to do so, as not all models will output greater than the necessary amount of frames.
     '''
-    def __init__(self, pointing_label:int, threshold:float, min_start_sequence_length:int, distance:int):
+    def __init__(self, pointing_label:int, threshold:float, min_start_sequence_length:int, distance:int, treat_hold_as_start:bool=False):
         super().__init__(pointing_label, f"Selecting the first detected pointing event, if any, in each processed window, where it is preceded by {min_start_sequence_length} predicted START frames within {distance} frames")
         self.threshold = threshold
         self.min_start_sequence_length = min_start_sequence_length
         self.valid_sequence_mask = np.full(self.min_start_sequence_length, 1)
+        self.treat_hold_as_start = treat_hold_as_start
         # Will just contain True if frame contained a start phase
         self.buffer = np.zeros(min_start_sequence_length+distance, dtype=bool)
 
@@ -420,7 +443,7 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
         # Get buffer + current predictions
         is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
         is_start[:buffer_size] = self.buffer
-        is_start[buffer_size:] = (predicted_pointing_class > 0) # We will include start and hold phases (we should allow pointing if multiple pointing precedes current)
+        is_start[buffer_size:] = (predicted_pointing_class > 0) if self.treat_hold_as_start else (predicted_pointing_class != 0) & (predicted_pointing_class != self.pointing_label)
         # For each pointing prediction, validate that start_phase_count frames were predicted as start phase prior to it
         for idx in hold_phase_indices:
             found_start_sequences = np.correlate(is_start[idx-buffer_size:idx] > 0, self.valid_sequence_mask) >= self.min_start_sequence_length
@@ -512,16 +535,27 @@ class FreePointDetection():
         mirrored_window[:, feature_indices] = -mirrored_window[:, feature_indices]
         return mirrored_window
     
-    def __init__(self, detection_models:list[DetectionModel], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, pointing_class:int, one_handed=False, two_hand_strategy:str=OMIT):
+    def free(self):
+        if self.detection_model is not None:
+            del self.detection_model
+        if self.left_handed_detection_model is not None:
+            del self.left_handed_detection_model
+        if self.right_handed_detection_model is not None:
+            del self.right_handed_detection_model
+
+    def __init__(self, detection_models:list[Callable[[],DetectionModel]], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, pointing_class:int, one_handed=False, two_hand_strategy:str=OMIT):
         self.two_hand_strategy = two_hand_strategy
-        self.prediction_length = detection_models[0].prediction_length
         if len(detection_models) > 1 and not one_handed:
             self.detection_model = None
-            self.left_handed_detection_model = detection_models[0]
-            self.right_handed_detection_model = detection_models[1]
+            self.left_handed_detection_model = detection_models[0]()
+            self.right_handed_detection_model = detection_models[1]()
             self.feature_indices = self.get_feature_indices(input_features)
+            self.prediction_length = self.left_handed_detection_model.prediction_length
         else:
-            self.detection_model = detection_models[0]
+            self.detection_model = detection_models[0]()
+            self.left_handed_detection_model = None
+            self.right_handed_detection_model = None
+            self.prediction_length = self.detection_model.prediction_length
 
         self.left_output_decoder = output_decoder_builder()
         self.right_output_decoder = output_decoder_builder()
@@ -669,6 +703,7 @@ def process_args():
     parser = argparse.ArgumentParser(description="Train models for predicting when pointing occurs", fromfile_prefix_chars='@')
     parser.add_argument("checkpoint", type=Path, nargs="?",   help="REQUIRED | Path to checkpoint of model to run. Model type will be inferred from the checkpoint.", default=None)
     parser.add_argument("--local_path_override", type=Path, nargs="?",   help="If running locally (not on hex), provide a path to replace '/app/data'", default=None)
+    parser.add_argument("--workers", type=int, nargs="?",   help="How many configs to evaluate simultaneously. Default=6", default=6)
     parser.add_argument("--trial_limit", type=int, nargs="?",   help="FOR TESTING | Limit the number of trials to load, to speed-up getting to model testing.", default=-1)
     args = parser.parse_args()
 
@@ -767,7 +802,7 @@ def load_hmm(model_path, checkpoint_dir, output_class_sizes): # hidden markov mo
         return None
     
     # default to 1sec input with 0.2sec output
-    hmm = HMMWrapper(model_path, model_params.get("window_size", 20), model_params.get("predicted_frames", 4), model_params.get("covariance_type", "diag"))
+    hmm = lambda model_path=model_path, model_params=model_params: HMMWrapper(model_path, model_params.get("window_size", 20), model_params.get("predicted_frames", 4), model_params.get("covariance_type", "diag"))
     assert hmm.model.n_components == output_class_sizes[0]
     return hmm, model_params
     
@@ -788,34 +823,13 @@ def load_nn(model_path, checkpoint_dir, architecture, output_class_sizes): # Lon
     model = None
     match architecture:
         case "LSTM":
-            model = LSTMPointingRecognition(None)
+            model = LSTMPointingRecognition
         case "TCN":
-            model = TCNPointingRecognition(None)
+            model = TCNPointingRecognition
         case "STGCN":
-            model = GraphPointingRecognition(None)
-
-    if model is not None and model_params is not None and len(model_params) > 0:
-        model.build_network(model_params)
-    else:
-        print(f"Unable to load model ({architecture}) or model params ({model_params_path})")
-        exit(3)
-
-    if model_path.name.endswith(".pt2"):
-        print(f"Loading checkpoint from: {model_path}")
-        checkpoint_data = torch.load(model_path, weights_only=True)
-        model.load_state_dict(checkpoint_data[ModelKeys.MODEL_WEIGHTS])
-        print(f"Model weights loaded for epoch: {checkpoint_data[ModelKeys.EPOCH_NUM]}")
-    else:
-        print(f"Loading model weights from: {model_path}")
-        model.load_state_dict(torch.load(model_path, weights_only=True))
-
-    # Disable training specific features (e.g. dropout)
-    model.eval()
-    # disable gradients
-    for param in model.parameters():
-        param.requires_grad_(False)
-
-    return NetworkWrapper(model, model_params.get("window_size", 1), model_params.get("predicted_frames", 1)), model_params
+            model = GraphPointingRecognition
+    model = lambda model=model, model_params=model_params, model_path=model_path: NetworkWrapper(model, model_params, model_path)
+    return model, model_params
 
 def load_model_and_dataset(checkpoint_dir, trials, model_path, architecture, expected_trial_length, input_features, output_features, args, trial_limit):
     '''
@@ -914,7 +928,7 @@ def evaluate_detection(
         if on_hand.pointing_event is not None:
             trial_frame = window_start + (on_hand.pointing_event*5)
             # Pointing is detected
-            if (accepted_pointing_frames[on_hand.pointing_event] and (hold_frames[0]-trial_frame < distance)) or (hold_frames[0] < trial_frame <= hold_frames[1]+distance):
+            if (accepted_pointing_frames[on_hand.pointing_event] and (hold_frames[0]-trial_frame < distance)) or (actual_pointing_frames[on_hand.pointing_event] and (hold_frames[0] <= trial_frame <= hold_frames[1])):
                 any_hit = True
                 latency_succeeded.append(trial_frame-hold_frames[0])
                 if not false_positives_i:
@@ -926,11 +940,11 @@ def evaluate_detection(
                 false_positives_ii = True
                 true_positives_i = False
                 true_positives_ii = False
-                if trial_frame <= hold_frames[0]:
+                if trial_frame < hold_frames[0]:
                     latency_failed.append(trial_frame-hold_frames[0])
-                else:
+                elif trial_frame > hold_frames[1]:
                     delay = trial_frame-hold_frames[1]
-                    latency_failed.append(delay if delay > 0 else 1)
+                    latency_failed.append(delay if delay > 0 else 0)
         
         if off_hand.pointing_event is not None:
             false_positives_ii = True
@@ -1063,9 +1077,9 @@ def evaluate_detection(
         assert len(trial_windows) > 0
 
         trial_log_key = trial_key.split('_')[:2]
-        trial_log_key = f"{trial_log_key[1]} - [{trial_log_key[0]}]"
+        trial_log_key = f"{trial_log_key[1]}[R={trial_log_key[0]},N={len(trial_windows)}]"
         # console.log(f"Processing {trial_key.split('_')[:2]} trial windows ({[f'{idx} | {start}->{end}' for start, end, idx in trial_windows]})")
-        windows_task = p_bar.add_task(description=f"{fold_idx} | Evaluating {trial_log_key} for {len(trial_windows)} windows", total=len(trial_windows), start=True)
+        windows_task = p_bar.add_task(description=f"{fold_idx} | {trial_log_key}", total=len(trial_windows), start=True)
         failed_predictions = []
         for window_start_frame, window_end_frame, window_idx in trial_windows:
             model_in, ground_truth, _length, _annotations = dataset[window_idx]
@@ -1294,24 +1308,31 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     
     tpl = np.concat(tpl)
     fpl = np.concat(fpl)
+    early_fpl = fpl[(fpl<0)]
+    early_fpl_mean = early_fpl.mean()
+    early_fpl_sd = early_fpl.std()
+    late_fpl = fpl[(fpl>=0)]
+    late_fpl_mean = late_fpl.mean()
+    late_fpl_sd = late_fpl.std()
+
     in_npgl = np.concat(in_npgl)
     out_npgl = np.concat(out_npgl)
+    pre_npgl = out_npgl[(out_npgl<0)]
+    pre_npgl_mean = pre_npgl.mean()
+    pre_npgl_sd = pre_npgl.std()
+    post_npgl = out_npgl[(out_npgl>=0)]
+    post_npgl_mean = post_npgl.mean()
+    post_npgl_sd = post_npgl.std()
 
     if log:
         tpl_mean = tpl.mean()
         tpl_sd = tpl.std()
-        fpl_mean = fpl.mean()
-        fpl_sd = fpl.std()
-        early_fpl = fpl[(fpl<1)]
-        early_fpl_mean = early_fpl.mean()
-        early_fpl_sd = early_fpl.std()
-        late_fpl = fpl[(fpl>0)]
-        late_fpl_mean = late_fpl.mean()
-        late_fpl_sd = late_fpl.std()
-        metrics_table.add_row(f"True Latency", f"{tpl_mean:.2f} ({tpl_sd:.2f})", "How many frames after the start of the hold phase did it take for pointing to be accurately detected")
-        metrics_table.add_row(f"False Latency", f"{fpl_mean:.2f} ({fpl_sd:.2f})", "How many frames before/after the hold phase was pointing predicted (<0 is before the hold phase, >0 for after)")
-        metrics_table.add_row(f"Early False Latency", f"{early_fpl_mean:.2f} (S.D.={early_fpl_sd:.2f},N={early_fpl.shape[0]})", "How many frames before/after the hold phase was pointing predicted Pre-Hold")
-        metrics_table.add_row(f"Late False Latency", f"{late_fpl_mean:.2f} (S.D.={late_fpl_sd:.2f},N={late_fpl.shape[0]})", "How many frames before/after the hold phase was pointing predicted Post-Hold")
+        metrics_table.add_row(f"Early Pointing Latency", f"{early_fpl_mean:.2f} (S.D.={early_fpl_sd:.2f},N={early_fpl.shape[0]})", "How many frames pre hold phase was pointing predicted")
+        metrics_table.add_row(f"Within Pointing Latency", f"{tpl_mean:.2f} ({tpl_sd:.2f})", "How many frames after the start of the hold phase did it take for pointing to be accurately detected")
+        metrics_table.add_row(f"Late Pointing Latency", f"{late_fpl_mean:.2f} (S.D.={late_fpl_sd:.2f},N={late_fpl.shape[0]})", "How many frames post hold phase was pointing predicted")
+        metrics_table.add_row(f"Pre Non-Pointing Latency", f"{pre_npgl_mean:.2f} (S.D.={pre_npgl_sd:.2f},N={pre_npgl.shape[0]})", "How many frames pre gesture was pointing detected")
+        metrics_table.add_row(f"Within Non-Pointing Latency", f"{late_fpl_mean:.2f} (S.D.={late_fpl_sd:.2f},N={late_fpl.shape[0]})", "How many frames after the gesture start was pointing detected")
+        metrics_table.add_row(f"Post Non-Pointing Latency", f"{post_npgl_mean:.2f} (S.D.={post_npgl_sd:.2f},N={post_npgl.shape[0]})", "How many frames post gesture was pointing detected")
     
     if log:
         console.print(metrics_table)
@@ -1334,10 +1355,13 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "Frame-Level True Negative Rate": handed_tn_rate,
         "Frame-Level False Negative Rate": handed_fn_rate,
         # latency
-        "True Raw Latencies": tpl,
-        "False Raw Latencies": fpl,
+        "Valid Detection Latencies": tpl,
+        "Early Detection Latencies": early_fpl,
+        "Late Detection Latencies": early_fpl,
+        # "False Raw Latencies": fpl,
         "Within Non-Pointing Gesture Raw Latencies": in_npgl,
-        "Outside Non-Pointing Gesture Raw Latencies": out_npgl
+        "Pre Non-Pointing Gesture Raw Latencies": pre_npgl,
+        "Post Non-Pointing Gesture Raw Latencies": post_npgl
     }
 
 def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_length, sample_rate):
@@ -1404,40 +1428,36 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     metrics_table.add_row("FN Rate", f"{frame_fn_mean:.2f}% ({frame_fn_std:.2f})", "False negative rate, mean and standard deviation")
 
     # Pointing Latency
-    true_latency = (metrics["True Raw Latencies"]) * 10
-    false_latency = (metrics["False Raw Latencies"]) * 10
+    true_latency = (metrics["Valid Detection Latencies"]) * 10
     true_latency_mean = true_latency.mean()
     true_latency_sd = true_latency.std()
 
-    false_latency_mean = false_latency.mean()
-    false_latency_sd = false_latency.std()
-    early_false_latency = false_latency[false_latency<=0.]
+    early_false_latency = (metrics["Early Detection Latencies"]) * 10
     early_false_latency_mean = early_false_latency.mean()
     early_false_latency_sd = early_false_latency.std()
-    late_false_latency = false_latency[false_latency>0.]
+    late_false_latency = (metrics["Late Detection Latencies"]) * 10
     late_false_latency_mean = late_false_latency.mean()
     late_false_latency_sd = late_false_latency.std()
-    metrics_csv.extend([true_latency_mean,early_false_latency_mean,late_false_latency_mean])
+    metrics_csv.extend([early_false_latency_mean,early_false_latency_sd,true_latency_mean,true_latency_sd,late_false_latency_mean,late_false_latency_sd])
 
     metrics_table.add_section()
     metrics_table.add_row("Pointing Latency", "", "How early/late pointing predictions are made compared to ground truth")
     metrics_table.add_row("Valid Event Latency", f"{true_latency_mean:.2f} (S.D.={true_latency_sd:.2f}, N={true_latency.shape[0]})", "Latency of valid predictions")
-    metrics_table.add_row("Invalid Event Latency", f"{false_latency_mean:.2f} (S.D.={false_latency_sd:.2f}, N={false_latency.shape[0]})", "Latency of invalid predictions (negative: pre-hold, positive: post-hold)")
+    # metrics_table.add_row("Invalid Event Latency", f"{false_latency_mean:.2f} (S.D.={false_latency_sd:.2f}, N={false_latency.shape[0]})", "Latency of invalid predictions (negative: pre-hold, positive: post-hold)")
     metrics_table.add_row("Early Invalid Event Latency", f"{early_false_latency_mean:.2f} (S.D.={early_false_latency_sd:.2f}, N={early_false_latency.shape[0]})", "Latency of invalid predictions before the hold phase")
     metrics_table.add_row("Late Invalid Event Latency", f"{late_false_latency_mean:.2f} (S.D.={late_false_latency_sd:.2f}, N={late_false_latency.shape[0]})", "Latency of invalid predictions after the hold phase")
 
     # Non-Pointing Latency
     npg_latency = (metrics["Within Non-Pointing Gesture Raw Latencies"]) * 10
-    false_npg_latency = (metrics["Outside Non-Pointing Gesture Raw Latencies"]) * 10
     npg_latency_mean = npg_latency.mean()
     npg_latency_sd = npg_latency.std()
-    early_npg_latency = false_npg_latency[false_npg_latency<=0.]
+    early_npg_latency = (metrics["Pre Non-Pointing Gesture Raw Latencies"]) * 10
     early_npg_latency_mean = early_npg_latency.mean()
     early_npg_latency_sd = early_npg_latency.std()
-    late_npg_latency = false_npg_latency[false_npg_latency>0.]
+    late_npg_latency = (metrics["Post Non-Pointing Gesture Raw Latencies"]) * 10
     late_npg_latency_mean = late_npg_latency.mean()
     late_npg_latency_sd = late_npg_latency.std()
-    metrics_csv.extend([early_npg_latency_mean,npg_latency_mean,late_npg_latency_mean])
+    metrics_csv.extend([early_npg_latency_mean,early_npg_latency_sd,npg_latency_mean,npg_latency_sd,late_npg_latency_mean,late_npg_latency_sd])
 
     metrics_table.add_section()
     metrics_table.add_row("Non-Pointing Latency", "", "How early/late pointing predictions are made for non-pointing gestures")
@@ -1461,7 +1481,7 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
         early_hist_bins = np.linspace(early_start, early_end, bin_count+1)
         early_hist, _ = np.histogram(early_false_latency, bins=early_hist_bins, range=(early_start, early_end))
         axes[0].hist(early_hist_bins[:-1], early_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=early_hist, color="#8F6F44")
-        axes[0].set_yscale('log')
+        # axes[0].set_yscale('log')
         del early_hist_bins, early_hist
     else:
         axes[0].text(0.5, 0.5, "N/A...", color='r')
@@ -1476,7 +1496,7 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
         valid_hist_bins = np.linspace(valid_start, valid_end, bin_count+1)
         valid_hist, _ = np.histogram(true_latency, bins=valid_hist_bins, range=(valid_start, valid_end))
         axes[1].hist(valid_hist_bins[:-1], valid_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=valid_hist, color="#415E85")
-        axes[1].set_yscale('log')
+        # axes[1].set_yscale('log')
         del valid_hist_bins, valid_hist
     else:
         axes[1].text(0.5, 0.5, "N/A...", color='r')
@@ -1490,7 +1510,224 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
         late_hist_bins =  np.linspace(late_start, late_end, bin_count+1)
         late_hist, _ = np.histogram(late_false_latency, bins=late_hist_bins, range=(late_start, late_end))
         axes[2].hist(late_hist_bins[:-1], late_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=late_hist, color="#8F4444")
+        # axes[2].set_yscale('log')
+        del late_hist_bins, late_hist
+    else:
+        axes[2].text(0.5, 0.5, "N/A...", color='r')
+    axes[2].set_xlabel("Latency (ms)")
+    axes[2].set_title("Late Detection Events")
+
+    ## Save
+    fig.suptitle(f"{title} - Pointing Gesture Detection Event Latency Histograms")
+    strict_path = join(metrics_plots, model_config[1])
+    if not isdir(strict_path):
+        mkdir(strict_path)
+    resolution_config_path = join(strict_path, model_config[3])
+    if not isdir(resolution_config_path):
+        mkdir(resolution_config_path)
+    model_config_path = join(resolution_config_path, model_config[0])
+    if not isdir(model_config_path):
+        mkdir(model_config_path)
+    latency_fig_path = join(model_config_path, f"{model_config[2]}_PGLatency.png")
+    fig.savefig(latency_fig_path)
+    plt.close(fig)
+
+    # Non-Pointing Gesture Latency
+    fig, axes = plt.subplots(ncols=3, figsize=(16, 8), sharey=True)
+
+    ## Early
+    if early_npg_latency.shape[0] > 0:
+        early_start = int(np.floor(np.min(early_npg_latency)))
+        early_end = int(np.ceil(np.max(early_npg_latency)))
+        early_hist_bins = np.linspace(early_start, early_end, bin_count+1)
+        early_hist, _ = np.histogram(early_npg_latency, bins=early_hist_bins, range=(early_start, early_end))
+        axes[0].hist(early_hist_bins[:-1], early_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=early_hist, color="#8F6F44")
+        axes[0].set_yscale('log')
+        del early_hist_bins, early_hist
+    else:
+        axes[0].text(0.5, 0.5, "N/A...", color='r')
+    axes[0].set_ylabel("Detection Event Count (log)")
+    axes[0].set_xlabel("Latency (ms)")
+    axes[0].set_title("Pre-Gesture Detection Events")
+
+    ## Valid
+    if npg_latency.shape[0] > 0:
+        valid_start = int(np.floor(np.min(npg_latency)))
+        valid_end = int(np.ceil(np.max(npg_latency)))
+        valid_hist_bins = np.linspace(valid_start, valid_end, bin_count+1)
+        valid_hist, _ = np.histogram(npg_latency, bins=valid_hist_bins, range=(valid_start, valid_end))
+        axes[1].hist(valid_hist_bins[:-1], valid_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=valid_hist, color="#415E85")
+        axes[1].set_yscale('log')
+        del valid_hist_bins, valid_hist
+    else:
+        axes[1].text(0.5, 0.5, "N/A...", color='r')
+    axes[1].set_xlabel("Latency (ms)")
+    axes[1].set_title("In-Gesture Detection Events")
+
+    ## Late
+    if late_npg_latency.shape[0] > 0:
+        late_start = int(np.floor(np.min(late_npg_latency)))
+        late_end = int(np.ceil(np.max(late_npg_latency)))
+        late_hist_bins =  np.linspace(late_start, late_end, bin_count+1)
+        late_hist, _ = np.histogram(late_npg_latency, bins=late_hist_bins, range=(late_start, late_end))
+        axes[2].hist(late_hist_bins[:-1], late_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=late_hist, color="#8F4444")
         axes[2].set_yscale('log')
+        del late_hist_bins, late_hist
+    else:
+        axes[2].text(0.5, 0.5, "N/A...", color='r')
+    axes[2].set_xlabel("Latency (ms)")
+    axes[2].set_title("Post-Gesture Detection Events")
+
+    ## Save
+    fig.suptitle(f"{title} - Non-Pointing Gesture Detection Event Latency Histograms")
+    strict_path = join(metrics_plots, model_config[1])
+    if not isdir(strict_path):
+        mkdir(strict_path)
+    resolution_config_path = join(strict_path, model_config[3])
+    if not isdir(resolution_config_path):
+        mkdir(resolution_config_path)
+    model_config_path = join(resolution_config_path, model_config[0])
+    if not isdir(model_config_path):
+        mkdir(model_config_path)
+    latency_fig_path = join(model_config_path, f"{model_config[2]}_NPGLatency.png")
+    fig.savefig(latency_fig_path)
+    plt.close(fig)
+
+    return trial_accuracy_mean
+
+def save_metrics(model_config, metrics, metrics_path, metrics_plots):
+    metrics_csv = [*model_config]
+    title = f"{model_config[0]} ({model_config[3]}) | {model_config[1]} | {model_config[2]}"
+    metrics_table = Table(title=title)
+    metrics_table.add_column("Metric")
+    metrics_table.add_column("Value")
+    metrics_table.add_column("Description")
+    any_hit_mean = metrics['Any Hit Count']
+    
+    metrics_table.add_row("Any Hit Count", f"{any_hit_mean:.2f}%", "At least one pointing event detected during pointing")
+
+    # Accuracy Metrics
+    trial_accuracy_mean = metrics['Accuracy']
+    trial_tpi_mean = metrics['True Positive Rate (I)']
+    trial_tpii_mean = metrics['True Positive Rate (II)']
+    trial_tn_mean = metrics['True Negative Rate']
+    trial_fp_mean = metrics['False Positive Rate']
+    trial_fpi_mean = metrics['False Positive Rate (I)']
+    trial_fpii_mean = metrics['False Positive Rate (II)']
+    trial_fpiii_mean = metrics['False Positive Rate (III)']
+    trial_fn_mean = metrics['False Negative Rate']
+    metrics_csv.extend([any_hit_mean, trial_accuracy_mean, trial_tpi_mean,trial_tpii_mean, trial_tn_mean, trial_fp_mean, trial_fpi_mean, trial_fpii_mean, trial_fpiii_mean, trial_fn_mean])
+
+    metrics_table.add_section()
+    metrics_table.add_row("Accuracy Metrics", "", "Trial Level Accuracy")
+    metrics_table.add_row("Accuracy", f"{trial_accuracy_mean:.2f}%", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
+    metrics_table.add_row("True Positives (II)", f"{trial_tpii_mean:.2f}%", "Pointing event/s correctly detected on the pointing hand ONLY")
+    metrics_table.add_row("False Positives (II)", f"{trial_fpii_mean:.2f}%", "Pointing event/s detected early/late or on the wrong hand")
+    metrics_table.add_row("False Negatives", f"{trial_fn_mean:.2f}%)", "Pointing event/s not detected during pointing gestures\n")
+    metrics_table.add_row("False Positives (III)", f"{trial_fpiii_mean:.2f}%", "Pointing event/s detected during non-pointing gestures")
+    metrics_table.add_row("True Negatives", f"{trial_tn_mean:.2f}%", "Pointing event/s not detected during non-pointing gestures\n")
+    metrics_table.add_row("False Positives", f"{trial_fp_mean:.2f}%", "Pointing event/s detected when pointing was not occurring")
+    metrics_table.add_row("True Positives (I)", f"{trial_tpi_mean:.2f}%", "Pointing event/s correctly detected on the pointing hand (ignoring off hand)")
+    metrics_table.add_row("False Positives (I)", f"{trial_fpi_mean:.2f}%", "Pointing event/s detected early/late on the pointing hand")
+
+    # Frame Metrics
+    frame_tp_mean = metrics['Frame-Level True Positive Rate']
+    frame_tn_mean = metrics['Frame-Level True Negative Rate']
+    frame_fp_mean = metrics['Frame-Level False Positive Rate']
+    frame_fn_mean = metrics['Frame-Level False Negative Rate']
+    metrics_csv.extend([frame_tp_mean, frame_tn_mean, frame_fp_mean, frame_fn_mean])
+    
+    metrics_table.add_section()
+    metrics_table.add_row("Frame-Level Metrics", "", "Frame Level metrics, accounting for both hands")
+    metrics_table.add_row("TP Rate", f"{frame_tp_mean:.2f}%", "True positive rate")
+    metrics_table.add_row("TN Rate", f"{frame_tn_mean:.2f}%", "True negative rate")
+    metrics_table.add_row("FP Rate", f"{frame_fp_mean:.2f}%", "False positive rate")
+    metrics_table.add_row("FN Rate", f"{frame_fn_mean:.2f}%", "False negative rate")
+
+    # Pointing Latency
+    true_latency = (metrics["Valid Detection Latencies"]) * 10
+    true_latency_mean = true_latency.mean()
+    true_latency_sd = true_latency.std()
+
+    early_false_latency = (metrics["Early Detection Latencies"]) * 10
+    early_false_latency_mean = early_false_latency.mean()
+    early_false_latency_sd = early_false_latency.std()
+    late_false_latency = (metrics["Late Detection Latencies"]) * 10
+    late_false_latency_mean = late_false_latency.mean()
+    late_false_latency_sd = late_false_latency.std()
+    metrics_csv.extend([early_false_latency_mean,early_false_latency_sd,true_latency_mean,true_latency_sd,late_false_latency_mean,late_false_latency_sd])
+
+    metrics_table.add_section()
+    metrics_table.add_row("Pointing Latency", "", "How early/late pointing predictions are made compared to ground truth")
+    metrics_table.add_row("Valid Event Latency", f"{true_latency_mean:.2f} (S.D.={true_latency_sd:.2f}, N={true_latency.shape[0]})", "Latency of valid predictions")
+    # metrics_table.add_row("Invalid Event Latency", f"{false_latency_mean:.2f} (S.D.={false_latency_sd:.2f}, N={false_latency.shape[0]})", "Latency of invalid predictions (negative: pre-hold, positive: post-hold)")
+    metrics_table.add_row("Early Invalid Event Latency", f"{early_false_latency_mean:.2f} (S.D.={early_false_latency_sd:.2f}, N={early_false_latency.shape[0]})", "Latency of invalid predictions before the hold phase")
+    metrics_table.add_row("Late Invalid Event Latency", f"{late_false_latency_mean:.2f} (S.D.={late_false_latency_sd:.2f}, N={late_false_latency.shape[0]})", "Latency of invalid predictions after the hold phase")
+
+    # Non-Pointing Latency
+    npg_latency = (metrics["Within Non-Pointing Gesture Raw Latencies"]) * 10
+    npg_latency_mean = npg_latency.mean()
+    npg_latency_sd = npg_latency.std()
+    early_npg_latency = (metrics["Pre Non-Pointing Gesture Raw Latencies"]) * 10
+    early_npg_latency_mean = early_npg_latency.mean()
+    early_npg_latency_sd = early_npg_latency.std()
+    late_npg_latency = (metrics["Post Non-Pointing Gesture Raw Latencies"]) * 10
+    late_npg_latency_mean = late_npg_latency.mean()
+    late_npg_latency_sd = late_npg_latency.std()
+    metrics_csv.extend([early_npg_latency_mean,early_npg_latency_sd,npg_latency_mean,npg_latency_sd,late_npg_latency_mean,late_npg_latency_sd])
+
+    metrics_table.add_section()
+    metrics_table.add_row("Non-Pointing Latency", "", "How early/late pointing predictions are made for non-pointing gestures")
+    metrics_table.add_row("Within Gesture Latency", f"{npg_latency_mean:.2f} (S.D.={npg_latency_sd:.2f}, N={npg_latency.shape[0]})", "Latency of predictions within non-pointing gestures")
+    metrics_table.add_row("Pre-Gesture Latency", f"{early_npg_latency_mean:.2f} (S.D.={early_npg_latency_sd:.2f}, N={early_npg_latency.shape[0]})", "Latency of predictions before non-pointing gestures")
+    metrics_table.add_row("Post-Gesture Latency", f"{late_npg_latency_mean:.2f} (S.D.={late_npg_latency_sd:.2f}, N={late_npg_latency.shape[0]})", "Latency of predictions after non-pointing gestures")
+
+    console.print(metrics_table)
+    with open(metrics_path, 'a') as metrics_file:
+        metrics_file.write(f"{','.join([str(m) for m in metrics_csv])}\n")
+
+    bin_count = 50
+
+    # Pointing Gesture Latency
+    fig, axes = plt.subplots(ncols=3, figsize=(16, 8), sharey=True)
+
+    ## Early
+    if early_false_latency.shape[0] > 0:
+        early_start = int(np.floor(np.min(early_false_latency)))
+        early_end = int(np.ceil(np.max(early_false_latency)))
+        early_hist_bins = np.linspace(early_start, early_end, bin_count+1)
+        early_hist, _ = np.histogram(early_false_latency, bins=early_hist_bins, range=(early_start, early_end))
+        axes[0].hist(early_hist_bins[:-1], early_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=early_hist, color="#8F6F44")
+        # axes[0].set_yscale('log')
+        del early_hist_bins, early_hist
+    else:
+        axes[0].text(0.5, 0.5, "N/A...", color='r')
+    axes[0].set_ylabel("Detection Event Count (log)")
+    axes[0].set_xlabel("Latency (ms)")
+    axes[0].set_title("Early Detection Event")
+
+    ## Valid
+    if true_latency.shape[0] > 0:
+        valid_start = int(np.floor(np.min(true_latency)))
+        valid_end = int(np.ceil(np.max(true_latency)))
+        valid_hist_bins = np.linspace(valid_start, valid_end, bin_count+1)
+        valid_hist, _ = np.histogram(true_latency, bins=valid_hist_bins, range=(valid_start, valid_end))
+        axes[1].hist(valid_hist_bins[:-1], valid_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=valid_hist, color="#415E85")
+        # axes[1].set_yscale('log')
+        del valid_hist_bins, valid_hist
+    else:
+        axes[1].text(0.5, 0.5, "N/A...", color='r')
+    axes[1].set_xlabel("Latency (ms)")
+    axes[1].set_title("Valid Detection Events")
+
+    ## Late
+    if late_false_latency.shape[0] > 0:
+        late_start = int(np.floor(np.min(late_false_latency)))
+        late_end = int(np.ceil(np.max(late_false_latency)))
+        late_hist_bins =  np.linspace(late_start, late_end, bin_count+1)
+        late_hist, _ = np.histogram(late_false_latency, bins=late_hist_bins, range=(late_start, late_end))
+        axes[2].hist(late_hist_bins[:-1], late_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=late_hist, color="#8F4444")
+        # axes[2].set_yscale('log')
         del late_hist_bins, late_hist
     else:
         axes[2].text(0.5, 0.5, "N/A...", color='r')
@@ -1578,25 +1815,25 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
 def plot_ROC(evaluation):
     pass
 
-def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit):
-    def group_windows_by_trial(dataset, fields=None):
-        grouped_test_trials = {} # {t: (a[1], []) for t, a in test_trials.items()}
+def group_windows_by_trial(dataset, fields=None):
+    grouped_test_trials = {} # {t: (a[1], []) for t, a in test_trials.items()}
 
-        for idx in range(len(dataset)):
-            trial_key, _file, window, annotations = dataset.data[idx]
-            if fields is not None and trial_key.split("_")[0] not in fields:
-                continue
-            window_start_idx = window[0]
-            window_end_idx = window[-1]
-            resample_idx = annotations["Resample"]
-            resampled_trial_key  = f"{resample_idx}_{trial_key}"
-            # Track the window start and end (within the trial) and the index within the dataset for the window data
-            if resampled_trial_key not in grouped_test_trials:
-                grouped_test_trials[resampled_trial_key] = (annotations, [])
-            grouped_test_trials[resampled_trial_key][1].append((window_start_idx, window_end_idx, idx))
+    for idx in range(len(dataset)):
+        trial_key, _file, window, annotations = dataset.data[idx]
+        if fields is not None and trial_key.split("_")[0] not in fields:
+            continue
+        window_start_idx = window[0]
+        window_end_idx = window[-1]
+        resample_idx = annotations["Resample"]
+        resampled_trial_key  = f"{resample_idx}_{trial_key}"
+        # Track the window start and end (within the trial) and the index within the dataset for the window data
+        if resampled_trial_key not in grouped_test_trials:
+            grouped_test_trials[resampled_trial_key] = (annotations, [])
+        grouped_test_trials[resampled_trial_key][1].append((window_start_idx, window_end_idx, idx))
 
-        return grouped_test_trials
-    
+    return grouped_test_trials
+
+def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots):
     def process_lpocv_fold(fold_grouped_trial_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, p_bar, lpocv_task, fold_idx, lpocv_queue:Queue):
         try:
             model = model_builder(threshold, dual_pointing_resulution_strategy)
@@ -1609,9 +1846,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
             lpocv_queue.put((fold_idx, None))
 
         p_bar.advance(lpocv_task)
-
-    trials = PointingDatasetBuilder.__fetchtrials__(model_args.training_data_dir, limit=trial_limit) #, restrictions = right_handed_data if one_handed else None)
-
+    
     train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
         trials, 0.3,
         lambda a: a[PointingDatasetBuilder.DATASET_ID],
@@ -1650,59 +1885,12 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     strict_eval = ("Strict (HOLD only)", [pointing_class]) 
     relaxed_eval = ("Relaxed (START & HOLD)", [pointing_class, pointing_class-1])
 
-    model_configurations = [
-        (
-            "Require Contiguous Start", 
-            lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
-            [
-                (f"{i}-contiguous-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j)) 
-                for t in [0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3,5]
-            ] if pointing_class > 1 else None, 
-            False
-        ),
-        ( 
-            "Require Start With Hold Threshold", 
-            lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
-            [
-                (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True))
-                for t in [0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3,5]
-            ] if pointing_class > 1 else None,
-            False
-        ),
-        (
-            "Require Min Hold", 
-            lambda t, r: FreePointDetection(models, lambda: RequireMinimumHoldDuration(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
-            [
-                (f"{i}-hold_threshold-{t}", (t, i, 1)) for t in [0.65,0.7,0.75,0.8] for i in range(1,4)
-            ] if pointing_class > 1 else None, 
-            False
-        ), 
-        (
-            "Naive", 
-            lambda _, r: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
-            [("NA", None)], 
-            False
-        ),
-        (
-            "Naive Threshold", 
-            lambda t, r: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(pointing_class, t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
-            [(f"0.{i}-threshold", i*0.1) for i in range(1, 10)], 
-            True
-        ),
-        # ("Naive One-Handed Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, one_handed = True), [("NA", None)] if using_joint_classes else None, False), # skip if model predicts joint class for hand and phase
-    ]
-    metrics_path = join(checkpoint_dir, "ModelConfigMetrics-LPOCV.csv")
-    metrics_plots = join(checkpoint_dir, "ModelConfigMetrics-LPOCV-plots")
-    if not isdir(metrics_plots):
-        mkdir(metrics_plots)
-    with open(metrics_path, 'w') as metrics_file:
-        metrics_file.write("Config Name,Strictness,Threshold,Any Hit,Accuracy,True Positive Rate (I),True Positive Rate (II),True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Positive Rate (III),False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Valid Latency,Early Latency,Late Latency,Pre Non-Pointing Latency,Within Non-Pointing Latency,Post Non-Pointing Latency\n")
-
+    model_configurations = get_model_configs(models, input_features, model_class_sizes, pointing_class)
     with Progress(console=console) as p_bar, ThreadPoolExecutor(max_workers=6) as executor:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
         threshold_task = p_bar.add_task("Evaluating current model configuration against thresholds", total=None)
         lpocv_task = p_bar.add_task("Evaluating trial level performance for model configuration", total=None)
-        multipoint = p_bar.add_task("Evaluating against different multiple pointing event resolution", total=None)
+        # multipoint = p_bar.add_task("Evaluating against different multiple pointing event resolution", total=None)
         for model_name, model_builder, thresholds, strict_evaluation_only in model_configurations:
             # Some decoders may not be applicable to all underlying models due to the number of classes they predict, so we want to skip if the case.
             if thresholds is None:
@@ -1715,61 +1903,58 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
                 p_bar.reset(threshold_task, description=f"{strictness_level} evaluation (Pointing Detected in {accepted_gt_pointing_labels}) of {model_name}", total=len(thresholds))
                 for threshold_label, threshold in thresholds:
                     console.log(f"Accepting Early detections if within {valid_early_distance} frames")
-                    p_bar.reset(multipoint, description=f"Evaluating against different multiple pointing event resolution", total=3)
-                    for dual_pointing_resulution_strategy in [FreePointDetection.HIGHEST_CONFIDENCE, FreePointDetection.OMIT, FreePointDetection.FIRST_EVENT]:
-                        lpocv_queue = Queue()
-                        p_bar.reset(lpocv_task, description=f"Evaluating against LPOCV Folds with {dual_pointing_resulution_strategy} resolution", total=lpocv_fold_count)
-                        futures = []
-                        for fold_idx, fold_trial_grouped_windows in enumerate(grouped_trial_lpocv_folds):
-                            console.log(f"{fold_idx} | Evaluating {len(fold_grouped_trial_windows)} Resampled Trials")
-                            f = executor.submit(process_lpocv_fold, fold_trial_grouped_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, dual_pointing_resulution_strategy, p_bar, lpocv_task, fold_idx, lpocv_queue)
-                            futures.append(f)
-                    
-                        lpocv_metrics = {}
-                        behaviour_metrics = {}
-                        for future in as_completed(futures):
-                            future_except = future.exception()
-                            if future_except is not None:
-                                console.log(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
-                            while not lpocv_queue.empty():
-                                fold_idx, fold_eval = lpocv_queue.get()
-                                if fold_eval is None:
-                                    console.log(f"LPOCV Fold {fold_idx} could not be performed, see logs for error")
-                                else:
-                                    trial_count = len(fold_eval["Behaviour"])
-                                    pointing_trials = np.array(fold_eval["Is Pointing"]).sum()
-                                    
-                                    processed_evaluation = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, fold_idx)
+                    # p_bar.reset(multipoint, description=f"Evaluating against different multiple pointing event resolution", total=3)
+                    dual_pointing_resulution_strategy = FreePointDetection.HIGHEST_CONFIDENCE
+                    # for dual_pointing_resulution_strategy in [FreePointDetection.HIGHEST_CONFIDENCE]: #, FreePointDetection.OMIT, FreePointDetection.FIRST_EVENT]:
+                    lpocv_queue = Queue()
+                    p_bar.reset(lpocv_task, description=f"Evaluating against LPOCV Folds with {dual_pointing_resulution_strategy} resolution", total=lpocv_fold_count)
+                    futures = []
+                    for fold_idx, fold_trial_grouped_windows in enumerate(grouped_trial_lpocv_folds):
+                        console.log(f"{fold_idx} | Evaluating {len(fold_grouped_trial_windows)} Resampled Trials")
+                        f = executor.submit(process_lpocv_fold, fold_trial_grouped_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, dual_pointing_resulution_strategy, p_bar, lpocv_task, fold_idx, lpocv_queue)
+                        futures.append(f)
+                
+                    lpocv_metrics = {}
+                    behaviour_metrics = {}
+                    for future in as_completed(futures):
+                        future_except = future.exception()
+                        if future_except is not None:
+                            console.log(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
+                        while not lpocv_queue.empty():
+                            fold_idx, fold_eval = lpocv_queue.get()
+                            if fold_eval is None:
+                                console.log(f"LPOCV Fold {fold_idx} could not be performed, see logs for error")
+                            else:
+                                trial_count = len(fold_eval["Behaviour"])
+                                pointing_trials = np.array(fold_eval["Is Pointing"]).sum()
+                                
+                                processed_evaluation = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, fold_idx)
 
-                                    # TODO: Breakdown by behaviour
+                                # TODO: Breakdown by behaviour
 
-                                    for k in processed_evaluation.keys():
-                                        if k not in lpocv_metrics:
-                                            if isinstance(processed_evaluation[k], np.ndarray):
-                                                lpocv_metrics[k] = processed_evaluation[k]
-                                            else:
-                                                lpocv_metrics[k] = np.array([processed_evaluation[k]])
+                                for k in processed_evaluation.keys():
+                                    if k not in lpocv_metrics:
+                                        if isinstance(processed_evaluation[k], np.ndarray):
+                                            lpocv_metrics[k] = processed_evaluation[k]
                                         else:
-                                            if isinstance(processed_evaluation[k], np.ndarray):
-                                                lpocv_metrics[k] = np.concat((lpocv_metrics[k], processed_evaluation[k]), axis=0)
-                                            else:
-                                                lpocv_metrics[k] = np.concat((lpocv_metrics[k], [processed_evaluation[k]]), axis=0)
+                                            lpocv_metrics[k] = np.array([processed_evaluation[k]])
+                                    else:
+                                        if isinstance(processed_evaluation[k], np.ndarray):
+                                            lpocv_metrics[k] = np.concat((lpocv_metrics[k], processed_evaluation[k]), axis=0)
+                                        else:
+                                            lpocv_metrics[k] = np.concat((lpocv_metrics[k], [processed_evaluation[k]]), axis=0)
 
-                        console.log("Processing LPOCV Metric Averages")
-                        handed_trial_accuracy_mean = mean_metrics((model_name, strictness_level, threshold_label, dual_pointing_resulution_strategy), lpocv_metrics, metrics_path, metrics_plots, model_params.get("predicted_frames", -1), 5)
+                    console.log("Processing LPOCV Metric Averages")
+                    handed_trial_accuracy_mean = mean_metrics((model_name, strictness_level, threshold_label, dual_pointing_resulution_strategy), lpocv_metrics, metrics_path, metrics_plots, model_params.get("predicted_frames", -1), 5)
 
-                        # Only accept strictly evaluated models
-                        if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
-                            best_model_config = ((model_name, model_builder), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
-                            best_model_score = handed_trial_accuracy_mean
-                            
-                        p_bar.advance(multipoint)                
+                    # Only accept strictly evaluated models
+                    if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
+                        best_model_config = ((model_name, model_builder), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
+                        best_model_score = handed_trial_accuracy_mean
+                        
+                    # p_bar.advance(multipoint)                
                     p_bar.advance(threshold_task)
             p_bar.advance(mc_task)
-                    
-    if best_model_config is None:
-        console.log("Unable to select optimal model config")
-        exit(2)
 
     lpocv_dataset.loaded_data_frames.clear()
     lpocv_dataset.data.clear()
@@ -1815,11 +2000,167 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
 
         json.dump(processed_evaluation | {"Model": model_name, "Threshold": threshold[1], "Concurrent Pointing Resolution Strategy": threshold[2]}, join(checkpoint_dir, "OptimalModelConfigTestMetrics.json"))
 
+def test_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers=6):
+    def process_threshold(grouped_trial_windows, dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, p_bar, fold_idx, queue:Queue):
+        try:
+            model = model_builder(threshold, dual_pointing_resulution_strategy)
+            evaluation = evaluate_detection(model, using_joint_classes, pointing_class, dataset, grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx)
+            
+            queue.put((fold_idx, evaluation))
+        except Exception as e:
+            console.print(f"\n".join(traceback.format_exception(e)))
+            queue.put((fold_idx, None))
+    
+    train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
+        trials, 0.3,
+        lambda a: a[PointingDatasetBuilder.DATASET_ID],
+        lambda a: a[PointingDatasetBuilder.PARTICIPANT]
+    )
+    
+    models, model_params, dataset, input_features, model_class_sizes, pointing_class, using_joint_classes = load_model_and_dataset(checkpoint_dir, test_trials, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit)
+
+    # grouped_trial_windows = group_windows_by_trial(lpocv_dataset)
+    # 250ms / sample_rate = prediction frame distance
+    valid_early_distance = 250 // (10)
+    
+    console.log("Grouping Windows in LPO folds by trial key and resample idx")
+    grouped_trials = group_windows_by_trial(dataset)
+
+    console.print("\n########## Model Evaluation ##########\n")
+
+    # best_model_score = 0
+    # best_model_config = None
+    strict_eval = ("Strict (HOLD only)", [pointing_class]) 
+    relaxed_eval = ("Relaxed (START & HOLD)", [pointing_class, pointing_class-1])
+
+    model_configurations = get_model_configs(models, input_features, model_class_sizes, pointing_class)
+    with Progress(console=console) as p_bar, ThreadPoolExecutor(max_workers=workers) as executor:
+        mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
+        threshold_task = p_bar.add_task("Evaluating current model configuration against thresholds", total=None)
+        # multipoint = p_bar.add_task("Evaluating against different multiple pointing event resolution", total=None)
+        for model_name, model_builder, thresholds, strict_evaluation_only in model_configurations:
+            # Some decoders may not be applicable to all underlying models due to the number of classes they predict, so we want to skip if the case.
+            if thresholds is None:
+                console.print(f"Skipping {model_name} as it is not applicable for the underlying model")
+                continue
+            for strictness_level, accepted_gt_pointing_labels in [strict_eval] if strict_evaluation_only else [relaxed_eval, strict_eval]:
+                if len(accepted_gt_pointing_labels) > pointing_class:
+                    console.print(f"Skipping {strictness_level} evaluation as there are no start phases in the ground truth")
+                    continue
+                p_bar.reset(threshold_task, description=f"{strictness_level} evaluation (Pointing Detected in {accepted_gt_pointing_labels}) of {model_name}", total=len(thresholds))
+                console.log(f"Accepting Early detections if within {valid_early_distance} frames")
+                # p_bar.reset(multipoint, description=f"Evaluating against different multiple pointing event resolution", total=3)
+                dual_pointing_resulution_strategy = FreePointDetection.HIGHEST_CONFIDENCE
+                queue = Queue()
+                futures = []
+                for fold_idx, threshold in thresholds:
+                    f = executor.submit(process_threshold, grouped_trials, dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, dual_pointing_resulution_strategy, p_bar, fold_idx, queue)
+                    futures.append(f)
+
+                for future in as_completed(futures):
+                    future_except = future.exception()
+                    if future_except is not None:
+                        console.log(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
+                    while not queue.empty():
+                        threshold_label, fold_eval = queue.get()
+                        if fold_eval is None:
+                            console.log(f"{threshold_label} could not be performed, see logs for error")
+                        else:
+                            trial_count = len(fold_eval["Behaviour"])
+                            pointing_trials = np.array(fold_eval["Is Pointing"]).sum()
+                            
+                            processed_evaluation = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, threshold_label)
+
+                            handed_trial_accuracy_mean = save_metrics((model_name, strictness_level, threshold_label, dual_pointing_resulution_strategy), processed_evaluation, metrics_path, metrics_plots)
+
+                            # # TODO: Breakdown by behaviour
+                            # if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
+                            #     best_model_config = ((model_name, model_builder), (threshold_label, dual_pointing_resulution_strategy), pointing_class)
+                            #     best_model_score = handed_trial_accuracy_mean
+                        
+                        p_bar.advance(threshold_task)
+                    # p_bar.advance(multipoint)                
+            p_bar.advance(mc_task)
+
+def get_model_configs(models, input_features, model_class_sizes,pointing_class):
+    model_configurations = [
+        (
+            "Require Contiguous Start", 
+            lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            [
+                (f"{i}-contiguous-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, False)) 
+                for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3]
+            ] if pointing_class > 1 else None, 
+            False
+        ),
+        (
+            "Require Contiguous Start/Hold", 
+            lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            [
+                (f"{i}-contiguous-startOrHold-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True)) 
+                for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3]
+            ] if pointing_class > 1 else None, 
+            False
+        ),
+        ( 
+            "Require Start With Hold Threshold", 
+            lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            [
+                (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, False))
+                for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3]
+            ] if pointing_class > 1 else None,
+            False
+        ),
+        ( 
+            "Require Start/Hold With Hold Threshold", 
+            lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            [
+                (f"{i}-startOrHold-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True))
+                for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3]
+            ] if pointing_class > 1 else None,
+            False
+        ),
+        (
+            "Require Min Hold", 
+            lambda t, r: FreePointDetection(models, lambda: RequireMinimumHoldDuration(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            [
+                (f"{i}-hold_threshold-{t}", (t, i, 1)) for t in [0.6,0.65,0.7,0.75,0.8] for i in range(1,4)
+            ] if pointing_class > 1 else None, 
+            False
+        ), 
+        (
+            "Naive", 
+            lambda _, r: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            [("NA", None)], 
+            False
+        ),
+        (
+            "Naive Threshold", 
+            lambda t, r: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(pointing_class, t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            [(f"0.{i}-threshold", i*0.1) for i in range(1, 10)], 
+            True
+        ),
+        # ("Naive One-Handed Model", lambda _: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, one_handed = True), [("NA", None)] if using_joint_classes else None, False), # skip if model predicts joint class for hand and phase
+    ]
+    return model_configurations
+
+def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers):
+    trials = PointingDatasetBuilder.__fetchtrials__(model_args.training_data_dir, limit=trial_limit) #, restrictions = right_handed_data if one_handed else None)
+    
+    metrics_path = join(checkpoint_dir, "ModelConfigMetrics-LPOCV.csv")
+    metrics_plots = join(checkpoint_dir, "ModelConfigMetrics-LPOCV-plots")
+    if not isdir(metrics_plots):
+        mkdir(metrics_plots)
+    with open(metrics_path, 'w') as metrics_file:
+        metrics_file.write("Config Name,Strictness,Threshold,Dual Pointing Event Resolution Strategy,Any Hit,Accuracy,True Positive Rate (I),True Positive Rate (II),True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Positive Rate (III),False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Early Latency (Mean),Early Latency (Std.Dev.),Valid Latency (Mean),Valid Latency (Std.Dev.),Late Latency (Mean),Late Latency (Std.Dev.),Pre Non-Pointing Latency (Mean),Pre Non-Pointing Latency (Std.Dev.),Within Non-Pointing Latency (Mean),Within Non-Pointing Latency (Std.Dev.),Post Non-Pointing Latency (Mean),Post Non-Pointing Latency (Std.Dev.)\n")
+    
+    # lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots)
+    test_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers)
 
 if __name__ == '__main__':
-    checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit = process_args()
+    checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers = process_args()
     try:
-        main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit)
+        main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers)
     except Exception as pkmn_ex:
         trace_file = join(checkpoint_dir, "test_err.log")
         print(f"Unexpected error encountered. Writing trace to: {trace_file}")
