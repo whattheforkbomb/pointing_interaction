@@ -103,7 +103,8 @@ class GraphPointingRecognition(nn.Module):
             ("learning_rate", lambda hp: learning_rate)
         ]
     
-    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+    @staticmethod
+    def nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length):
         return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
 
     @property
@@ -367,7 +368,8 @@ class LSTMPointingRecognition(nn.Module):
         out = self.fc(padded_out)
         return out
 
-    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+    @staticmethod
+    def nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length):
         return lambda df, trial_key, phase_frame_indices: drop_nan(df, input_features, output_features, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
     
     def __init__(self, output_class_sizes, dropout=0.2, device="cuda", **kwargs):
@@ -404,7 +406,8 @@ class TCNPointingRecognition(nn.Module):
             # ("m_gap", lambda hp: True) # Masked Global Average Pooling
         ]
     
-    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+    @staticmethod
+    def nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length):
         return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
 
     @property
@@ -766,7 +769,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     # if len(float64_cols) > 0:
     #     save_logs(log, "WARNING", f"Features with `Double' dtype are present even after converting to `Float'... {float64_cols}")
 
-    return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length)
+    return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length, output_frame.index[0])
 
 
 ### Program Setup and Start

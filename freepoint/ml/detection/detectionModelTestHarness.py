@@ -79,7 +79,8 @@ class HMMWrapper(DetectionModel):
                 self.means_     = means
                 self.covars_    = covariances
 
-    def nan_strategy(self, input_features, output_features, gap_fill_log_file, expected_trial_length):
+    @staticmethod
+    def nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length):
         return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
 
     # Given a window of input frames, return class probabilities for predicted frames
@@ -105,10 +106,10 @@ class HMMWrapper(DetectionModel):
 
 class NetworkWrapper(DetectionModel):
     def __init__(self, model: LSTMPointingRecognition | GraphPointingRecognition | TCNPointingRecognition, model_params, model_path, device='cuda:0'):
-        super().__init__(model.name, model_params.get("window_size", 1), model_params.get("predicted_frames", 1))
         self.model = model(None)
-        if model is not None and model_params is not None and len(model_params) > 0:
-            model.build_network(model_params)
+        super().__init__(self.model.name if self.model is not None else "NA", model_params.get("window_size", 1), model_params.get("predicted_frames", 1))
+        if self.model is not None and model_params is not None and len(model_params) > 0:
+            self.model.build_network(model_params)
         else:
             print(f"Unable to load model ({architecture}) or model params ({model_path})")
             exit(3)
@@ -116,16 +117,16 @@ class NetworkWrapper(DetectionModel):
         if model_path.name.endswith(".pt2"):
             print(f"Loading checkpoint from: {model_path}")
             checkpoint_data = torch.load(model_path, weights_only=True)
-            model.load_state_dict(checkpoint_data[ModelKeys.MODEL_WEIGHTS])
+            self.model.load_state_dict(checkpoint_data[ModelKeys.MODEL_WEIGHTS])
             print(f"Model weights loaded for epoch: {checkpoint_data[ModelKeys.EPOCH_NUM]}")
         else:
             print(f"Loading model weights from: {model_path}")
-            model.load_state_dict(torch.load(model_path, weights_only=True))
+            self.model.load_state_dict(torch.load(model_path, weights_only=True))
 
         # Disable training specific features (e.g. dropout)
-        model.eval()
+        self.model.eval()
         # disable gradients
-        for param in model.parameters():
+        for param in self.model.parameters():
             param.requires_grad_(False)
         
         self.device = device
@@ -763,16 +764,16 @@ def process_args():
 
     expected_trial_length = 450
 
-    return checkpoint_dir, checkpoint_path, architecture, expected_trial_length, input_feature_lists, output_features, model_args, -1 if args.trial_limit < 0 else args.trial_limit/100.
+    return checkpoint_dir, checkpoint_path, architecture, expected_trial_length, input_feature_lists, output_features, model_args, -1 if args.trial_limit < 0 else args.trial_limit/100., args.workers
 
-def load_dataset(trials, input_features, output_features, expected_trial_length, model_params, model):
+def load_dataset(trials, input_features, output_features, expected_trial_length, model_params, nan_strategy):
     # right_handed_data = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT"
     
     data_cache = OrderedDict()
     test_dataset_builder = PointingDatasetBuilder(
         model_args.training_data_dir,
         data_cache,
-        model.nan_strategy(input_features, output_features, None, expected_trial_length),
+        nan_strategy(input_features, output_features, None, expected_trial_length),
         lambda df, _: get_features(df, input_features, output_features, model_params.get("window_size", expected_trial_length // model_args.resample) if (model_args.lstm or model_args.padding_allowed) else None, model_params.get("predicted_frames", -1), cadence=model_args.resample), 
         model_params.get("predicted_frames", -1), 
         model_params.get("window_size", -1), 
@@ -804,7 +805,7 @@ def load_hmm(model_path, checkpoint_dir, output_class_sizes): # hidden markov mo
     # default to 1sec input with 0.2sec output
     hmm = lambda model_path=model_path, model_params=model_params: HMMWrapper(model_path, model_params.get("window_size", 20), model_params.get("predicted_frames", 4), model_params.get("covariance_type", "diag"))
     assert hmm.model.n_components == output_class_sizes[0]
-    return hmm, model_params
+    return hmm, model_params, HMMWrapper.nan_strategy
     
 
 def load_adt(model_path, hyper_params, args): # adaboosted decision tree
@@ -828,8 +829,9 @@ def load_nn(model_path, checkpoint_dir, architecture, output_class_sizes): # Lon
             model = TCNPointingRecognition
         case "STGCN":
             model = GraphPointingRecognition
+    nan_strat = model.nan_strategy
     model = lambda model=model, model_params=model_params, model_path=model_path: NetworkWrapper(model, model_params, model_path)
-    return model, model_params
+    return model, model_params, nan_strat
 
 def load_model_and_dataset(checkpoint_dir, trials, model_path, architecture, expected_trial_length, input_features, output_features, args, trial_limit):
     '''
@@ -848,23 +850,26 @@ def load_model_and_dataset(checkpoint_dir, trials, model_path, architecture, exp
     
     models = []
     model_params = None
+    nan_strategy = None
     # load 2 instances of the model (one for each hand) if only trained on the right handed data
     for model_name in (["Left Hand Model", "Right Hand Model"] if args.one_handed else ["Two Handed Model"]):
         print(f"Loading {model_name}")
         match architecture:
             case "LSTM" | "TCN" | "STGCN":
-                model, model_params = load_nn(model_path, checkpoint_dir, architecture, output_class_sizes)
+                model, model_params, nan_strat = load_nn(model_path, checkpoint_dir, architecture, output_class_sizes)
             case "HMM":
-                model, model_params = load_hmm(model_path, checkpoint_dir, output_class_sizes)
+                model, model_params, nan_strat = load_hmm(model_path, checkpoint_dir, output_class_sizes)
             case "ADT":
-                model, model_params = load_adt()
+                model, model_params, nan_strat = load_adt()
         models.append(model)
+        if nan_strategy is None:
+            nan_strategy = nan_strat
         print()
         
     if "input_features" in model_params:
         input_features = model_params["input_features"]
 
-    lpocv_dataset, _lpocv_dataset_breakdown, _lpocv_excluded_breakdown = load_dataset(trials, input_features, output_feature_names, expected_trial_length, model_params, models[0])
+    lpocv_dataset, _lpocv_dataset_breakdown, _lpocv_excluded_breakdown = load_dataset(trials, input_features, output_feature_names, expected_trial_length, model_params, nan_strategy)
 
     return models, model_params, lpocv_dataset, input_features, output_class_sizes, pointing_class, using_joint_classes
 
@@ -928,7 +933,7 @@ def evaluate_detection(
         if on_hand.pointing_event is not None:
             trial_frame = window_start + (on_hand.pointing_event*5)
             # Pointing is detected
-            if (accepted_pointing_frames[on_hand.pointing_event] and (hold_frames[0]-trial_frame < distance)) or (actual_pointing_frames[on_hand.pointing_event] and (hold_frames[0] <= trial_frame <= hold_frames[1])):
+            if (accepted_pointing_frames[on_hand.pointing_event] and (trial_frame >= hold_frames[0]-distance)) or (actual_pointing_frames[on_hand.pointing_event] and (hold_frames[0] <= trial_frame <= hold_frames[1])):
                 any_hit = True
                 latency_succeeded.append(trial_frame-hold_frames[0])
                 if not false_positives_i:
@@ -940,11 +945,19 @@ def evaluate_detection(
                 false_positives_ii = True
                 true_positives_i = False
                 true_positives_ii = False
-                if trial_frame < hold_frames[0]:
-                    latency_failed.append(trial_frame-hold_frames[0])
-                elif trial_frame > hold_frames[1]:
-                    delay = trial_frame-hold_frames[1]
-                    latency_failed.append(delay if delay > 0 else 0)
+                if trial_frame <= hold_frames[0]:
+                    latency = trial_frame-hold_frames[0]
+                elif trial_frame >= hold_frames[1]:
+                    latency = trial_frame-hold_frames[1]
+                    if latency < 1:
+                        latency = 1
+                else:
+                    latency = -300
+                    print(f"What? {hold_frames[0]} -> {hold_frames[1]} | {trial_frame}({window_start}, {on_hand.pointing_event}) | {gt[on_hand.pointing_event]} in {accepted_gt_pointing_labels} ({accepted_pointing_frames[on_hand.pointing_event]}, {gt}) | {latency}")
+                if latency < 0 and latency > -distance:
+                    print(f"What? {hold_frames[0]} -> {hold_frames[1]} | {trial_frame}({window_start}, {on_hand.pointing_event}) | {gt[on_hand.pointing_event]} in {accepted_gt_pointing_labels} ({accepted_pointing_frames[on_hand.pointing_event]}, {gt}) | {latency}")
+
+                latency_failed.append(latency)
         
         if off_hand.pointing_event is not None:
             false_positives_ii = True
@@ -1083,10 +1096,13 @@ def evaluate_detection(
         failed_predictions = []
         for window_start_frame, window_end_frame, window_idx in trial_windows:
             model_in, ground_truth, _length, _annotations = dataset[window_idx]
+            assert _annotations["FIRST_FRAME_IDX"] == window_start_frame
+            assert _annotations["LAST_FRAME_IDX"] == window_end_frame
+            prediction_start_frame = _annotations["PREDICTION_START_IDX"]
             prediction_length = ground_truth.shape[0]
             left_pointing_event, right_pointing_event = model.detect_pointing(model_in)
             if left_pointing_event is None or right_pointing_event is None:
-                failed_predictions.append(f"  {window_idx} | {window_start_frame} -> {window_end_frame}\n")
+                failed_predictions.append(f"  {window_idx} | {window_start_frame} -> {prediction_start_frame} ->{window_end_frame}\n")
                 p_bar.advance(windows_task)
                 continue
 
@@ -1097,7 +1113,7 @@ def evaluate_detection(
             gt_left = np.zeros(prediction_length)
             gt_right = np.zeros(prediction_length)
             prediction_length = prediction_length*5
-            prediction_start_frame = window_end_frame-prediction_length
+            # prediction_start_frame = window_end_frame-prediction_length
             if ground_truth.ndim == 1 or ground_truth.shape[1] == 1:
                 if using_joint_classes:
                     if ground_truth.ndim > 1:
@@ -1357,7 +1373,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         # latency
         "Valid Detection Latencies": tpl,
         "Early Detection Latencies": early_fpl,
-        "Late Detection Latencies": early_fpl,
+        "Late Detection Latencies": late_fpl,
         # "False Raw Latencies": fpl,
         "Within Non-Pointing Gesture Raw Latencies": in_npgl,
         "Pre Non-Pointing Gesture Raw Latencies": pre_npgl,
@@ -1623,7 +1639,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     metrics_table.add_row("Accuracy", f"{trial_accuracy_mean:.2f}%", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
     metrics_table.add_row("True Positives (II)", f"{trial_tpii_mean:.2f}%", "Pointing event/s correctly detected on the pointing hand ONLY")
     metrics_table.add_row("False Positives (II)", f"{trial_fpii_mean:.2f}%", "Pointing event/s detected early/late or on the wrong hand")
-    metrics_table.add_row("False Negatives", f"{trial_fn_mean:.2f}%)", "Pointing event/s not detected during pointing gestures\n")
+    metrics_table.add_row("False Negatives", f"{trial_fn_mean:.2f}%", "Pointing event/s not detected during pointing gestures\n")
     metrics_table.add_row("False Positives (III)", f"{trial_fpiii_mean:.2f}%", "Pointing event/s detected during non-pointing gestures")
     metrics_table.add_row("True Negatives", f"{trial_tn_mean:.2f}%", "Pointing event/s not detected during non-pointing gestures\n")
     metrics_table.add_row("False Positives", f"{trial_fp_mean:.2f}%", "Pointing event/s detected when pointing was not occurring")
@@ -1838,7 +1854,7 @@ def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_
         try:
             model = model_builder(threshold, dual_pointing_resulution_strategy)
             evaluation = evaluate_detection(model, using_joint_classes, pointing_class, lpocv_dataset, fold_grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx)
-            
+            model.free()
             # lpocv_evaluations.append(processed_evaluation)
             lpocv_queue.put((fold_idx, evaluation))
         except Exception as e:
@@ -2005,7 +2021,7 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
         try:
             model = model_builder(threshold, dual_pointing_resulution_strategy)
             evaluation = evaluate_detection(model, using_joint_classes, pointing_class, dataset, grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx)
-            
+            model.free()
             queue.put((fold_idx, evaluation))
         except Exception as e:
             console.print(f"\n".join(traceback.format_exception(e)))
@@ -2069,7 +2085,7 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                             trial_count = len(fold_eval["Behaviour"])
                             pointing_trials = np.array(fold_eval["Is Pointing"]).sum()
                             
-                            processed_evaluation = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, threshold_label)
+                            processed_evaluation = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, threshold_label, log=False)
 
                             handed_trial_accuracy_mean = save_metrics((model_name, strictness_level, threshold_label, dual_pointing_resulution_strategy), processed_evaluation, metrics_path, metrics_plots)
 

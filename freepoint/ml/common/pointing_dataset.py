@@ -462,7 +462,7 @@ class PointingDataset(Dataset):
             sample_dataframe = pad_leading(sample_dataframe, trial_frame_count-first_frame_idx)
             self.loaded_data_frames[sample_key] = sample_dataframe
 
-        features, labels, seq_length = self.feature_extractor(sample_dataframe.loc[window, :], sample_key)
+        features, labels, seq_length, prediction_start = self.feature_extractor(sample_dataframe.loc[window, :], sample_key)
 
         # print(features.shape, labels.shape, seq_length)
 
@@ -487,6 +487,7 @@ class PointingDataset(Dataset):
                 labels = labels.ravel()
             # print(f"Flattened - input: {features.shape}, labels: {labels.shape}")
         annotations["FIRST_FRAME_IDX"] = first_frame_idx
+        annotations["PREDICTION_START_IDX"] = prediction_start
         annotations["LAST_FRAME_IDX"] = window[-1]
         annotations["TRIAL_KEY"] = sample_key
         return (features, labels, seq_length, annotations)

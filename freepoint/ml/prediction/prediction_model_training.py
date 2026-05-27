@@ -965,7 +965,7 @@ def get_features(dataframe, in_features, out_features, expected_sequence_length,
     # if len(float64_cols) > 0:
     #     save_logs(log, "WARNING", f"Features with `Double' dtype are present even after converting to `Float'... {float64_cols}")
 
-    return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length)
+    return (input_frame.loc[:, in_features].astype('float32').values, output_frame.astype('float32').values, sequence_length, output_frame.index[0])
 
 ### Program Setup and Start
 def main(checkpoint_dir: Path, sample_rate, architecture, expected_trial_length, input_feature_lists, output_feature_list, skip_training, checkpoint_path, args):
