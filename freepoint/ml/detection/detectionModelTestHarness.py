@@ -582,10 +582,10 @@ class FreePointDetection():
 
         if self.detection_model is None:
             right_win = window
-            left_win = self.mirror_input(window, self.feature_indices)
 
             # TODO - Make this run each hand concurrently
             if not self.one_handed:
+                left_win = self.mirror_input(window, self.feature_indices)
                 left_predictions = self.left_handed_detection_model.make_prediction(left_win)
                 assert left_predictions.shape[0] == self.left_handed_detection_model.prediction_length
             right_predictions = self.right_handed_detection_model.make_prediction(right_win)
@@ -906,7 +906,7 @@ def evaluate_detection(
             on_hand:PointingDetection, off_hand:PointingDetection, gt:np.ndarray, accepted_gt_pointing_labels:list[int], distance:int,
             any_hit:bool, true_positives_i:bool, true_positives_ii:bool, false_positives_i:bool, false_positives_ii:bool,
             handed_frame_tp_rate:int, handed_frame_fp_rate:int, handed_frame_tn_rate:int, handed_frame_fn_rate:int, pointing_frames:int,
-            latency_succeeded:list[int], latency_failed:list[int], hold_frames: tuple[int,int], window_start:int
+            latency_succeeded:list[int], latency_failed:list[int], hold_frames: tuple[int,int], window_start:int, hand
         ):
         
         accepted_pointing_frames = np.isin(gt, accepted_gt_pointing_labels)
@@ -960,9 +960,9 @@ def evaluate_detection(
                         latency = 1
                 else:
                     latency = -300
-                    print(f"What? {hold_frames[0]} -> {hold_frames[1]} | {trial_frame}({window_start}, {on_hand.pointing_event}) | {gt[on_hand.pointing_event]} in {accepted_gt_pointing_labels} ({accepted_pointing_frames[on_hand.pointing_event]}, {gt}) | {latency}")
-                if latency < 0 and latency > -distance:
-                    print(f"What? {hold_frames[0]} -> {hold_frames[1]} | {trial_frame}({window_start}, {on_hand.pointing_event}) | {gt[on_hand.pointing_event]} in {accepted_gt_pointing_labels} ({accepted_pointing_frames[on_hand.pointing_event]}, {gt}) | {latency}")
+                    # print(f"What? {hand} | {hold_frames[0]} -> {hold_frames[1]} | {trial_frame}({window_start}, {on_hand.pointing_event}) | {gt[on_hand.pointing_event]} in {accepted_gt_pointing_labels} ({accepted_pointing_frames[on_hand.pointing_event]}, {gt}) | {latency}")
+                # if latency < 0 and latency > -distance:
+                    # print(f"What? {hand} | {hold_frames[0]} -> {hold_frames[1]} | {trial_frame}({window_start}, {on_hand.pointing_event}) | {gt[on_hand.pointing_event]} in {accepted_gt_pointing_labels} ({accepted_pointing_frames[on_hand.pointing_event]}, {gt}) | {latency}")
 
                 latency_failed.append(latency)
         
@@ -1057,6 +1057,7 @@ def evaluate_detection(
         "Within Non-Pointing Gesture Latency": [],
         "Outside Non-Pointing Gesture Latency": [],
     }
+    l_len = 0
     for trial_key, (trial_annotations, trial_windows) in trials.items():
         # Trial Meta
         hand                      = trial_annotations[PointingDatasetBuilder.POINTING_HAND]
@@ -1119,7 +1120,6 @@ def evaluate_detection(
             # get the ground truth data for each hand from the labels
             gt_left = np.zeros(prediction_length)
             gt_right = np.zeros(prediction_length)
-            prediction_length = prediction_length*5
             # prediction_start_frame = window_end_frame-prediction_length
             if ground_truth.ndim == 1 or ground_truth.shape[1] == 1:
                 if using_joint_classes:
@@ -1129,23 +1129,25 @@ def evaluate_detection(
                     # gt_right[ground_truth[:]==0] = ground_truth[ground_truth[:]==0, 0]
                     gt_right[ground_truth[:]>pointing_class] = ground_truth[(ground_truth[:]>pointing_class)]-pointing_class
                 else:
-                    if "mirror" in trial_key:
-                        if not model.one_handed:
-                            gt_left[:] = ground_truth[:, 0]
-                    else:
+                    if is_left_pointing_gesture and not model.one_handed:
+                        gt_left[:] = ground_truth[:, 0]
+                    if is_right_pointing_gesture:
                         gt_right[:] = ground_truth[:, 0]
             else:
                 gt_left[:] = ground_truth[:, 0]
                 gt_right[:] = ground_truth[:, 1]
             
+            on_hand = left_pointing_event
             # evaluate the window accuracy
             if is_left_pointing_gesture:
+
                 # use the left hand data
                 any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames = pointing_detection_accuracy(
                         left_pointing_event, right_pointing_event, gt_left, accepted_gt_pointing_labels, distance,
                         any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, 
                         handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames,
-                        latency_succeeded, latency_failed, hold_frames, prediction_start_frame
+                        latency_succeeded, latency_failed, hold_frames, prediction_start_frame,
+                        trial_key
                     )
                 # if (left_pointing_event.pointing_event is not None):
                 #     scaled_frame = prediction_start_frame + (left_pointing_event.pointing_event*5)
@@ -1154,11 +1156,13 @@ def evaluate_detection(
                 #     console.log(f"{window_idx} | {window_start_frame} -> {prediction_start_frame} -> {window_end_frame}: N/A | {hold_frames} -> {scaled_frame-hold_frames[0]}")
             elif is_right_pointing_gesture:
                 # use the right hand data
+                on_hand = right_pointing_event
                 any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames = pointing_detection_accuracy(
                         right_pointing_event, left_pointing_event, gt_right, accepted_gt_pointing_labels, distance,
                         any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, 
                         handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames,
-                        latency_succeeded, latency_failed, hold_frames, prediction_start_frame
+                        latency_succeeded, latency_failed, hold_frames, prediction_start_frame,
+                        trial_key
                     )
                 # if (right_pointing_event.pointing_event is not None):
                 #     scaled_frame = prediction_start_frame + (right_pointing_event.pointing_event*5)
@@ -1172,7 +1176,11 @@ def evaluate_detection(
                     false_positives_iii, handed_frame_fp_rate, handed_frame_tn_rate,
                     in_npg_latency, out_npg_latency, hold_frames, window_start_frame
                 )
+            if l_len < len(latency_failed) and (latency_failed[-1] == -300 or -distance < latency_failed[-1] <= 0):
+                trial_frame = prediction_start_frame + (on_hand.pointing_event*5)
+                print(f"{trial_key} - {hand} | HOLD PHASE - {hold_frames[0]} -> {hold_frames[1]} | WINDOW - S: {window_start_frame} -> P: {prediction_start_frame} -> E: {window_end_frame} | Prediction - {trial_frame} ({on_hand.pointing_event}) | Raw Data - {ground_truth[on_hand.pointing_event]} in {accepted_gt_pointing_labels} ({on_hand.raw_labels}) | {latency_failed[-1]}")
 
+            l_len = len(latency_failed)
             p_bar.advance(windows_task)
         p_bar.remove_task(windows_task)
 
