@@ -45,7 +45,7 @@ class PointingDetection():
     def __init__(self, raw_labels, detected_pointing_phases, possible_events, pointing_event):
         self.raw_labels: np.ndarray[int] = raw_labels
         self.detected_pointing_phases: np.ndarray[bool] = detected_pointing_phases
-        self.possible_events: np.ndarray[bool] = detected_pointing_phases
+        self.possible_events: np.ndarray[bool] = possible_events
         self.pointing_event: int = pointing_event
 
 class DetectionModel():
@@ -550,20 +550,26 @@ class FreePointDetection():
             del self.left_handed_detection_model
         if self.right_handed_detection_model is not None:
             del self.right_handed_detection_model
+        if self.pool is not None and self.internal_pool:
+            self.pool.shutdown()
 
-    def __init__(self, detection_models:list[Callable[[],DetectionModel]], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, pointing_class:int, one_handed=False, two_hand_strategy:str=OMIT):
+    def __init__(self, detection_models:list[Callable[[],DetectionModel]], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, pointing_class:int, one_handed=False, two_hand_strategy:str=OMIT, pool:ThreadPoolExecutor|None=None):
         self.two_hand_strategy = two_hand_strategy
+        self.internal_pool = False
         if len(detection_models) > 1 and not one_handed:
             self.detection_model = None
             self.left_handed_detection_model = detection_models[0]()
             self.right_handed_detection_model = detection_models[1]()
             self.feature_indices = self.get_feature_indices(input_features)
             self.prediction_length = self.left_handed_detection_model.prediction_length
+            self.pool = ThreadPoolExecutor(max_workers=2) if pool is None else pool
+            self.internal_pool = pool is None
         else:
             self.detection_model = detection_models[0]()
             self.left_handed_detection_model = None
             self.right_handed_detection_model = None
             self.prediction_length = self.detection_model.prediction_length
+            self.pool = None
 
         self.left_output_decoder = output_decoder_builder()
         self.right_output_decoder = output_decoder_builder()
@@ -577,19 +583,27 @@ class FreePointDetection():
         # TODO - setup queues for receiving input and for passing along labelled frames and detected gestures.
 
     def detect_pointing(self, window) -> tuple[PointingDetection|None, PointingDetection|None]:
+        def concurrent_detection(model: DetectionModel, window: np.ndarray, is_left_hand: bool):
+            return is_left_hand, model.make_prediction(window)
+
         left_predictions = None
         right_predictions = None
 
         if self.detection_model is None:
             right_win = window
 
-            # TODO - Make this run each hand concurrently
-            if not self.one_handed:
-                left_win = self.mirror_input(window, self.feature_indices)
-                left_predictions = self.left_handed_detection_model.make_prediction(left_win)
-                assert left_predictions.shape[0] == self.left_handed_detection_model.prediction_length
-            right_predictions = self.right_handed_detection_model.make_prediction(right_win)
-            assert left_predictions.shape[0] == self.left_handed_detection_model.prediction_length
+            left_win = self.mirror_input(window, self.feature_indices)
+            futures = [
+                self.pool.submit(concurrent_detection, self.left_handed_detection_model, left_win, True),
+                self.pool.submit(concurrent_detection, self.right_handed_detection_model, right_win, False)
+            ]
+            for prediction in as_completed(futures):
+                hand, p = prediction.result()
+                if hand:
+                    left_predictions = p
+                else:
+                    right_predictions = p
+
         else:
             predictions = self.detection_model.make_prediction(window)
             assert predictions.shape[0] == self.detection_model.prediction_length
