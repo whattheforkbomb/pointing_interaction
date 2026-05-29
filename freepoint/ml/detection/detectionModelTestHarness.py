@@ -21,9 +21,10 @@ from queue import Queue
 
 ## Data
 from pathlib import Path
-from os import mkdir
+from os import mkdir, listdir
 import json
 import numpy as np
+import pandas as pd
 from collections import OrderedDict
 from ml.common.pointing_dataset import PointingDataset, PointingDatasetBuilder
 from ml.common.core_model_training import ModelKeys, load_input_features, load_output_features, unpack_batch, fill_nan, UPPER_BODY_SKELETON_JOINTS, EASY_NON_POINTING, HARD_NON_POINTING
@@ -103,6 +104,44 @@ class HMMWrapper(DetectionModel):
         # As such, we only take the prediction_length number of frames from the predictions
 
         return predictions[:-self.prediction_length]
+
+# If we have already precomputed model output, we can mock the model wrapper, as long as we can call 
+class MockWrapper(DetectionModel):
+    '''
+        @argument indices: Which indices from the model output should be used (dependent on the hand)
+    '''
+    def __init__(self, precomputed_output_dir, indices:list[int]):
+        self.model = precomputed_output_dir
+        self.grouped_trial_windows = {}
+        if isdir(precomputed_output_dir):
+            precomputed_trial_data = listdir(precomputed_output_dir)
+            for f in precomputed_trial_data:
+                trial = pd.read_csv(f, index_col=[0,1])
+                trial_windows = trial.index.levels[0].tolist()
+                trial_key = f[:-4]
+                self.grouped_trial_windows[trial_key] = [
+                    trial.loc[i].values for i in trial_windows
+                ]
+        self.mocked_response = None
+        self.mocking_error = None
+        self.indices = indices
+
+    def prepare_mock(self, trial_key:str, window_idx:int):
+        if trial_key not in self.grouped_trial_windows:
+            self.mocked_response = None
+            self.mocking_error = f"Unable to locate precomputed {self.model} data for {trial_key}"
+            return 
+        
+        windows = self.grouped_trial_windows.get[trial_key]
+        if len(windows) >= window_idx:
+            self.mocked_response = None
+            self.mocking_error = f"Unable to locate precomputed {self.model} data for window {window_idx} in {trial_key}"
+            return
+        
+        self.mocked_response = windows[window_idx]
+
+    def make_prediction(self, window):
+        return self.mocked_response[:, self.indices]
 
 class NetworkWrapper(DetectionModel):
     def __init__(self, model: LSTMPointingRecognition | GraphPointingRecognition | TCNPointingRecognition, model_params, model_path, device='cuda:0'):
@@ -2062,7 +2101,7 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
         lambda a: a[PointingDatasetBuilder.PARTICIPANT]
     )
     
-    models, model_params, dataset, input_features, model_class_sizes, pointing_class, using_joint_classes = load_model_and_dataset(checkpoint_dir, test_trials, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit)
+    models, model_params, dataset, input_features, model_class_sizes, pointing_class, using_joint_classes = load_model_and_dataset(checkpoint_dir, validate_trials, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit)
 
     # grouped_trial_windows = group_windows_by_trial(lpocv_dataset)
     # 250ms / sample_rate = prediction frame distance
@@ -2073,8 +2112,8 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
 
     console.print("\n########## Model Evaluation ##########\n")
 
-    # best_model_score = 0
-    # best_model_config = None
+    best_model_score = 0
+    best_model_config = None
     strict_eval = ("Strict (HOLD only)", [pointing_class]) 
     relaxed_eval = ("Relaxed (START & HOLD)", [pointing_class, pointing_class-1])
 
@@ -2123,9 +2162,13 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                             #     best_model_config = ((model_name, model_builder), (threshold_label, dual_pointing_resulution_strategy), pointing_class)
                             #     best_model_score = handed_trial_accuracy_mean
                         
+                        if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
+                            best_model_config = ((model_name, model_builder), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
+                            best_model_score = handed_trial_accuracy_mean
                         p_bar.advance(threshold_task)
                     # p_bar.advance(multipoint)                
             p_bar.advance(mc_task)
+    return best_model_config
 
 def get_model_configs(models, input_features, model_class_sizes,pointing_class):
     model_configurations = [
@@ -2201,6 +2244,8 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
 def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers):
     trials = PointingDatasetBuilder.__fetchtrials__(model_args.training_data_dir, limit=trial_limit) #, restrictions = right_handed_data if one_handed else None)
     
+    
+
     metrics_path = join(checkpoint_dir, "ModelConfigMetrics-LPOCV.csv")
     metrics_plots = join(checkpoint_dir, "ModelConfigMetrics-LPOCV-plots")
     if not isdir(metrics_plots):
@@ -2209,7 +2254,9 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
         metrics_file.write("Config Name,Strictness,Threshold,Dual Pointing Event Resolution Strategy,Any Hit,Accuracy,True Positive Rate (I),True Positive Rate (II),True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Positive Rate (III),False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Early Latency (Mean),Early Latency (Std.Dev.),Valid Latency (Mean),Valid Latency (Std.Dev.),Late Latency (Mean),Late Latency (Std.Dev.),Pre Non-Pointing Latency (Mean),Pre Non-Pointing Latency (Std.Dev.),Within Non-Pointing Latency (Mean),Within Non-Pointing Latency (Std.Dev.),Post Non-Pointing Latency (Mean),Post Non-Pointing Latency (Std.Dev.)\n")
     
     # lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots)
-    test_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers)
+    best_config = test_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers)
+
+    # TODO: eval best config:
 
 if __name__ == '__main__':
     checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers = process_args()
