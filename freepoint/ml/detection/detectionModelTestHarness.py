@@ -539,7 +539,7 @@ class FreePointDetection():
         if self.pool is not None and self.internal_pool:
             self.pool.shutdown()
 
-    def __init__(self, detection_models:list[Callable[[],DetectionModel]], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, pointing_class:int, one_handed=False, two_hand_strategy:str|None=None, pool:ThreadPoolExecutor|None=None):
+    def __init__(self, detection_models:list[Callable[[],DetectionModel]], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, pointing_class:int, resample:int, one_handed=False, two_hand_strategy:str|None=None, pool:ThreadPoolExecutor|None=None):
         self.two_hand_strategy = two_hand_strategy
         self.internal_pool = False
         if len(detection_models) > 1 and not one_handed:
@@ -563,10 +563,12 @@ class FreePointDetection():
         self.class_sizes = class_sizes
         self.pointing_class = pointing_class
         self.one_handed = one_handed
+        frame_ms = 10*resample
+        selection_time_min = 962.61 - 248.51 # mean and std.dev. of the selection time from (Whiffing. J, et. al, 2025)
+        event_buffer_len = int(np.ceil(selection_time_min / (frame_ms * self.prediction_length))) # get the number of windows that represents the 'minimum' selection duration
+        self.event_buffer = np.zeros(event_buffer_len)
         model_description = f"using an underlying {'1' if one_handed else '2'} handed {self.detection_model.model_name} model" if self.detection_model is not None else f"using 2 underlying (Left: {self.left_handed_detection_model.model_name}, Right: {self.right_handed_detection_model.model_name}) models, one for each hand"
         self.description = f"{self.left_output_decoder.description}\n\t{model_description}"
-
-        # TODO - setup queues for receiving input and for passing along labelled frames and detected gestures.
 
     def detect_pointing(self, window) -> tuple[PointingDetection|None, PointingDetection|None]:
         def concurrent_detection(model: DetectionModel, window: np.ndarray, is_left_hand: bool):
@@ -683,6 +685,17 @@ class FreePointDetection():
                     case _:
                         # Do nothing
                         pass
+
+            if left_pointing.pointing_event is not None and np.any(self.event_buffer[:] > left_pointing.raw_labels[left_pointing.pointing_event, self.pointing_class]):
+                left_pointing.pointing_event = None
+            if right_pointing.pointing_event is not None and np.any(self.event_buffer[:] > right_pointing.raw_labels[right_pointing.pointing_event, self.pointing_class]):
+                right_pointing.pointing_event = None
+            
+            self.event_buffer[:self.event_buffer.shape[0]-1] = self.event_buffer[1:]
+            self.event_buffer[-1] = np.max([
+                0. if left_pointing.pointing_event is None else left_pointing.pointing_event, 
+                0. if right_pointing.pointing_event is None else right_pointing.pointing_event
+            ])
                         
         return left_pointing, right_pointing
 
@@ -2151,11 +2164,11 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
     
     return best_model_config
 
-def get_model_configs(models, input_features, model_class_sizes,pointing_class):
+def get_model_configs(models, input_features, model_class_sizes, pointing_class, resample):
     model_configurations = [
         (
             "Require Contiguous Start", 
-            lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
                 (f"{i}-contiguous-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, False, None)) 
                 for t in [0.5,0.55,0.6,0.65] for i in [3,5,7] for j in [1,3,5]
@@ -2164,7 +2177,7 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
         ),
         (
             "Require Contiguous StartOrHold Thresholded", 
-            lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
                 (f"{i}-contiguous-startOrHoldThresholded-prior-to-hold_{t}-threshold", (t, i, 1, True, j)) 
                 for t in [0.5,0.55,0.6,0.65] for i in [3,5] for j in [0.6,0.65,0.7,0.75,0.8]
@@ -2173,7 +2186,7 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
         ),
         (
             "Require Contiguous StartOrHold", 
-            lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
                 (f"{i}-contiguous-startOrHold-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True, None)) 
                 for t in [0.5,0.55,0.6,0.65] for i in [3,5,7] for j in [1,3,5]
@@ -2182,7 +2195,7 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
         ),
         ( 
             "Require Start With Hold Threshold", 
-            lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
                 (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, False))
                 for t in [0.5,0.55,0.6,0.65] for i in [3,5] for j in [1,3,5]
@@ -2191,7 +2204,7 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
         ),
         ( 
             "Require StartOrHold With Hold Threshold", 
-            lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
                 (f"{i}-startOrHold-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True))
                 for t in [0.5,0.55,0.6,0.65] for i in [3,5] for j in [1,3,5]
@@ -2200,7 +2213,7 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
         ),
         (
             "Require Min Hold", 
-            lambda t, r: FreePointDetection(models, lambda: RequireMinimumHoldDuration(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            lambda t, r: FreePointDetection(models, lambda: RequireMinimumHoldDuration(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
                 (f"{i}-hold_threshold-{t}", (t, i, 1)) for t in [0.5,0.55,0.6,0.65] for i in range(1,4)
             ] if pointing_class > 1 else None, 
@@ -2208,13 +2221,13 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
         ), 
         (
             "Naive", 
-            lambda _, r: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            lambda _, r: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [("NA", None)], 
             False
         ),
         (
             "Naive Threshold", 
-            lambda t, r: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(pointing_class, t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
+            lambda t, r: FreePointDetection(models, lambda: PointingClassThresholdHeuristics(pointing_class, t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [(f"0.{i}-threshold", i*0.1) for i in range(1, 10)], 
             True
         ),
@@ -2273,7 +2286,7 @@ def precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_
                 else:
                     gt_left[:] = ground_truth[:, 0]
                     gt_right[:] = ground_truth[:, 1]
-                raw_model_output = np.concat((left_pointing_event.raw_labels, right_pointing_event.raw_labels, gt_left, gt_right), axis=1)
+                raw_model_output = np.concat((left_pointing_event.raw_labels, right_pointing_event.raw_labels, np.column_stack((gt_left, gt_right))), axis=1)
                 window_output.append(raw_model_output)
                 p_bar.advance(wpc_task)
 
