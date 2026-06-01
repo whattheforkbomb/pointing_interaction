@@ -108,10 +108,12 @@ class HMMWrapper(DetectionModel):
 # If we have already precomputed model output, we can mock the model wrapper, as long as we can call 
 class MockWrapper(DetectionModel):
     @staticmethod
-    def load_precomputed_model_output(precomputed_output_dir:str|Path):
+    def load_precomputed_model_output(precomputed_output_dir:str|Path, progress:tuple[Progress,TaskID]|None=None):
         grouped_trial_windows = {}
         if isdir(precomputed_output_dir):
             precomputed_trial_data = listdir(precomputed_output_dir)
+            if progress is not None:
+                progress[0].reset(progress[1], total=len(precomputed_trial_data))
             for f in precomputed_trial_data:
                 trial = pd.read_csv(join(precomputed_output_dir, f), index_col=[0,1])
                 trial_windows = trial.index.levels[0].tolist()
@@ -119,6 +121,8 @@ class MockWrapper(DetectionModel):
                 grouped_trial_windows[trial_key] = [
                     trial.loc[i].values for i in trial_windows
                 ]
+                if progress is not None:
+                    progress[0].advance(progress[1])
         return grouped_trial_windows
 
     '''
@@ -843,7 +847,7 @@ def load_mock(model_name, checkpoint_dir, output_class_sizes, precomputed):
         with open(model_params_path, 'r') as model_params_file:
             model_params = json.load(model_params_file)
     model_params = model_params | {"output_channels": output_channels}
-    model = MockWrapper(precomputed[0], precomputed[1], "Left" in model_name)
+    model = lambda trials=precomputed[0], precomp_dir=precomputed[1], model_name=model_name: MockWrapper(trials, precomp_dir, "Left" in model_name)
 
     return model, model_params, MockWrapper.nan_strategy
 
@@ -2152,9 +2156,9 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                             #     best_model_config = ((model_name, model_builder), (threshold_label, dual_pointing_resulution_strategy), pointing_class)
                             #     best_model_score = handed_trial_accuracy_mean
                         
-                        if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
-                            best_model_config = ((model_name, model_builder, model_params, models[0].nan_strategy), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
-                            best_model_score = handed_trial_accuracy_mean
+                            if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
+                                best_model_config = ((model_name, model_builder, model_params, models[0].nan_strategy), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
+                                best_model_score = handed_trial_accuracy_mean
                         p_bar.advance(threshold_task)
                     # p_bar.advance(multipoint)                
             p_bar.advance(mc_task)
@@ -2322,7 +2326,9 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     if use_precomputed:
         if isdir(precomputed_dir_path):
             if len(listdir(precomputed_dir_path)) > 0:
-                precomputed_trials = MockWrapper.load_precomputed_model_output(precomputed_dir_path)
+                with Progress(transient=True) as p_bar:
+                    pcd_task = p_bar.add_task(f"Loading precomputed model output validate and test trials: {precomputed_dir_path}", total=None)
+                    precomputed_trials = MockWrapper.load_precomputed_model_output(precomputed_dir_path, (p_bar, pcd_task))
             else:
                 console.log(f"Unable to find any precomputed files in the given directory: {precomputed_dir_path}")
         else:
