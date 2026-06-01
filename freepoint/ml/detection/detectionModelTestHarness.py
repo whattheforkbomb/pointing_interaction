@@ -113,7 +113,7 @@ class MockWrapper(DetectionModel):
         if isdir(precomputed_output_dir):
             precomputed_trial_data = listdir(precomputed_output_dir)
             for f in precomputed_trial_data:
-                trial = pd.read_csv(f, index_col=[0,1])
+                trial = pd.read_csv(join(precomputed_output_dir, f), index_col=[0,1])
                 trial_windows = trial.index.levels[0].tolist()
                 trial_key = f.removesuffix("_PC.csv")
                 grouped_trial_windows[trial_key] = [
