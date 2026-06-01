@@ -951,7 +951,6 @@ def load_model_and_dataset(checkpoint_dir, trials, model_path, architecture, exp
         models.append(model)
         if nan_strategy is None:
             nan_strategy = nan_strat
-        print()
         
     if "input_features" in model_params:
         input_features = model_params["input_features"]
@@ -976,7 +975,7 @@ def load_model_and_dataset(checkpoint_dir, trials, model_path, architecture, exp
 def evaluate_detection(
         model:FreePointDetection, using_joint_classes: bool, pointing_class: int,
         dataset:PointingDataset, trials:dict[str,tuple[dict[str,Any],list[tuple[int,int,int]]]], 
-        p_bar:Progress, accepted_gt_pointing_labels:list[int], distance:int, fold_idx:int
+        p_bar:Progress, accepted_gt_pointing_labels:list[int], distance:int, fold_idx:int, use_precomputed:bool=False
     ):
     # TP (I) - Pointing detected only during the hold phase of a pointing gesture
     # TP (I) - Pointing detected only during the hold phase of a pointing gesture
@@ -1182,12 +1181,18 @@ def evaluate_detection(
         # console.log(f"Processing {trial_key.split('_')[:2]} trial windows ({[f'{idx} | {start}->{end}' for start, end, idx in trial_windows]})")
         windows_task = p_bar.add_task(description=f"{fold_idx} | {trial_log_key}", total=len(trial_windows), start=True)
         failed_predictions = []
-        for window_start_frame, window_end_frame, window_idx in trial_windows:
+        for w_idx, (window_start_frame, window_end_frame, window_idx) in enumerate(trial_windows):
             model_in, ground_truth, _length, _annotations = dataset[window_idx]
             assert _annotations["FIRST_FRAME_IDX"] == window_start_frame
             assert _annotations["LAST_FRAME_IDX"] == window_end_frame
             prediction_start_frame = _annotations["PREDICTION_START_IDX"]
             prediction_length = ground_truth.shape[0]
+            if use_precomputed:
+                for dm in [model.detection_model, model.left_handed_detection_model, model.right_handed_detection_model]:
+                    if dm is not None:
+                        # Should be a mocked wrapper for the model in this instance
+                        dm.prepare_mock(trial_key, w_idx)
+
             left_pointing_event, right_pointing_event = model.detect_pointing(model_in)
             if left_pointing_event is None or right_pointing_event is None:
                 failed_predictions.append(f"  {window_idx} | {window_start_frame} -> {prediction_start_frame} ->{window_end_frame}\n")
@@ -2107,62 +2112,19 @@ def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_
 
                     # Only accept strictly evaluated models
                     if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
-                        best_model_config = ((model_name, model_builder), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
+                        best_model_config = ((model_name, model_builder, model_params, models[0].nan_strategy), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
                         best_model_score = handed_trial_accuracy_mean
                         
                     # p_bar.advance(multipoint)                
                     p_bar.advance(threshold_task)
             p_bar.advance(mc_task)
-
-    lpocv_dataset.loaded_data_frames.clear()
-    lpocv_dataset.data.clear()
-    del lpocv_dataset
-    data_cache = OrderedDict()
-    test_dataset = None
-    test_dataset_builder = PointingDatasetBuilder(
-        model_args.training_data_dir,
-        data_cache,
-        models[0].nan_strategy(input_features, output_features, None, expected_trial_length),
-        lambda df, _: get_features(df, input_features, output_features, model_params.get("window_size", expected_trial_length // model_args.resample) if (model_args.lstm or model_args.padding_allowed) else None, model_params.get("predicted_frames", -1), cadence=model_args.resample), 
-        model_params.get("predicted_frames", -1), 
-        model_params.get("window_size", -1), 
-        5000,
-        allow_padded_trials=model_args.padding_allowed,
-        frame_restrictions=PointingDatasetBuilder.ANY_PHASE,
-        overlapping=True,
-        omit_nearby_windows=False,
-        sample_rate=model_args.resample,
-        trials=test_trials
-    )
-    with Progress(transient=True) as p_bar:
-        test_dataset, test_dataset_breakdown, test_excluded_breakdown = test_dataset_builder.build(progress_bar=p_bar, log_file="")
-
-    if test_dataset is None:
-        console.log("Unable to build the test dataset")
-        exit(1)
-
-    dataset_breakdown_ppstr = json.dumps(test_dataset_breakdown, indent=1)
-    print(f"\nTest Dataset Class Breakdown:\n{dataset_breakdown_ppstr}")
-    dataset_excluded_breakdown_ppstr = json.dumps(test_excluded_breakdown, indent=1)
-    print(f"\nExcluded Test Data Breakdown:\n{dataset_excluded_breakdown_ppstr}")
-
-    test_group_windows = group_windows_by_trial(test_dataset)
-    with Progress(console=console, transient=True) as p_bar:
-        threshold = best_model_config[1]
-        model = best_model_config[0][1](threshold[1],threshold[2])
-        model_name = best_model_config[0][0]
-        test_metrics = evaluate_detection(model, using_joint_classes, best_model_config[2], test_dataset, test_group_windows, p_bar, [best_model_config[2]], -1)
-        test_trial_count = len(test_metrics["Behaviour"])
-        test_pointing_trials = np.array(test_metrics["Is Pointing"]).sum()
-        processed_evaluation = process_evaluation(test_metrics, f"{model_name} ({threshold[2]}) with {threshold[0]} - HOLD ONLY", test_trial_count, test_pointing_trials)
-
-        json.dump(processed_evaluation | {"Model": model_name, "Threshold": threshold[1], "Concurrent Pointing Resolution Strategy": threshold[2]}, join(checkpoint_dir, "OptimalModelConfigTestMetrics.json"))
+    return best_model_config
 
 def test_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers=6, precomputed=None):
-    def process_threshold(grouped_trial_windows, dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, p_bar, fold_idx, queue:Queue):
+    def process_threshold(grouped_trial_windows, dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, use_precomputed, p_bar, fold_idx, queue:Queue):
         try:
             model = model_builder(threshold, dual_pointing_resulution_strategy)
-            evaluation = evaluate_detection(model, using_joint_classes, pointing_class, dataset, grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx)
+            evaluation = evaluate_detection(model, using_joint_classes, pointing_class, dataset, grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx, use_precomputed)
             model.free()
             queue.put((fold_idx, evaluation))
         except Exception as e:
@@ -2212,7 +2174,7 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                 queue = Queue()
                 futures = []
                 for fold_idx, threshold in thresholds:
-                    f = executor.submit(process_threshold, grouped_trials, dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, dual_pointing_resulution_strategy, p_bar, fold_idx, queue)
+                    f = executor.submit(process_threshold, grouped_trials, dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, dual_pointing_resulution_strategy, precomputed is not None, p_bar, fold_idx, queue)
                     futures.append(f)
 
                 for future in as_completed(futures):
@@ -2237,7 +2199,7 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                             #     best_model_score = handed_trial_accuracy_mean
                         
                         if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
-                            best_model_config = ((model_name, model_builder), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
+                            best_model_config = ((model_name, model_builder, model_params, models[0].nan_strategy), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
                             best_model_score = handed_trial_accuracy_mean
                         p_bar.advance(threshold_task)
                     # p_bar.advance(multipoint)                
@@ -2317,7 +2279,7 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
 
 def precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, workers):
     def save_precomputed_data(model_output:pd.DataFrame, trial_key, output_path, p_bar, spc_task):
-        model_output.to_csv(join(output_path, f"{trial_key}_PC.csv"))
+        model_output.to_csv(join(output_path, f"{trial_key}_PC.csv"), float_format='%.8g')
         p_bar.advance(spc_task)
 
     train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
@@ -2325,7 +2287,7 @@ def precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_
         lambda a: a[PointingDatasetBuilder.DATASET_ID],
         lambda a: a[PointingDatasetBuilder.PARTICIPANT]
     )
-    models, model_params, dataset, input_features, model_class_sizes, pointing_class, using_joint_classes = load_model_and_dataset(checkpoint_dir, validate_trials | test_trials, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, None)
+    models, model_params, dataset, input_features, model_class_sizes, pointing_class, using_joint_classes = load_model_and_dataset(checkpoint_dir, validate_trials | test_trials, model_path, architecture, expected_trial_length, input_features, output_features, model_args, -1, None)
 
     precomputed_trials = {}
     model = FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, pointing_class)
@@ -2337,12 +2299,36 @@ def precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_
         spc_task = p_bar.add_task("Saving precomputed output", total=len(grouped_trials))
         for k in grouped_trials.keys():
             annotations, windows = grouped_trials[k]
+            hand                      = annotations[PointingDatasetBuilder.POINTING_HAND]
+            behaviour                 = annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
+            is_pointing_gesture       = behaviour in PointingDatasetBuilder.POINTING_BEHAVIOURS
+            is_left_pointing_gesture  = is_pointing_gesture and (hand == "LEFT")
+            is_right_pointing_gesture = is_pointing_gesture and (hand == "RIGHT")
             window_output = []
             p_bar.reset(wpc_task, total=len(windows), description=f"Precomputing model output for: {k}")
             for window_start_frame, window_end_frame, window_idx in windows:
                 model_in, ground_truth, _length, _annotations = dataset[window_idx]
+                prediction_length = ground_truth.shape[0]
                 left_pointing_event, right_pointing_event = model.detect_pointing(model_in)
-                raw_model_output = np.concat((left_pointing_event.raw_labels, right_pointing_event.raw_labels), axis=1)
+                gt_left = np.zeros(prediction_length)
+                gt_right = np.zeros(prediction_length)
+                # prediction_start_frame = window_end_frame-prediction_length
+                if ground_truth.ndim == 1 or ground_truth.shape[1] == 1:
+                    if using_joint_classes:
+                        if ground_truth.ndim > 1:
+                            ground_truth = ground_truth.ravel()
+                        gt_left[ground_truth[:]<=pointing_class] = ground_truth[(ground_truth[:]<=pointing_class)]
+                        # gt_right[ground_truth[:]==0] = ground_truth[ground_truth[:]==0, 0]
+                        gt_right[ground_truth[:]>pointing_class] = ground_truth[(ground_truth[:]>pointing_class)]-pointing_class
+                    else:
+                        if is_left_pointing_gesture and not model.one_handed:
+                            gt_left[:] = ground_truth[:, 0]
+                        if is_right_pointing_gesture:
+                            gt_right[:] = ground_truth[:, 0]
+                else:
+                    gt_left[:] = ground_truth[:, 0]
+                    gt_right[:] = ground_truth[:, 1]
+                raw_model_output = np.concat((left_pointing_event.raw_labels, right_pointing_event.raw_labels, gt_left, gt_right), axis=1)
                 window_output.append(raw_model_output)
                 p_bar.advance(wpc_task)
 
@@ -2352,7 +2338,7 @@ def precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_
                 [range(len(window_output)), range(window_output[0].shape[0])],
                 names=["window", "frame"]
             )
-            df = pd.DataFrame(stacked, index=multi_index, columns=["LN","LS","LH","RN","RS","RH"])
+            df = pd.DataFrame(stacked, index=multi_index, columns=["LN","LS","LH","RN","RS","RH","LGT","RGT"])
             precomputed_trials[k] = df
             p_bar.advance(tpc_task)
             executor.submit(save_precomputed_data, df, k, precomputed_dir_path, p_bar, spc_task)
@@ -2385,9 +2371,37 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
         precomputed_trials = precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, workers)
     
     # lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots)
-    best_config = test_processing(trials, checkpoint_dir, model_path, "PRECOMPUTED" if precomputed_trials is not None else architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers, (precomputed_trials, precomputed_dir_path) if precomputed_trials is not None else None)
+    console.log(f"Evaluating best config on validation set - RELAXED")
+    ((model_name, model_builder, model_params, nan_strategy), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class) = test_processing(trials, checkpoint_dir, model_path, "PRECOMPUTED" if precomputed_trials is not None else architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers, (precomputed_trials, precomputed_dir_path) if precomputed_trials is not None else None)
 
-    # TODO: eval best config:
+    train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
+        trials, 0.3,
+        lambda a: a[PointingDatasetBuilder.DATASET_ID],
+        lambda a: a[PointingDatasetBuilder.PARTICIPANT]
+    )
+    output_feature_names = [x[0] for x in output_features]
+    dataset, _dataset_breakdown, _excluded_breakdown = load_dataset(test_trials, input_features, output_feature_names, expected_trial_length, model_params, nan_strategy)
+    grouped_trials = group_windows_by_trial(dataset)
+    
+    model = model_builder(threshold, dual_pointing_resulution_strategy)
+    console.log(f"Evaluating best config on test set - RELAXED")
+    using_joint_classes = output_feature_names[0] in ["HANDED_IS_POINTING_PHASE", "HANDED_POINTING_PHASE_NUMERIC"]
+    with Progress(console=console) as p_bar:
+        relaxed_evaluation = evaluate_detection(model, using_joint_classes, pointing_class, dataset, grouped_trials, p_bar, [pointing_class, pointing_class-1], -1, 0, use_precomputed)
+        trial_count = len(relaxed_evaluation["Behaviour"])
+        pointing_trials = np.array(relaxed_evaluation["Is Pointing"]).sum()
+        processed_relaxed_evaluation = process_evaluation(relaxed_evaluation, f"EVAL - {model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - Relaxed", trial_count, pointing_trials, threshold_label, log=False)
+        save_metrics((f"EVAL-{model_name}", "Relaxed", threshold_label, dual_pointing_resulution_strategy), processed_relaxed_evaluation, metrics_path, metrics_plots)
+        json.dump(processed_relaxed_evaluation | {"Model": model_name, "Threshold": threshold, "Concurrent Pointing Resolution Strategy": dual_pointing_resulution_strategy}, join(checkpoint_dir, "OptimalModelConfigTestMetrics-RELAXED.json"))
+
+    console.log(f"Evaluating best config on test set - STRICT")
+    with Progress(console=console) as p_bar:
+        strict_evaluation = evaluate_detection(model, using_joint_classes, pointing_class, dataset, grouped_trials, p_bar, [pointing_class], -1, 0, use_precomputed)
+        trial_count = len(strict_evaluation["Behaviour"])
+        pointing_trials = np.array(strict_evaluation["Is Pointing"]).sum()
+        processed_strict_evaluation = process_evaluation(strict_evaluation, f"EVAL - {model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - Strict", trial_count, pointing_trials, threshold_label, log=False)
+        save_metrics((f"EVAL-{model_name}", "Strict", threshold_label, dual_pointing_resulution_strategy), processed_strict_evaluation, metrics_path, metrics_plots)
+        json.dump(processed_strict_evaluation | {"Model": model_name, "Threshold": threshold, "Concurrent Pointing Resolution Strategy": dual_pointing_resulution_strategy}, join(checkpoint_dir, "OptimalModelConfigTestMetrics-STRICT.json"))
 
 if __name__ == '__main__':
     checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers, use_precomputed = process_args()
