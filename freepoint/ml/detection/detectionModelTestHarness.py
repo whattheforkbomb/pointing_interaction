@@ -107,24 +107,29 @@ class HMMWrapper(DetectionModel):
 
 # If we have already precomputed model output, we can mock the model wrapper, as long as we can call 
 class MockWrapper(DetectionModel):
-    '''
-        @argument indices: Which indices from the model output should be used (dependent on the hand)
-    '''
-    def __init__(self, precomputed_output_dir, indices:list[int]):
-        self.model = precomputed_output_dir
-        self.grouped_trial_windows = {}
+    @staticmethod
+    def load_precomputed_model_output(precomputed_output_dir:str|Path):
+        grouped_trial_windows = {}
         if isdir(precomputed_output_dir):
             precomputed_trial_data = listdir(precomputed_output_dir)
             for f in precomputed_trial_data:
                 trial = pd.read_csv(f, index_col=[0,1])
                 trial_windows = trial.index.levels[0].tolist()
-                trial_key = f[:-4]
-                self.grouped_trial_windows[trial_key] = [
+                trial_key = f.removesuffix("_PC.csv")
+                grouped_trial_windows[trial_key] = [
                     trial.loc[i].values for i in trial_windows
                 ]
+        return grouped_trial_windows
+
+    '''
+        @argument indices: Which indices from the model output should be used (dependent on the hand)
+    '''
+    def __init__(self, grouped_trial_windows, precomputed_output_dir:str|Path, is_left:bool):
+        self.model = precomputed_output_dir
+        self.grouped_trial_windows = grouped_trial_windows
         self.mocked_response = None
         self.mocking_error = None
-        self.indices = indices
+        self.indices = [0,1,2] if is_left else [3,4,5]
 
     def prepare_mock(self, trial_key:str, window_idx:int):
         if trial_key not in self.grouped_trial_windows:
@@ -142,6 +147,10 @@ class MockWrapper(DetectionModel):
 
     def make_prediction(self, window):
         return self.mocked_response[:, self.indices]
+    
+    @staticmethod
+    def nan_strategy(input_features, output_features, gap_fill_log_file, expected_trial_length):
+        return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
 
 class NetworkWrapper(DetectionModel):
     def __init__(self, model: LSTMPointingRecognition | GraphPointingRecognition | TCNPointingRecognition, model_params, model_path, device='cuda:0'):
@@ -592,7 +601,7 @@ class FreePointDetection():
         if self.pool is not None and self.internal_pool:
             self.pool.shutdown()
 
-    def __init__(self, detection_models:list[Callable[[],DetectionModel]], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, pointing_class:int, one_handed=False, two_hand_strategy:str=OMIT, pool:ThreadPoolExecutor|None=None):
+    def __init__(self, detection_models:list[Callable[[],DetectionModel]], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, pointing_class:int, one_handed=False, two_hand_strategy:str|None=None, pool:ThreadPoolExecutor|None=None):
         self.two_hand_strategy = two_hand_strategy
         self.internal_pool = False
         if len(detection_models) > 1 and not one_handed:
@@ -702,7 +711,7 @@ class FreePointDetection():
                         else:
                             left_pointing.pointing_event = None
 
-                    case _: # OMIT
+                    case self.OMIT: # OMIT
                         # Find the next valid event
                         next_lefts = None
                         next_rights = None
@@ -733,6 +742,9 @@ class FreePointDetection():
                                     left_pointing.pointing_event = None
                                     right_pointing.pointing_event = r
                                 break
+                    case _:
+                        # Do nothing
+                        pass
                         
         return left_pointing, right_pointing
 
@@ -765,6 +777,7 @@ def process_args():
     parser.add_argument("checkpoint", type=Path, nargs="?",   help="REQUIRED | Path to checkpoint of model to run. Model type will be inferred from the checkpoint.", default=None)
     parser.add_argument("--local_path_override", type=Path, nargs="?",   help="If running locally (not on hex), provide a path to replace '/app/data'", default=None)
     parser.add_argument("--workers", type=int, nargs="?",   help="How many configs to evaluate simultaneously. Default=6", default=6)
+    parser.add_argument("--precomputed", help="Should this be evaluated against precomputed model output?", default=False, action='store_const', const=True)
     parser.add_argument("--trial_limit", type=int, nargs="?",   help="FOR TESTING | Limit the number of trials to load, to speed-up getting to model testing.", default=-1)
     args = parser.parse_args()
 
@@ -824,7 +837,7 @@ def process_args():
 
     expected_trial_length = 450
 
-    return checkpoint_dir, checkpoint_path, architecture, expected_trial_length, input_feature_lists, output_features, model_args, -1 if args.trial_limit < 0 else args.trial_limit/100., args.workers
+    return checkpoint_dir, checkpoint_path, architecture, expected_trial_length, input_feature_lists, output_features, model_args, -1 if args.trial_limit < 0 else args.trial_limit/100., args.workers, args.precomputed
 
 def load_dataset(trials, input_features, output_features, expected_trial_length, model_params, nan_strategy):
     # right_handed_data = lambda _, trial_annotations: trial_annotations[PointingDatasetBuilder.POINTING_HAND] == "RIGHT"
@@ -871,6 +884,18 @@ def load_hmm(model_path, checkpoint_dir, output_class_sizes): # hidden markov mo
 def load_adt(model_path, hyper_params, args): # adaboosted decision tree
     pass
 
+def load_mock(model_name, checkpoint_dir, output_class_sizes, precomputed):
+    output_channels = reduce(lambda x, y: x + y, output_class_sizes)
+    model_params_path = join(checkpoint_dir, "hyperparams.json")
+    model_params = {}
+    if isfile(model_params_path):
+        with open(model_params_path, 'r') as model_params_file:
+            model_params = json.load(model_params_file)
+    model_params = model_params | {"output_channels": output_channels}
+    model = MockWrapper(precomputed[0], precomputed[1], "Left" in model_name)
+
+    return model, model_params, MockWrapper.nan_strategy
+
 # Neural networks
 def load_nn(model_path, checkpoint_dir, architecture, output_class_sizes): # Long-Short Term Memory
     output_channels = reduce(lambda x, y: x + y, output_class_sizes)
@@ -893,7 +918,7 @@ def load_nn(model_path, checkpoint_dir, architecture, output_class_sizes): # Lon
     model = lambda model=model, model_params=model_params, model_path=model_path: NetworkWrapper(model, model_params, model_path)
     return model, model_params, nan_strat
 
-def load_model_and_dataset(checkpoint_dir, trials, model_path, architecture, expected_trial_length, input_features, output_features, args, trial_limit):
+def load_model_and_dataset(checkpoint_dir, trials, model_path, architecture, expected_trial_length, input_features, output_features, args, trial_limit, precomputed):
     '''
         Load the model from the provided checkpoint path
     '''
@@ -921,6 +946,8 @@ def load_model_and_dataset(checkpoint_dir, trials, model_path, architecture, exp
                 model, model_params, nan_strat = load_hmm(model_path, checkpoint_dir, output_class_sizes)
             case "ADT":
                 model, model_params, nan_strat = load_adt()
+            case "PRECOMPUTED":
+                model, model_params, nan_strat = load_mock(model_name, checkpoint_dir, output_class_sizes, precomputed)
         models.append(model)
         if nan_strategy is None:
             nan_strategy = nan_strat
@@ -993,7 +1020,7 @@ def evaluate_detection(
         if on_hand.pointing_event is not None:
             trial_frame = window_start + (on_hand.pointing_event*5)
             # Pointing is detected
-            if (accepted_pointing_frames[on_hand.pointing_event] and (trial_frame >= hold_frames[0]-distance)) or (actual_pointing_frames[on_hand.pointing_event] and (hold_frames[0] <= trial_frame <= hold_frames[1])):
+            if (accepted_pointing_frames[on_hand.pointing_event] and (distance<0 or trial_frame >= hold_frames[0]-distance)) or (actual_pointing_frames[on_hand.pointing_event] and (hold_frames[0] <= trial_frame <= hold_frames[1])):
                 any_hit = True
                 latency_succeeded.append(trial_frame-hold_frames[0])
                 if not false_positives_i:
@@ -1331,8 +1358,20 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     false_negatives = np.array(evaluation_results["False Negatives"]).sum()
     fnr = (false_negatives/pointing_trial_count)*100
     accuracy = ((true_positives_ii + true_negatives) / trial_count)*100
+
+    precision_i = true_positives_ii / (true_positives_ii + false_positives_iii)
+    precision_ii = true_positives_ii / (true_positives_ii + false_positives_iii + false_positives_i)
+    recall = true_positives_ii / (true_positives_ii + false_negatives)
+    f1_i = 2*((precision_i*recall)/(precision_i+recall))
+    f1_ii = 2*((precision_ii*recall)/(precision_ii+recall))
+
     if log:
         metrics_table.add_row("Accuracy", f"{accuracy:.2f}%", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
+        metrics_table.add_row("Recall", f"{recall*100:.2f}%", "Ratio of true positive predictions to positive trials")
+        metrics_table.add_row("Precision (II)", f"{precision_ii*100:.2f}%", "Ratio of true positive predictions to total positive predictions (including early detections)")
+        metrics_table.add_row("F1 (II)", f"{f1_ii*100:.2f}%", "Harmonic mean of precision (ii) and recall")
+        metrics_table.add_row("Precision (I)", f"{precision_i*100:.2f}%", "Ratio of true positive predictions to total positive predictions (omitting early detections)")
+        metrics_table.add_row("F1 (I)", f"{f1_i*100:.2f}%", "Harmonic mean of precision (i) and recall")
         metrics_table.add_row("True Positives (II)", f"{true_positives_ii} ({tpr_ii:.2f}%)", "Pointing event/s correctly detected on the pointing hand only")
         metrics_table.add_row("False Positives (II)", f"{false_positives_ii} ({fpr_ii:.2f}%)", "Pointing event/s detected early/late or on the wrong hand")
         metrics_table.add_row("False Negatives", f"{false_negatives} ({fnr:.2f}%)", "Pointing event/s not detected during pointing gestures\n")
@@ -1341,6 +1380,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         metrics_table.add_row("False Positives", f"{false_positives} ({fpr:.2f}%)", "Pointing event/s detected when pointing was not occurring")
         metrics_table.add_row("True Positives (I)", f"{true_positives_i} ({tpr_i:.2f}%)", "Pointing event/s correctly detected on the pointing hand")
         metrics_table.add_row("False Positives (I)", f"{false_positives_i} ({fpr_i:.2f}%)", "Pointing event/s detected early/late on the pointing hand")
+
 
     # Frame-Level
     if log:
@@ -1425,6 +1465,11 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "Any Hit Count": any_hit,
         # one handed
         "Accuracy": accuracy,
+        "Recall": recall,
+        "Precision (II)": precision_ii,
+        "Precision (I)": precision_i,
+        "F1 (II)": f1_ii,
+        "F1 (I)": f1_i,
         "True Positive Rate (I)": tpr_i,
         "True Positive Rate (II)": tpr_ii,
         "False Positive Rate": fpr,
@@ -1463,6 +1508,16 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     # Accuracy Metrics
     trial_accuracy_mean = metrics['Accuracy'].mean()
     trial_accuracy_std = metrics['Accuracy'].std()
+    trial_recall_mean = metrics["Recall"].mean()
+    trial_recall_std = metrics["Recall"].std()
+    trial_precisionii_mean = metrics["Precision (II)"].mean()
+    trial_precisionii_std = metrics["Precision (II)"].std()
+    trial_precisioni_mean = metrics["Precision (I)"].mean()
+    trial_precisioni_std = metrics["Precision (I)"].std()
+    trial_f1ii_mean = metrics["F1 (II)"].mean()
+    trial_f1ii_std = metrics["F1 (II)"].std()
+    trial_f1i_mean = metrics["F1 (I)"].mean()
+    trial_f1i_std = metrics["F1 (I)"].std()
     trial_tpi_mean = metrics['True Positive Rate (I)'].mean()
     trial_tpi_std = metrics['True Positive Rate (I)'].std()
     trial_tpii_mean = metrics['True Positive Rate (II)'].mean()
@@ -1484,7 +1539,12 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
     metrics_table.add_section()
     metrics_table.add_row("Accuracy Metrics", "", "Trial Level Accuracy")
     metrics_table.add_row("Accuracy", f"{trial_accuracy_mean:.2f}% ({trial_accuracy_std:.2f})", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
-    metrics_table.add_row("True Positives (II)", f"{trial_tpii_mean:.2f}% ({trial_tpii_std:.2f})", "Pointing event/s correctly detected on the pointing hand ONLY")
+    metrics_table.add_row("Recall", f"{trial_recall_mean:.2f} ({trial_recall_std:.2f})", "Ratio of true positive predictions to positive trials")
+    metrics_table.add_row("Precision (II)", f"{trial_precisionii_mean:.2f} ({trial_precisionii_std:.2f})", "Ratio of true positive predictions to total positive predictions (including early detections)")
+    metrics_table.add_row("F1 (II)", f"{trial_f1ii_mean:.2f} ({trial_f1ii_std:.2f})", "Harmonic mean of precision (ii) and recall")
+    metrics_table.add_row("Precision (I)", f"{trial_precisioni_mean:.2f} ({trial_precisioni_std:.2f})", "Ratio of true positive predictions to total positive predictions (omitting early detections)")
+    metrics_table.add_row("F1 (I)", f"{trial_f1i_mean:.2f} ({trial_f1i_std:.2f})", "Harmonic mean of precision (i) and recall")
+    metrics_table.add_row("True Positives (II)", f"{trial_tpii_mean:.2f} ({trial_tpii_std:.2f})", "Pointing event/s correctly detected on the pointing hand ONLY")
     metrics_table.add_row("False Positives (II)", f"{trial_fpii_mean:.2f}% ({trial_fpii_std:.2f})", "Pointing event/s detected early/late or on the wrong hand")
     metrics_table.add_row("False Negatives", f"{trial_fn_mean:.2f}% ({trial_fn_std:.2f})", "Pointing event/s not detected during pointing gestures\n")
     metrics_table.add_row("False Positives (III)", f"{trial_fpiii_mean:.2f}% ({trial_fpiii_std:.2f})", "Pointing event/s detected during non-pointing gestures")
@@ -1692,6 +1752,11 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
 
     # Accuracy Metrics
     trial_accuracy_mean = metrics['Accuracy']
+    trial_recall_mean = metrics["Recall"]
+    trial_precisionii_mean = metrics["Precision (II)"]
+    trial_precisioni_mean = metrics["Precision (I)"]
+    trial_f1ii_mean = metrics["F1 (II)"]
+    trial_f1i_mean = metrics["F1 (I)"]
     trial_tpi_mean = metrics['True Positive Rate (I)']
     trial_tpii_mean = metrics['True Positive Rate (II)']
     trial_tn_mean = metrics['True Negative Rate']
@@ -1700,11 +1765,20 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     trial_fpii_mean = metrics['False Positive Rate (II)']
     trial_fpiii_mean = metrics['False Positive Rate (III)']
     trial_fn_mean = metrics['False Negative Rate']
-    metrics_csv.extend([any_hit_mean, trial_accuracy_mean, trial_tpi_mean,trial_tpii_mean, trial_tn_mean, trial_fp_mean, trial_fpi_mean, trial_fpii_mean, trial_fpiii_mean, trial_fn_mean])
+    metrics_csv.extend([
+        any_hit_mean, trial_accuracy_mean, 
+        trial_recall_mean, trial_precisioni_mean, trial_precisionii_mean, trial_f1i_mean, trial_f1ii_mean,
+        trial_tpi_mean, trial_tpii_mean, trial_tn_mean, trial_fp_mean, trial_fpi_mean, trial_fpii_mean, trial_fpiii_mean, trial_fn_mean
+    ])
 
     metrics_table.add_section()
     metrics_table.add_row("Accuracy Metrics", "", "Trial Level Accuracy")
     metrics_table.add_row("Accuracy", f"{trial_accuracy_mean:.2f}%", "Percentage of gestures for which pointing and non-pointing gestures were accurately detected")
+    metrics_table.add_row("Recall", f"{trial_recall_mean*100:.2f}%", "Ratio of true positive predictions to positive trials")
+    metrics_table.add_row("Precision (II)", f"{trial_precisionii_mean*100:.2f}%", "Ratio of true positive predictions to total positive predictions (including early detections)")
+    metrics_table.add_row("F1 (II)", f"{trial_f1ii_mean*100:.2f}%", "Harmonic mean of precision (ii) and recall")
+    metrics_table.add_row("Precision (I)", f"{trial_precisioni_mean*100:.2f}%", "Ratio of true positive predictions to total positive predictions (omitting early detections)")
+    metrics_table.add_row("F1 (I)", f"{trial_f1i_mean*100:.2f}%", "Harmonic mean of precision (i) and recall")
     metrics_table.add_row("True Positives (II)", f"{trial_tpii_mean:.2f}%", "Pointing event/s correctly detected on the pointing hand ONLY")
     metrics_table.add_row("False Positives (II)", f"{trial_fpii_mean:.2f}%", "Pointing event/s detected early/late or on the wrong hand")
     metrics_table.add_row("False Negatives", f"{trial_fn_mean:.2f}%", "Pointing event/s not detected during pointing gestures\n")
@@ -1980,7 +2054,7 @@ def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_
             if thresholds is None:
                 console.print(f"Skipping {model_name} as it is not applicable for the underlying model")
                 continue
-            for strictness_level, accepted_gt_pointing_labels in [strict_eval] if strict_evaluation_only else [relaxed_eval, strict_eval]:
+            for strictness_level, accepted_gt_pointing_labels in [strict_eval] if strict_evaluation_only else [relaxed_eval]:#, strict_eval]:
                 if len(accepted_gt_pointing_labels) > pointing_class:
                     console.print(f"Skipping {strictness_level} evaluation as there are no start phases in the ground truth")
                     continue
@@ -2084,7 +2158,7 @@ def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_
 
         json.dump(processed_evaluation | {"Model": model_name, "Threshold": threshold[1], "Concurrent Pointing Resolution Strategy": threshold[2]}, join(checkpoint_dir, "OptimalModelConfigTestMetrics.json"))
 
-def test_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers=6):
+def test_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers=6, precomputed=None):
     def process_threshold(grouped_trial_windows, dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, p_bar, fold_idx, queue:Queue):
         try:
             model = model_builder(threshold, dual_pointing_resulution_strategy)
@@ -2101,11 +2175,11 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
         lambda a: a[PointingDatasetBuilder.PARTICIPANT]
     )
     
-    models, model_params, dataset, input_features, model_class_sizes, pointing_class, using_joint_classes = load_model_and_dataset(checkpoint_dir, validate_trials, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit)
+    models, model_params, dataset, input_features, model_class_sizes, pointing_class, using_joint_classes = load_model_and_dataset(checkpoint_dir, validate_trials, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, precomputed)
 
     # grouped_trial_windows = group_windows_by_trial(lpocv_dataset)
     # 250ms / sample_rate = prediction frame distance
-    valid_early_distance = 250 // (10)
+    valid_early_distance = -1 # 250 // (10)
     
     console.log("Grouping Windows in LPO folds by trial key and resample idx")
     grouped_trials = group_windows_by_trial(dataset)
@@ -2177,25 +2251,25 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
             lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
                 (f"{i}-contiguous-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, False, None)) 
-                for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3]
+                for t in [0.5,0.55,0.6,0.65] for i in [3,5,7] for j in [1,3,5]
             ] if pointing_class > 1 else None, 
-            False
+            True
         ),
         (
-            "Require Contiguous Start/Hold Thresholded", 
+            "Require Contiguous StartOrHold Thresholded", 
             lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
                 (f"{i}-contiguous-startOrHoldThresholded-prior-to-hold_{t}-threshold", (t, i, 1, True, j)) 
-                for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [0.6,0.65,0.7,0.75,0.8]
+                for t in [0.5,0.55,0.6,0.65] for i in [3,5] for j in [0.6,0.65,0.7,0.75,0.8]
             ] if pointing_class > 1 else None, 
-            False
+            True
         ),
         (
-            "Require Contiguous Start/Hold", 
+            "Require Contiguous StartOrHold", 
             lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
                 (f"{i}-contiguous-startOrHold-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True, None)) 
-                for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3]
+                for t in [0.5,0.55,0.6,0.65] for i in [3,5,7] for j in [1,3,5]
             ] if pointing_class > 1 else None, 
             False
         ),
@@ -2204,16 +2278,16 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
             lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
                 (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, False))
-                for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3]
+                for t in [0.5,0.55,0.6,0.65] for i in [3,5] for j in [1,3,5]
             ] if pointing_class > 1 else None,
             False
         ),
         ( 
-            "Require Start/Hold With Hold Threshold", 
+            "Require StartOrHold With Hold Threshold", 
             lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
                 (f"{i}-startOrHold-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True))
-                for t in [0.6,0.65,0.7,0.75,0.8] for i in [3,5,7,10] for j in [1,3]
+                for t in [0.5,0.55,0.6,0.65] for i in [3,5] for j in [1,3,5]
             ] if pointing_class > 1 else None,
             False
         ),
@@ -2221,7 +2295,7 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
             "Require Min Hold", 
             lambda t, r: FreePointDetection(models, lambda: RequireMinimumHoldDuration(pointing_class, *t), input_features, model_class_sizes, pointing_class, two_hand_strategy=r), 
             [
-                (f"{i}-hold_threshold-{t}", (t, i, 1)) for t in [0.6,0.65,0.7,0.75,0.8] for i in range(1,4)
+                (f"{i}-hold_threshold-{t}", (t, i, 1)) for t in [0.5,0.55,0.6,0.65] for i in range(1,4)
             ] if pointing_class > 1 else None, 
             False
         ), 
@@ -2241,27 +2315,84 @@ def get_model_configs(models, input_features, model_class_sizes,pointing_class):
     ]
     return model_configurations
 
-def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers):
+def precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, workers):
+    def save_precomputed_data(model_output:pd.DataFrame, trial_key, output_path, p_bar, spc_task):
+        model_output.to_csv(join(output_path, f"{trial_key}_PC.csv"))
+        p_bar.advance(spc_task)
+
+    train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
+        trials, 0.3,
+        lambda a: a[PointingDatasetBuilder.DATASET_ID],
+        lambda a: a[PointingDatasetBuilder.PARTICIPANT]
+    )
+    models, model_params, dataset, input_features, model_class_sizes, pointing_class, using_joint_classes = load_model_and_dataset(checkpoint_dir, validate_trials | test_trials, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, None)
+
+    precomputed_trials = {}
+    model = FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, pointing_class)
+
+    with Progress(console=console) as p_bar, ThreadPoolExecutor(max_workers=workers) as executor:
+        grouped_trials = group_windows_by_trial(dataset)
+        tpc_task = p_bar.add_task("Precomputing model output", total=len(grouped_trials))
+        wpc_task = p_bar.add_task("...", total=None)
+        spc_task = p_bar.add_task("Saving precomputed output", total=len(grouped_trials))
+        for k in grouped_trials.keys():
+            annotations, windows = grouped_trials[k]
+            window_output = []
+            p_bar.reset(wpc_task, total=len(windows), description=f"Precomputing model output for: {k}")
+            for window_start_frame, window_end_frame, window_idx in windows:
+                model_in, ground_truth, _length, _annotations = dataset[window_idx]
+                left_pointing_event, right_pointing_event = model.detect_pointing(model_in)
+                raw_model_output = np.concat((left_pointing_event.raw_labels, right_pointing_event.raw_labels), axis=1)
+                window_output.append(raw_model_output)
+                p_bar.advance(wpc_task)
+
+            stacked = np.vstack(window_output)
+
+            multi_index = pd.MultiIndex.from_product(
+                [range(len(window_output)), range(window_output[0].shape[0])],
+                names=["window", "frame"]
+            )
+            df = pd.DataFrame(stacked, index=multi_index, columns=["LN","LS","LH","RN","RS","RH"])
+            precomputed_trials[k] = df
+            p_bar.advance(tpc_task)
+            executor.submit(save_precomputed_data, df, k, precomputed_dir_path, p_bar, spc_task)
+
+    return precomputed_trials
+
+def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers, use_precomputed):
     trials = PointingDatasetBuilder.__fetchtrials__(model_args.training_data_dir, limit=trial_limit) #, restrictions = right_handed_data if one_handed else None)
     
-    
-
     metrics_path = join(checkpoint_dir, "ModelConfigMetrics-LPOCV.csv")
     metrics_plots = join(checkpoint_dir, "ModelConfigMetrics-LPOCV-plots")
     if not isdir(metrics_plots):
         mkdir(metrics_plots)
     with open(metrics_path, 'w') as metrics_file:
-        metrics_file.write("Config Name,Strictness,Threshold,Dual Pointing Event Resolution Strategy,Any Hit,Accuracy,True Positive Rate (I),True Positive Rate (II),True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Positive Rate (III),False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Early Latency (Mean),Early Latency (Std.Dev.),Valid Latency (Mean),Valid Latency (Std.Dev.),Late Latency (Mean),Late Latency (Std.Dev.),Pre Non-Pointing Latency (Mean),Pre Non-Pointing Latency (Std.Dev.),Within Non-Pointing Latency (Mean),Within Non-Pointing Latency (Std.Dev.),Post Non-Pointing Latency (Mean),Post Non-Pointing Latency (Std.Dev.)\n")
+        metrics_file.write("Config Name,Strictness,Threshold,Dual Pointing Event Resolution Strategy,Any Hit,Accuracy,True Positive Rate (I),True Positive Rate (II),True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Positive Rate (III),False Negative Rate,Recall,Precision (I),Precision (II),F1 (I),F1 (II),Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Early Latency (Mean),Early Latency (Std.Dev.),Valid Latency (Mean),Valid Latency (Std.Dev.),Late Latency (Mean),Late Latency (Std.Dev.),Pre Non-Pointing Latency (Mean),Pre Non-Pointing Latency (Std.Dev.),Within Non-Pointing Latency (Mean),Within Non-Pointing Latency (Std.Dev.),Post Non-Pointing Latency (Mean),Post Non-Pointing Latency (Std.Dev.)\n")
+
+    precomputed_trials = None
+    precomputed_dir_path = join(checkpoint_dir, "precomputed_model_output")
+    if use_precomputed:
+        if isdir(precomputed_dir_path):
+            if len(listdir(precomputed_dir_path)) > 0:
+                precomputed_trials = MockWrapper.load_precomputed_model_output(precomputed_dir_path)
+            else:
+                console.log(f"Unable to find any precomputed files in the given directory: {precomputed_dir_path}")
+        else:
+            console.log(f"Unable to find the given directory for precomputed files: {precomputed_dir_path}")
+            mkdir(precomputed_dir_path)
+    
+    if use_precomputed and precomputed_trials is None:
+        precomputed_trials = precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, workers)
     
     # lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots)
-    best_config = test_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers)
+    best_config = test_processing(trials, checkpoint_dir, model_path, "PRECOMPUTED" if precomputed_trials is not None else architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers, (precomputed_trials, precomputed_dir_path) if precomputed_trials is not None else None)
 
     # TODO: eval best config:
 
 if __name__ == '__main__':
-    checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers = process_args()
+    checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers, use_precomputed = process_args()
     try:
-        main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers)
+        main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers, use_precomputed)
     except Exception as pkmn_ex:
         trace_file = join(checkpoint_dir, "test_err.log")
         print(f"Unexpected error encountered. Writing trace to: {trace_file}")
