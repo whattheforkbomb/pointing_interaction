@@ -128,7 +128,8 @@ class MockWrapper(DetectionModel):
     '''
         @argument indices: Which indices from the model output should be used (dependent on the hand)
     '''
-    def __init__(self, grouped_trial_windows, precomputed_output_dir:str|Path, is_left:bool):
+    def __init__(self, grouped_trial_windows, precomputed_output_dir:Path, is_left:bool, model_params):
+        super().__init__(precomputed_output_dir.stem, model_params.get("window_size", 1), model_params.get("predicted_frames", 1))
         self.model = precomputed_output_dir
         self.grouped_trial_windows = grouped_trial_windows
         self.mocked_response = None
@@ -847,7 +848,7 @@ def load_mock(model_name, checkpoint_dir, output_class_sizes, precomputed):
         with open(model_params_path, 'r') as model_params_file:
             model_params = json.load(model_params_file)
     model_params = model_params | {"output_channels": output_channels}
-    model = lambda trials=precomputed[0], precomp_dir=precomputed[1], model_name=model_name: MockWrapper(trials, precomp_dir, "Left" in model_name)
+    model = lambda trials=precomputed[0], precomp_dir=precomputed[1], model_name=model_name, model_params=model_params: MockWrapper(trials, precomp_dir, "Left" in model_name, model_params)
 
     return model, model_params, MockWrapper.nan_strategy
 
