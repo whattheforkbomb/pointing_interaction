@@ -1999,7 +1999,7 @@ def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_
     strict_eval = ("Strict (HOLD only)", [pointing_class]) 
     relaxed_eval = ("Relaxed (START & HOLD)", [pointing_class, pointing_class-1])
 
-    model_configurations = get_model_configs(models, input_features, model_class_sizes, pointing_class)
+    model_configurations = get_model_configs(models, input_features, model_class_sizes, pointing_class, 1 if model_args.resample is None else model_args.resample)
     with Progress(console=console) as p_bar, ThreadPoolExecutor(max_workers=6) as executor:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
         threshold_task = p_bar.add_task("Evaluating current model configuration against thresholds", total=None)
@@ -2107,7 +2107,7 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
     strict_eval = ("Strict (HOLD only)", [pointing_class]) 
     relaxed_eval = ("Relaxed (START & HOLD)", [pointing_class, pointing_class-1])
 
-    model_configurations = get_model_configs(models, input_features, model_class_sizes, pointing_class)
+    model_configurations = get_model_configs(models, input_features, model_class_sizes, pointing_class, 1 if model_args.resample is None else model_args.resample)
     with Progress(console=console) as p_bar, ThreadPoolExecutor(max_workers=workers) as executor:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
         threshold_task = p_bar.add_task("Evaluating current model configuration against thresholds", total=None)
@@ -2248,7 +2248,7 @@ def precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_
     models, model_params, dataset, input_features, model_class_sizes, pointing_class, using_joint_classes = load_model_and_dataset(checkpoint_dir, validate_trials | test_trials, model_path, architecture, expected_trial_length, input_features, output_features, model_args, -1, None)
 
     precomputed_trials = {}
-    model = FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, pointing_class)
+    model = FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, pointing_class, 1 if model_args.resample is None else model_args.resample)
 
     with Progress(console=console) as p_bar, ThreadPoolExecutor(max_workers=workers) as executor:
         grouped_trials = group_windows_by_trial(dataset)
