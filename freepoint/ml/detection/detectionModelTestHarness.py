@@ -142,8 +142,8 @@ class MockWrapper(DetectionModel):
             self.mocking_error = f"Unable to locate precomputed {self.model} data for {trial_key}"
             return 
         
-        windows = self.grouped_trial_windows.get[trial_key]
-        if len(windows) >= window_idx:
+        windows = self.grouped_trial_windows[trial_key]
+        if len(windows) <= window_idx:
             self.mocked_response = None
             self.mocking_error = f"Unable to locate precomputed {self.model} data for window {window_idx} in {trial_key}"
             return
@@ -2323,11 +2323,11 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
         metrics_file.write("Config Name,Strictness,Threshold,Dual Pointing Event Resolution Strategy,Any Hit,Accuracy,True Positive Rate (I),True Positive Rate (II),True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Positive Rate (III),False Negative Rate,Recall,Precision (I),Precision (II),F1 (I),F1 (II),Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Early Latency (Mean),Early Latency (Std.Dev.),Valid Latency (Mean),Valid Latency (Std.Dev.),Late Latency (Mean),Late Latency (Std.Dev.),Pre Non-Pointing Latency (Mean),Pre Non-Pointing Latency (Std.Dev.),Within Non-Pointing Latency (Mean),Within Non-Pointing Latency (Std.Dev.),Post Non-Pointing Latency (Mean),Post Non-Pointing Latency (Std.Dev.)\n")
 
     precomputed_trials = None
-    precomputed_dir_path = join(checkpoint_dir, "precomputed_model_output")
+    precomputed_dir_path = Path(join(checkpoint_dir, "precomputed_model_output"))
     if use_precomputed:
         if isdir(precomputed_dir_path):
             if len(listdir(precomputed_dir_path)) > 0:
-                with Progress(transient=True) as p_bar:
+                with Progress(transient=True, console=console) as p_bar:
                     pcd_task = p_bar.add_task(f"Loading precomputed model output validate and test trials: {precomputed_dir_path}", total=None)
                     precomputed_trials = MockWrapper.load_precomputed_model_output(precomputed_dir_path, (p_bar, pcd_task))
             else:
