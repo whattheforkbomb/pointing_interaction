@@ -31,8 +31,8 @@
 from argparse import ArgumentParser
 from pathlib import Path
 import traceback
-from os.path import isfile, isdir, join, dirname
-from os import listdir, environ, getcwd, makedirs
+from os.path import isfile, isdir, join
+from os import listdir, getcwd, makedirs
 import re
 import warnings
 
@@ -44,10 +44,6 @@ from queue import Queue
 import numpy as np
 import pandas as pd
 import json
-
-# Util
-import datetime as dt
-from itertools import groupby
 
 # Logging
 from rich.table import Table
@@ -69,6 +65,13 @@ conditions = [
     ("CASUAL", "FOCUSED"),
     ("CASUAL", "DISTRACTED")
 ]
+TARGET_NAMES = {
+    0: ("TOP", "LEFTMOST"),
+    1: ("MIDDLE", "LEFT"),
+    2: ("BOTTOM", "CENTRE"),
+    3: (None, "RIGHT"),
+    4: (None, "RIGHTMOST"),
+}
 data_dir = None
 output_dir = None
 metadata_path = None
@@ -498,13 +501,6 @@ class TrialAugmenter():
     def save_augmented_trial(self, augmented_trial, trial_metadata):
         augmented_dir = join(self.output_dir, AUGMENTED_TRIAL_DIR)
 
-        if not isdir(augmented_dir):
-            try:
-                makedirs(augmented_dir)
-            except Exception as ex:
-                console.print_exception()
-                return False
-
         augmented_trial_path = join(
             augmented_dir,
             trial_metadata.augmented_fname
@@ -537,7 +533,7 @@ class TrialAugmenter():
                 
                 # skip if no need to reprocess
                 if augmented_trial is not None and self.force_augmentation is None:
-                    processed_trials[pt_key] = (augmented_path, t_meta.trial_annotations.copy | {"Total Frames": augmented_trial.shape[0]}, [])
+                    processed_trials[pt_key] = (augmented_path, t_meta.trial_annotations.copy() | {"Total Frames": augmented_trial.shape[0]}, [])
                 
                 if augmented_trial is None:
                     augmented_trial = trial.copy(deep=True)
@@ -758,8 +754,8 @@ class TrialAugmenter():
                         normalised_point[:, 0] = 0 - normalised_point[:, 0]
                     features.append(pd.DataFrame(normalised_point, index=augmented_trial.index.copy(), columns=[f"{normalised_label} {axis}" for axis in output_labels]))
                 else:
-                    if metadata.is_pointing or  pos_label != "ACTIVE_LED":
-                        print(f"Unable to locate {pos_label} in trial data...")
+                    # if metadata.is_pointing or  pos_label != "ACTIVE_LED":
+                    #     print(f"Unable to locate {pos_label} in trial data...")
                     features.append(pd.DataFrame(np.zeros((augmented_trial.shape[0], 3)) + np.nan, index=augmented_trial.index.copy(), columns=[f"{normalised_label} {axis}" for axis in output_labels]))
                 if f"{normalised_label} X" in augmented_trial:
                     augmented_trial.drop([f"{normalised_label} {a}" for a in output_labels], axis=1, inplace=True)
@@ -1187,7 +1183,7 @@ class TrialAugmenter():
         
         if metadata.is_pointing and f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
             # get pointing region
-            pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+            pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_end[0]))
             pointing_frame = augmented_trial.loc[pointing_region]
             
             # get ray
@@ -1213,7 +1209,7 @@ class TrialAugmenter():
         
         if metadata.is_pointing and f"{ray_key} {ray_labels[0]}" not in augmented_trial or force_augmentation:
             # get pointing region
-            pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+            pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_end[0]))
             pointing_frame = augmented_trial.loc[pointing_region]
             
             # get ray
@@ -1231,7 +1227,7 @@ class TrialAugmenter():
     def optimal_hand_ray(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_HAND"
-        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_end[0]))
         pointing_frame = augmented_trial.loc[pointing_region]
         if pointing_frame.shape[0] < 0:
             # skip, as no HFRC, as no pointing
@@ -1257,7 +1253,7 @@ class TrialAugmenter():
     def optimal_finger_ray(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH"]
         ray_key = "OPTIMAL_FINGER"
-        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_end[0]))
         pointing_frame = augmented_trial.loc[pointing_region]
         if pointing_frame.shape[0] < 0 or not metadata.is_pointing:
             # skip, as no HFRC, as no pointing
@@ -1447,11 +1443,22 @@ class TrialAugmenter():
             # console.print(f"[red]{err}[/red]")
             return (augmented_trial, [err])
         
-        active_target = (metadata.target[0], metadata.target[1])
         if "ACTIVE" in trial_targets_json and (trial_targets_json["ACTIVE"] != metadata.active_target_str and trial_targets_json["ACTIVE"] != "99999"):
-            err = f"Trial metadata does not match target data ({trial_targets_json['ACTIVE']} != {metadata.active_target_str}): {metadata.participant} - {metadata.targets_fname}"
+            # err = f"Trial metadata does not match target data ({trial_targets_json['ACTIVE']} != {metadata.active_target_str}): {metadata.participant} - {metadata.targets_fname}"
             # console.print(f"[red]{err}[/red]")
-            return (augmented_trial, [err])
+            metadata.active_target_str = trial_targets_json["ACTIVE"] # e.g. (13)[0]
+            metadata.target[0] = int(metadata.active_target_str[1])
+            metadata.target[1] = int(metadata.active_target_str[2])
+            metadata.target[2] = f"{TARGET_NAMES[metadata.target[0]][0]} - {TARGET_NAMES[metadata.target[1]][1]}"
+            st = int(metadata.active_target_str[-2])
+            metadata.sub_target = [
+                st % 3,
+                st // 3,
+                st
+            ]
+        active_target = (metadata.target[0], metadata.target[1])
+
+            # return (augmented_trial, [err])
         
         target_dfs = [augmented_trial]
         for row in range(3):
@@ -1464,7 +1471,7 @@ class TrialAugmenter():
                     overrides = dict(target["OVERRIDES"])
                 fields = ["X", "Y", "Z", "ROLL", "PITCH", "YAW"]
                 vals = np.zeros((augmented_trial.shape[0], 6))
-                skip = True
+                # skip = True
                 for i, field in enumerate(fields):
                     augmented_field_name = f"{field_prefix}_CENTRE {field}"
                     if augmented_field_name not in augmented_trial or force_augmentation:
@@ -1474,27 +1481,27 @@ class TrialAugmenter():
                         if field == "YAW" and val < 0: 
                             val = 360+val
                         vals[:, i] = val
-                        skip = False
+                        # skip = False
                         if augmented_field_name in augmented_trial:
                             augmented_trial.drop(augmented_field_name, axis=1, inplace=True)
 
-                if not skip:
-                    target_df = pd.DataFrame(vals, index=augmented_trial.index.copy(), columns = [f"{field_prefix}_CENTRE {field}" for field in fields])
-                    target_dfs.append(target_df) 
-                    target_centre = target_df.loc[0, [f"{field_prefix}_CENTRE {f}" for f in fields]].tolist()
-                    corners = np.zeros((target_df.shape[0], 12))
-                    get_corners(corners, *target_centre)
-                    corner_cols = [f"{field_prefix}_{c} {f}" for c in ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"] for f in AXIS_LABELS]
-                    target_dfs.append(pd.DataFrame(corners, index = augmented_trial.index.copy(), columns = corner_cols))
-                    if corner_cols[0] in augmented_trial:
-                        augmented_trial.drop(corner_cols, axis=1, inplace=True)
+                # if not skip:
+                target_df = pd.DataFrame(vals, index=augmented_trial.index.copy(), columns = [f"{field_prefix}_CENTRE {field}" for field in fields])
+                target_dfs.append(target_df) 
+                target_centre = target_df.loc[0, [f"{field_prefix}_CENTRE {f}" for f in fields]].tolist()
+                corners = np.zeros((target_df.shape[0], 12))
+                get_corners(corners, *target_centre)
+                corner_cols = [f"{field_prefix}_{c} {f}" for c in ["TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"] for f in AXIS_LABELS]
+                target_dfs.append(pd.DataFrame(corners, index = augmented_trial.index.copy(), columns = corner_cols))
+                if corner_cols[0] in augmented_trial:
+                    augmented_trial.drop(corner_cols, axis=1, inplace=True)
 
-                    if active_target == (row, col):
-                        subtarget = np.zeros((augmented_trial.shape[0], 3))
-                        get_subtarget(subtarget, metadata.sub_target[-1], *target_centre)
-                        target_dfs.append(pd.DataFrame(subtarget, index = augmented_trial.index.copy(), columns = [f"ACTIVE_LED {a}" for a in AXIS_LABELS]))
-                        if f"ACTIVE_LED X" in augmented_trial:
-                            augmented_trial.drop([f"ACTIVE_LED {a}" for a in AXIS_LABELS], axis=1, inplace=True)
+                if active_target == (row, col):
+                    subtarget = np.zeros((augmented_trial.shape[0], 3))
+                    get_subtarget(subtarget, metadata.sub_target[-1], *target_centre)
+                    target_dfs.append(pd.DataFrame(subtarget, index = augmented_trial.index.copy(), columns = [f"ACTIVE_LED {a}" for a in AXIS_LABELS]))
+                    if f"ACTIVE_LED X" in augmented_trial:
+                        augmented_trial.drop([f"ACTIVE_LED {a}" for a in AXIS_LABELS], axis=1, inplace=True)
 
         return (pd.concat(target_dfs, axis=1), [])
 
@@ -1517,6 +1524,7 @@ meta_provided = args.meta is not None
 study_level_aggregation = args.aggregation
 
 data_dir = args.dir
+
 if args.output is not None:
     if isdir(args.output):
         output_dir = args.output
@@ -1525,6 +1533,18 @@ if args.output is not None:
 
 if output_dir is None:
     output_dir = join(data_dir, AUGMENTED_TRIAL_DIR)
+
+if isdir(data_dir):
+    if args.aggregation and TRIAL_RECORDINGS_DIR != data_dir.stem:
+        data_dir = join(data_dir, TRIAL_RECORDINGS_DIR)
+
+augmented_dir = join(output_dir, AUGMENTED_TRIAL_DIR)
+
+if not isdir(augmented_dir):
+    try:
+        makedirs(augmented_dir)
+    except Exception as ex:
+        console.print_exception()
 # dir_valid = False
 # dir_contains_participants = False
 # while not dir_contains_participants:
@@ -1694,9 +1714,9 @@ if __name__ == "__main__":
             for future in as_completed(futures):
                 while not completion_queue.empty():
                     trial_key, trial_annotations, message, errors = completion_queue.get()
-                    if trial_key is None:
+                    if trial_key is None or (errors is not None and len(errors) > 0):
                         console.print(f"[red]{message}[/red]\n{errors}")
-                    else:
+                    if trial_key is not None:
                         dataset_annotations[trial_key] = trial_annotations
                     idx += 1
                     if idx % 135 == 0:
