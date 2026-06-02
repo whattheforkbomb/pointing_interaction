@@ -133,22 +133,20 @@ class MockWrapper(DetectionModel):
         self.model = precomputed_output_dir
         self.grouped_trial_windows = grouped_trial_windows
         self.mocked_response = None
-        self.mocking_error = None
         self.indices = [0,1,2] if is_left else [3,4,5]
 
     def prepare_mock(self, trial_key:str, window_idx:int):
         if trial_key not in self.grouped_trial_windows:
             self.mocked_response = None
-            self.mocking_error = f"Unable to locate precomputed {self.model} data for {trial_key}"
-            return 
+            return f"Unable to locate precomputed {self.model} data for {trial_key}"
         
         windows = self.grouped_trial_windows[trial_key]
-        if len(windows) <= window_idx:
+        if len(windows) >= window_idx:
             self.mocked_response = None
-            self.mocking_error = f"Unable to locate precomputed {self.model} data for window {window_idx} in {trial_key}"
-            return
+            return f"Unable to locate precomputed {self.model} data for window {window_idx} in {trial_key}"
         
         self.mocked_response = windows[window_idx]
+        return None
 
     def make_prediction(self, window):
         return self.mocked_response[:, self.indices]
@@ -1147,7 +1145,9 @@ def evaluate_detection(
                 for dm in [model.detection_model, model.left_handed_detection_model, model.right_handed_detection_model]:
                     if dm is not None:
                         # Should be a mocked wrapper for the model in this instance
-                        dm.prepare_mock(trial_key, w_idx)
+                        err = dm.prepare_mock(trial_key, w_idx)
+                        if err is not None:
+                            console.log(f"{trial_key} - {w_idx}({window_idx}) - {err}")
 
             left_pointing_event, right_pointing_event = model.detect_pointing(model_in)
             if left_pointing_event is None or right_pointing_event is None:
