@@ -1053,6 +1053,16 @@ def evaluate_detection(
 
         if off_hand.pointing_event is not None:
             false_positives_ii = True
+            raw_labels = np.concat(
+                (
+                    np.zeros(off_hand.raw_labels.shape[1]) if on_hand is None else on_hand.raw_labels[off_hand.pointing_event, :],
+                    off_hand.raw_labels[off_hand.pointing_event, :]
+                ) if hand else (
+                    off_hand.raw_labels[off_hand.pointing_event, :],
+                    np.zeros(off_hand.raw_labels.shape[1]) if on_hand is None else on_hand.raw_labels[off_hand.pointing_event, :]
+                ), axis=0
+            )
+            raw_labels = raw_labels.reshape(1, raw_labels.shape[0])
             fpii_class_probs.append(raw_labels)
             true_positives_ii = False
             # trial_frame = window_start + (off_hand.pointing_event*5)
