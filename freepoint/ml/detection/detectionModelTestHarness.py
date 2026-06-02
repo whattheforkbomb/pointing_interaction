@@ -364,7 +364,7 @@ class RequirePrecedingStartPhasesWithThreshold(OutputDecoder):
         detected_pointing_phases = np.zeros(prediction_labels.shape[0], dtype=bool)
         # Will only be enabled if we have a start and hold phase to predict
         hold_prob = prediction_labels[:, self.pointing_label]
-        if self.apply_threshold_to_hold_only:
+        if self.treat_hold_as_start:
             predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
             detected_pointing_phases[:] = (predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label] >= self.threshold)
         else:
@@ -1049,7 +1049,7 @@ def evaluate_detection(
             )
             if missing_holds.ndim < 2:
                 missing_holds = missing_holds.reshape(1, missing_holds.shape[0])
-            fn_class_probs.append()
+            fn_class_probs.append(missing_holds)
 
         if off_hand.pointing_event is not None:
             false_positives_ii = True
