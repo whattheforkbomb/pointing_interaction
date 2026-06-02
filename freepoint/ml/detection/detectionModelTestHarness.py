@@ -141,7 +141,7 @@ class MockWrapper(DetectionModel):
             return f"Unable to locate precomputed {self.model} data for {trial_key}"
         
         windows = self.grouped_trial_windows[trial_key]
-        if len(windows) >= window_idx:
+        if len(windows) <= window_idx:
             self.mocked_response = None
             return f"Unable to locate precomputed {self.model} data for window {window_idx} in {trial_key}"
         
@@ -939,7 +939,8 @@ def evaluate_detection(
             on_hand:PointingDetection, off_hand:PointingDetection, gt:np.ndarray, accepted_gt_pointing_labels:list[int], distance:int,
             any_hit:bool, true_positives_i:bool, true_positives_ii:bool, false_positives_i:bool, false_positives_ii:bool,
             handed_frame_tp_rate:int, handed_frame_fp_rate:int, handed_frame_tn_rate:int, handed_frame_fn_rate:int, pointing_frames:int,
-            latency_succeeded:list[int], latency_failed:list[int], hold_frames: tuple[int,int], window_start:int, hand
+            latency_succeeded:list[int], latency_failed:list[int], hold_frames: tuple[int,int], window_start:int, hand,
+            fpi_class_probs, fpii_class_probs, tpi_class_probs, tpii_class_probs, fn_class_probs
         ):
         
         accepted_pointing_frames = np.isin(gt, accepted_gt_pointing_labels)
@@ -971,6 +972,17 @@ def evaluate_detection(
         )
 
         if on_hand.pointing_event is not None:
+            raw_labels = np.concat(
+                (
+                    on_hand.raw_labels[on_hand.pointing_event, :],
+                    np.zeros(on_hand.raw_labels.shape[1]) if off_hand is None else off_hand.raw_labels[on_hand.pointing_event, :]
+                ) if hand else (
+                    np.zeros(on_hand.raw_labels.shape[1]) if off_hand is None else off_hand.raw_labels[on_hand.pointing_event, :],
+                    on_hand.raw_labels[on_hand.pointing_event, :]
+                ), axis=0
+            )
+            raw_labels = raw_labels.reshape(1, raw_labels.shape[0])
+
             trial_frame = window_start + (on_hand.pointing_event*5)
             # Pointing is detected
             if (accepted_pointing_frames[on_hand.pointing_event] and (distance<0 or trial_frame >= hold_frames[0]-distance)) or (actual_pointing_frames[on_hand.pointing_event] and (hold_frames[0] <= trial_frame <= hold_frames[1])):
@@ -978,11 +990,15 @@ def evaluate_detection(
                 latency_succeeded.append(trial_frame-hold_frames[0])
                 if not false_positives_i:
                     true_positives_i = True
+                    tpi_class_probs.append(raw_labels)
                 if not false_positives_ii:
+                    tpii_class_probs.append(raw_labels)
                     true_positives_ii = True
             else:
                 false_positives_i = True
+                fpi_class_probs.append(raw_labels)
                 false_positives_ii = True
+                fpii_class_probs.append(raw_labels)
                 true_positives_i = False
                 true_positives_ii = False
                 if trial_frame <= hold_frames[0]:
@@ -998,9 +1014,23 @@ def evaluate_detection(
                     # print(f"What? {hand} | {hold_frames[0]} -> {hold_frames[1]} | {trial_frame}({window_start}, {on_hand.pointing_event}) | {gt[on_hand.pointing_event]} in {accepted_gt_pointing_labels} ({accepted_pointing_frames[on_hand.pointing_event]}, {gt}) | {latency}")
 
                 latency_failed.append(latency)
-        
+        elif on_hand is not None and off_hand is not None:
+            missing_holds = np.concat(
+                (
+                    on_hand.raw_labels[accepted_pointing_frames, :],
+                    off_hand.raw_labels[accepted_pointing_frames, :]
+                ) if hand else (
+                    off_hand.raw_labels[accepted_pointing_frames, :],
+                    on_hand.raw_labels[accepted_pointing_frames, :]
+                ), axis=0
+            )
+            if missing_holds.ndim < 2:
+                missing_holds = missing_holds.reshape(1, missing_holds.shape[0])
+            fn_class_probs.append()
+
         if off_hand.pointing_event is not None:
             false_positives_ii = True
+            fpii_class_probs.append(raw_labels)
             true_positives_ii = False
             # trial_frame = window_start + (off_hand.pointing_event*5)
             # if trial_frame <= hold_frames[0]:
@@ -1015,7 +1045,8 @@ def evaluate_detection(
     def non_pointing_detection_accuracy(
             left_hand:PointingDetection, right_hand:PointingDetection,
             false_positives_iii:bool, handed_frame_fp_rate:int, handed_frame_tn_rate:int, 
-            within_latency:list[int], without_latency: list[int], gesture_frames: tuple[int,int], window_start:int
+            within_latency:list[int], without_latency: list[int], gesture_frames: tuple[int,int], window_start:int,
+            fpiii_class_probs, tn_class_probs
         ):
         left_hand_non_pointing_frames = ~left_hand.detected_pointing_phases
         right_hand_non_pointing_frames = ~right_hand.detected_pointing_phases
@@ -1030,6 +1061,14 @@ def evaluate_detection(
         trial_frame = None
         if left_hand.pointing_event is not None or right_hand.pointing_event is not None:
             false_positives_iii = True
+            raw_labels = np.concat(
+                (
+                    np.zeros(left_hand.raw_labels.shape[1]) if left_hand.pointing_event is None else left_hand.raw_labels[left_hand.pointing_event, :],
+                    np.zeros(right_hand.raw_labels.shape[1]) if right_hand.pointing_event is None else right_hand.raw_labels[right_hand.pointing_event, :]
+                ), axis=0
+            )
+            raw_labels = raw_labels.reshape(1, raw_labels.shape[0])
+            fpiii_class_probs.append(raw_labels)
 
             left_trial_frame = None if left_hand.pointing_event is None else window_start + (left_hand.pointing_event*5)
             right_trial_frame = None if right_hand.pointing_event is None else window_start + (right_hand.pointing_event*5)
@@ -1045,6 +1084,16 @@ def evaluate_detection(
                 trial_frame = min(right_trial_frame, left_trial_frame) # take earliest
             else: # one within
                 trial_frame = right_trial_frame if right_trial_frame is not None else left_trial_frame
+        elif left_hand is not None and right_hand is not None:
+            raw_labels = np.concat(
+                (
+                    np.zeros(right_hand.raw_labels.shape[1]) if left_hand is None else left_hand.raw_labels,
+                    np.zeros(left_hand.raw_labels.shape[1]) if right_hand is None else right_hand.raw_labels
+                ), axis=0
+            )
+            if raw_labels.ndim < 2:
+                raw_labels = raw_labels.reshape(1, raw_labels.shape[0])
+            tn_class_probs.append(raw_labels)
 
         if trial_frame is not None:
             if trial_frame < gesture_frames[0]: # pre
@@ -1078,6 +1127,14 @@ def evaluate_detection(
         "False Positives (II)": [], # Pointing detected in non-pointing phase of a pointing gesture (early or late detection) (Either hand)
         "False Positives (III)": [], # Pointing detected in non-pointing gesture
         "False Negatives": [], # Pointing not detected during a pointing gesture
+        # What were the class probabilities during misclassification?
+        "True Positive (I) Class Probabilities": [],
+        "True Positive (II) Class Probabilities": [],
+        "False Positive (I) Class Probabilities": [],
+        "False Positive (II) Class Probabilities": [],
+        "False Positive (III) Class Probabilities": [],
+        "True Negative Class Probabilities": [],
+        "False Negative Class Probabilities": [],
         # What's the window/frame level accuracy when looking at both hands?
         "Handed Frame-Level TP Rate": [],
         "Handed Frame-Level TN Rate": [],
@@ -1119,6 +1176,21 @@ def evaluate_detection(
         handed_frame_fp_rate    = 0
         handed_frame_tn_rate    = 0
         handed_frame_fn_rate    = 0
+        
+        
+        # TODO
+        # Record raw value when misclassification appears
+        # create histogram for each class and mis classification to show the corresponding probabilities
+        # why - understand what the model is predicting in the failure cases.
+        #   Is it just uncertainty (many possible states are likely)
+        #   Is it just bad predictions?
+        fpi_class_probs = []
+        fpii_class_probs = []
+        fpiii_class_probs = []
+        tpi_class_probs = []
+        tpii_class_probs = []
+        tn_class_probs = []
+        fn_class_probs = []
 
         latency_succeeded       = []
         latency_failed          = []
@@ -1154,7 +1226,7 @@ def evaluate_detection(
                 failed_predictions.append(f"  {window_idx} | {window_start_frame} -> {prediction_start_frame} ->{window_end_frame}\n")
                 p_bar.advance(windows_task)
                 continue
-
+            
             window_count = window_count + 1
             predicted_frame_count = predicted_frame_count + np.max((left_pointing_event.raw_labels.shape[0], right_pointing_event.raw_labels.shape[0]))
 
@@ -1188,7 +1260,8 @@ def evaluate_detection(
                         any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, 
                         handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames,
                         latency_succeeded, latency_failed, hold_frames, prediction_start_frame,
-                        trial_key
+                        True,
+                        fpi_class_probs, fpii_class_probs, tpi_class_probs, tpii_class_probs, fn_class_probs
                     )
                 # if (left_pointing_event.pointing_event is not None):
                 #     scaled_frame = prediction_start_frame + (left_pointing_event.pointing_event*5)
@@ -1203,7 +1276,8 @@ def evaluate_detection(
                         any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, 
                         handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames,
                         latency_succeeded, latency_failed, hold_frames, prediction_start_frame,
-                        trial_key
+                        False,
+                        fpi_class_probs, fpii_class_probs, tpi_class_probs, tpii_class_probs, fn_class_probs
                     )
                 # if (right_pointing_event.pointing_event is not None):
                 #     scaled_frame = prediction_start_frame + (right_pointing_event.pointing_event*5)
@@ -1215,7 +1289,8 @@ def evaluate_detection(
                 false_positives_iii, handed_frame_fp_rate, handed_frame_tn_rate = non_pointing_detection_accuracy(
                     left_pointing_event, right_pointing_event, 
                     false_positives_iii, handed_frame_fp_rate, handed_frame_tn_rate,
-                    in_npg_latency, out_npg_latency, hold_frames, window_start_frame
+                    in_npg_latency, out_npg_latency, hold_frames, window_start_frame,
+                    fpiii_class_probs, tn_class_probs
                 )
             if l_len < len(latency_failed) and (latency_failed[-1] == -300 or -distance < latency_failed[-1] <= 0):
                 trial_frame = prediction_start_frame + (on_hand.pointing_event*5)
@@ -1264,6 +1339,13 @@ def evaluate_detection(
         evaluation_results["False Positives (III)"].append(false_positives_iii)
         evaluation_results["True Negatives"].append(true_negatives)
         evaluation_results["False Negatives"].append(false_negatives)
+        evaluation_results["True Positive (I) Class Probabilities"].append(tpi_class_probs)
+        evaluation_results["True Positive (II) Class Probabilities"].append(tpii_class_probs)
+        evaluation_results["False Positive (I) Class Probabilities"].append(fpi_class_probs)
+        evaluation_results["False Positive (II) Class Probabilities"].append(fpii_class_probs)
+        evaluation_results["False Positive (III) Class Probabilities"].append(fpii_class_probs)
+        evaluation_results["True Negative Class Probabilities"].append(tn_class_probs)
+        evaluation_results["False Negative Class Probabilities"].append(fn_class_probs)
 
         evaluation_results["Handed Frame-Level TP Rate"].append(handed_frame_tp_rate)
         evaluation_results["Handed Frame-Level FP Rate"].append(handed_frame_fp_rate)
@@ -1439,6 +1521,15 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "False Positive Rate (III)": fpr_iii,
         "True Negative Rate": tnr,
         "False Negative Rate": fnr,
+        "True Negatives": np.concat(evaluation_results["True Negatives"], axis=1),
+        "False Negatives": np.concat(evaluation_results["False Negatives"], axis=1),
+        "True Positive (I) Class Probabilities": np.concat(evaluation_results["True Positive (I) Class Probabilities"], axis=1),
+        "True Positive (II) Class Probabilities": np.concat(evaluation_results["True Positive (II) Class Probabilities"], axis=1),
+        "False Positive (I) Class Probabilities": np.concat(evaluation_results["False Positive (I) Class Probabilities"], axis=1),
+        "False Positive (II) Class Probabilities": np.concat(evaluation_results["False Positive (II) Class Probabilities"], axis=1),
+        "False Positive (III) Class Probabilities": np.concat(evaluation_results["False Positive (III) Class Probabilities"], axis=1),
+        "True Negative Class Probabilities": np.concat(evaluation_results["True Negative Class Probabilities"], axis=1),
+        "False Negative Class Probabilities": np.concat(evaluation_results["False Negative Class Probabilities"], axis=1),
         # frame-level
         "Frame-Level True Positive Rate": handed_tp_rate,
         "Frame-Level False Positive Rate": handed_fp_rate,
@@ -1928,6 +2019,61 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     latency_fig_path = join(model_config_path, f"{model_config[2]}_NPGLatency.png")
     fig.savefig(latency_fig_path)
     plt.close(fig)
+
+    # Class probabilities
+    tpi_class_probs = metrics["True Positive (I) Class Probabilities"]
+    tpii_class_probs = metrics["True Positive (II) Class Probabilities"]
+    fpi_class_probs = metrics["False Positive (I) Class Probabilities"]
+    fpii_class_probs = metrics["False Positive (II) Class Probabilities"]
+    fpiii_class_probs = metrics["False Positive (III) Class Probabilities"]
+    tn_class_probs = metrics["True Negative Class Probabilities"]
+    fn_class_probs = metrics["False Negative Class Probabilities"]
+
+    # tpi
+    class_colours = [
+        "#790D0D", "#A72020","#DD7474",
+        "#0D3379", "#205BA7","#74A2DD",
+    ]
+    class_names = ["Null", "Start", "Hold"]
+    hand_names = ["Left", "Right"]
+    for s_name, name, probs in [
+        ("TPiP", "True Positive (I) Class Probabilities", tpi_class_probs),
+        ("TPiiP", "True Positive (II) Class Probabilities", tpii_class_probs),
+        ("FPiP", "False Positive (I) Class Probabilities", fpi_class_probs),
+        ("FPiiP", "False Positive (II) Class Probabilities", fpii_class_probs),
+        ("FPiiiP", "False Positive (III) Class Probabilities", fpiii_class_probs),
+        ("TNP", "True Negative Class Probabilities", tn_class_probs),
+        ("FNP", "False Negative Class Probabilities", fn_class_probs)
+    ]:
+        if probs.shape[0] > 0:
+            fig, axes = plt.subplots(ncols=3, nrows=2, figsize=(16, 8), sharex=True, sharey=True)
+            fig.suptitle(name)
+            for i, j in [(i, j) for i in range(2) for j in range(3)]:
+                idx = (3*i) + j
+                class_probs = probs[:, idx]
+                start = np.min(class_probs)
+                end = np.max(class_probs)
+                hist_bins =  np.linspace(start, end, bin_count+1)
+                hist, _ = np.histogram(class_probs, bins=hist_bins, range=(start, end))
+                axes[i,j].hist(hist_bins[:-1], hist, histtype='bar', edgecolor='k', linewidth=0.2, weights=hist, color=class_colours[idx])
+                # axes[2].set_yscale('log')
+                if i > 0:
+                    axes[i,j].set_xlabel(f"{class_names[j]} Probability")
+                if j < 1:
+                    axes[i,j].set_ylabel(f"{hand_names[i]}")
+                del hist_bins, hist
+            strict_path = join(metrics_plots, model_config[1])
+            if not isdir(strict_path):
+                mkdir(strict_path)
+            resolution_config_path = join(strict_path, model_config[3])
+            if not isdir(resolution_config_path):
+                mkdir(resolution_config_path)
+            model_config_path = join(resolution_config_path, model_config[0])
+            if not isdir(model_config_path):
+                mkdir(model_config_path)
+            latency_fig_path = join(model_config_path, f"ClassProb_{model_config[2]}_{s_name}.png")
+            fig.savefig(latency_fig_path)
+            plt.close(fig)
 
     return trial_accuracy_mean
 
