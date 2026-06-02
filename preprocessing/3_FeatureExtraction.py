@@ -704,7 +704,7 @@ class TrialAugmenter():
             f"TRANSVERSE_AXIS {body_axis_labels[0]}" not in augmented_trial or \
             f"FRONTAL_AXIS {body_axis_labels[0]}" not in augmented_trial or \
             force_augmentation:
-            transverse_axis, sagittal_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "r_uarm", "l_uarm"), ("l_uarm", "r_uarm"))
+            transverse_axis, sagittal_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "r_uarm", "l_uarm"), ("r_uarm", "l_uarm"))
 
             if sagittal_axis is None:
                 console.print("[red]Unable to derive torso axes[/red]")
