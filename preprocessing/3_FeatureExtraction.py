@@ -110,10 +110,10 @@ def get_vector_orientation(v0, inverse = False, normalise=False, account_for_rol
         # else:
         #     yaw = np.rad2deg(np.arcsin(v0_norm[:, 0]))
         # pitch = np.rad2deg(np.arcsin(v0_norm[:,2]))
-        yaw = np.rad2deg(np.atan2(v0[:, 0], v0[:,2]))
+        yaw = np.rad2deg(np.atan2(v0[:, 0], v0[:,1]))
         if inverse:
             yaw = 0 - yaw
-        pitch = np.rad2deg(np.atan2(v0[:, 1], np.sqrt(np.square(v0[:,0]) + np.square(v0[:,2]))))
+        pitch = np.rad2deg(np.atan2(v0[:, 2], np.sqrt(np.square(v0[:,0]) + np.square(v0[:,1]))))
         return yaw, pitch
 
 ## Vectorised dot product from copilot
@@ -239,22 +239,53 @@ def get_body_derived_axis_vectors(joint_frame, points_on_plane, x_axis_points):
     found_x_axis = get_unit_vector(x_axis, joint_frame, *x_axis_points)
     if not found_x_axis:
         return (None, None, None)
-    x_axis[:, 0:3] = 0 - x_axis[:, 0:3]
+    # x_axis[:, 0:3] = 0 - x_axis[:, 0:3]
     
     y_axis = np.zeros((joint_frame.shape[0], 5))
     found_y_axis = get_plane_normal(y_axis, joint_frame, *points_on_plane)
     if not found_y_axis:
         return (None, None, None)
-    y_axis[:,0:3] = 0 - y_axis[:,0:3]
+    # y_axis[:,0:3] = 0 - y_axis[:,0:3]
     
     z_axis = np.zeros((joint_frame.shape[0], 5))
-    z_axis[:,0:3] = -np.cross(x_axis[:,0:3], y_axis[:,0:3])
+    z_axis[:,0:3] = np.cross(x_axis[:,0:3], y_axis[:,0:3])
     z_axis[:,0:3] = z_axis[:,0:3] / np.linalg.norm(z_axis[:,0:3], axis=1, keepdims=True)
     z_axis_yaw, z_axis_pitch = get_vector_orientation(z_axis[:,0:3])
     z_axis[:, 3] = z_axis_yaw
     z_axis[:, 4] = z_axis_pitch
 
+    # Re-orthogonalise
+    y_axis[:,0:3] = np.cross(x_axis[:,0:3], z_axis[:,0:3])
+    y_axis[:,0:3] = y_axis[:,0:3] / np.linalg.norm(y_axis[:,0:3], axis=1, keepdims=True)
+    y_axis_yaw, y_axis_pitch = get_vector_orientation(y_axis[:,0:3])
+    y_axis[:, 3] = y_axis_yaw
+    y_axis[:, 4] = y_axis_pitch
+
     return x_axis, y_axis, z_axis
+
+# def get_body_derived_axis_vectors(joint_frame, left_shoulder, right_shoulder, pelvis):
+#     for x in [*left_shoulder, *right_shoulder, *pelvis]:
+#         if x not in points_on_plane:
+#             return False
+#     x_axis = np.zeros((joint_frame.shape[0], 5))
+#     found_x_axis = get_unit_vector(x_axis, joint_frame, *x_axis_points)
+#     if not found_x_axis:
+#         return (None, None, None)
+#     x_axis[:, 0:3] = 0 - x_axis[:, 0:3]
+  
+#     y_axis = np.zeros((joint_frame.shape[0], 5))
+#     found_y_axis = get_plane_normal(y_axis, joint_frame, *points_on_plane)
+#     if not found_y_axis:
+#         return (None, None, None)
+#     y_axis[:,0:3] = 0 - y_axis[:,0:3]
+  
+#     z_axis = np.zeros((joint_frame.shape[0], 5))
+#     z_axis[:,0:3] = -np.cross(x_axis[:,0:3], y_axis[:,0:3])
+#     z_axis[:,0:3] = z_axis[:,0:3] / np.linalg.norm(z_axis[:,0:3], axis=1, keepdims=True)
+#     z_axis_yaw, z_axis_pitch = get_vector_orientation(z_axis[:,0:3])
+#     z_axis[:, 3] = z_axis_yaw
+#     z_axis[:, 4] = z_axis_pitch
+#     return x_axis, y_axis, z_axis
 
 def get_vector_cosine_from_angles(a, b):
     a_yaw = np.deg2rad(a[0])
@@ -673,7 +704,7 @@ class TrialAugmenter():
             f"TRANSVERSE_AXIS {body_axis_labels[0]}" not in augmented_trial or \
             f"FRONTAL_AXIS {body_axis_labels[0]}" not in augmented_trial or \
             force_augmentation:
-            sagittal_axis, transverse_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "r_uarm", "l_uarm"), ("l_uarm", "r_uarm"))
+            transverse_axis, sagittal_axis, frontal_axis = get_body_derived_axis_vectors(augmented_trial, ("pelvis", "r_uarm", "l_uarm"), ("l_uarm", "r_uarm"))
 
             if sagittal_axis is None:
                 console.print("[red]Unable to derive torso axes[/red]")
@@ -724,7 +755,7 @@ class TrialAugmenter():
                     normalised_point = np.einsum('nij,nj->ni', body_plane_rotation_matrix, point)
                     normalised_point = normalised_point / position_scaler[:,None]
                     if mirror:
-                        normalised_point[:, 1] = 0 - normalised_point[:, 1]
+                        normalised_point[:, 0] = 0 - normalised_point[:, 0]
                     features.append(pd.DataFrame(normalised_point, index=augmented_trial.index.copy(), columns=[f"{normalised_label} {axis}" for axis in output_labels]))
                 else:
                     if metadata.is_pointing or  pos_label != "ACTIVE_LED":
@@ -884,12 +915,12 @@ class TrialAugmenter():
             (f"PELVIS_{left_side_key}_ELBOW", "PELVIS", f"{left_side_key}_ELBOW"),
             (f"PELVIS_{right_side_key}_ELBOW", "PELVIS", f"{right_side_key}_ELBOW")
         ]:
-                distance = np.zeros(augmented_trial.shape[0])
-                if f"{label} {joint_distance_labels[0]}" not in augmented_trial or force_augmentation:
-                    get_joint_joint_distance(distance, augmented_trial, joint_0, joint_1)
-                    features.append(pd.DataFrame(distance, index=augmented_trial.index.copy(), columns=[f"{label} {a}" for a in joint_distance_labels]))
-                    if f"{label} {joint_distance_labels[0]}" in augmented_trial:
-                        augmented_trial.drop([f"{label} {a}" for a in joint_distance_labels], axis=1, inplace=True)
+            distance = np.zeros(augmented_trial.shape[0])
+            if f"{label} {joint_distance_labels[0]}" not in augmented_trial or force_augmentation:
+                get_joint_joint_distance(distance, augmented_trial, joint_0, joint_1)
+                features.append(pd.DataFrame(distance, index=augmented_trial.index.copy(), columns=[f"{label} {a}" for a in joint_distance_labels]))
+                if f"{label} {joint_distance_labels[0]}" in augmented_trial:
+                    augmented_trial.drop([f"{label} {a}" for a in joint_distance_labels], axis=1, inplace=True)
 
         # joint-plane distances
         for label, joint_0, joint_1, axis_rotation_matrix, axis in [
@@ -908,12 +939,12 @@ class TrialAugmenter():
             (f"{right_side_key}_HAND_HEAD_FRONTAL", "HEAD", f"{right_side_key}_HAND", None, 2),
             (f"{left_side_key}_HAND_HEAD_FRONTAL", "HEAD", f"{left_side_key}_HAND", None, 2),
         ]:
-                distance = np.zeros(augmented_trial.shape[0])
-                if f"{label} {joint_distance_labels[0]}" not in augmented_trial or force_augmentation:
-                    get_joint_plane_distance(distance, augmented_trial, joint_0, joint_1, axis_rotation_matrix, axis)
-                    features.append(pd.DataFrame(distance, index=augmented_trial.index.copy(), columns=[f"{label} {a}" for a in joint_distance_labels]))
-                    if f"{label} {joint_distance_labels[0]}" in augmented_trial:
-                        augmented_trial.drop([f"{label} {a}" for a in joint_distance_labels], axis=1, inplace=True)
+            distance = np.zeros(augmented_trial.shape[0])
+            if f"{label} {joint_distance_labels[0]}" not in augmented_trial or force_augmentation:
+                get_joint_plane_distance(distance, augmented_trial, joint_0, joint_1, axis_rotation_matrix, axis)
+                features.append(pd.DataFrame(distance, index=augmented_trial.index.copy(), columns=[f"{label} {a}" for a in joint_distance_labels]))
+                if f"{label} {joint_distance_labels[0]}" in augmented_trial:
+                    augmented_trial.drop([f"{label} {a}" for a in joint_distance_labels], axis=1, inplace=True)
 
         return (pd.concat(features, axis=1), [])
     
