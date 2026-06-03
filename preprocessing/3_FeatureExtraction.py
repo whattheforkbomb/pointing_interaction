@@ -741,7 +741,7 @@ class TrialAugmenter():
                     for joint in [("IndexTip", "INDEX_TIP"), ("HandIn", "INDEX_BASE"), ("HandOut", "PINKY_BASE"), ("WristIn", "WRIST_IN"), ("WristOut", "WRIST_OUT")]
             ],
             ("ACTIVE_LED", "SUBTARGET"),
-            *[(f"RAW_TARGET_{y}{x}_{component}", f"TARGET_{x}{y}_{component}") for component in ["CENTRE", "TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"] for x in range(5) for y in range(3) ]
+            *[(f"RAW_TARGET_{x}{y}_{component}", f"TARGET_{x}{y}_{component}") for component in ["CENTRE", "TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT"] for x in range(5) for y in range(3) ]
         ]:
             if f"{normalised_label} X" not in augmented_trial or force_augmentation:
                 output_labels = ["X", "Y", "Z"]
@@ -1074,7 +1074,7 @@ class TrialAugmenter():
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "HFRC"
         ray_origin = "HEAD"
-        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_end[0]))
         pointing_frame = augmented_trial.loc[pointing_region]
         if pointing_frame.shape[0] < 0 or not metadata.is_pointing:
             # skip, as no HFRC, as no pointing
@@ -1100,7 +1100,7 @@ class TrialAugmenter():
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "EFRC"
         ray_origin = "CYCLOPS"
-        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_end[0]))
         pointing_frame = augmented_trial.loc[pointing_region]
         if pointing_frame.shape[0] < 0 or not metadata.is_pointing:
             # skip, as no HFRC, as no pointing
@@ -1125,7 +1125,7 @@ class TrialAugmenter():
     def ifrc(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "IFRC"
-        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_end[0]))
         pointing_frame = augmented_trial.loc[pointing_region]
         if pointing_frame.shape[0] < 0 or not metadata.is_pointing:
             # skip, as no HFRC, as no pointing
@@ -1151,7 +1151,7 @@ class TrialAugmenter():
     def frc(augmented_trial, mirror, metadata, force_augmentation, study_level_aggregation):
         ray_labels = ["X", "Y", "Z", "YAW", "PITCH", "ERROR_COSINE", "ERROR_YAW", "ERROR_PITCH", "ERROR_LINEAR"]
         ray_key = "FRC"
-        pointing_region = ((augmented_trial.index >= metadata.pointing_hold[0]) & (augmented_trial.index < metadata.pointing_hold[1]))
+        pointing_region = ((augmented_trial.index >= metadata.pointing_start[0]) & (augmented_trial.index < metadata.pointing_end[0]))
         pointing_frame = augmented_trial.loc[pointing_region]
         if pointing_frame.shape[0] < 0 or not metadata.is_pointing:
             # skip, as no HFRC, as no pointing
@@ -1456,6 +1456,7 @@ class TrialAugmenter():
                 st // 3,
                 st
             ]
+            metadata.trial_annotations["Target"] = f"{metadata.target[0]}{metadata.target[1]}{metadata.sub_target[0]}{metadata.sub_target[1]}{metadata.sub_target[2]}"
         active_target = (metadata.target[0], metadata.target[1])
 
             # return (augmented_trial, [err])

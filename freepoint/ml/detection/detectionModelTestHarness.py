@@ -2280,11 +2280,15 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
     def process_threshold(grouped_trial_windows, dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, use_precomputed, p_bar, fold_idx, queue:Queue):
         try:
             model = model_builder(threshold, dual_pointing_resulution_strategy)
+            console.log("Model built, running eval")
             evaluation = evaluate_detection(model, using_joint_classes, pointing_class, dataset, grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx, use_precomputed)
+            console.log("Eval complete, freeing model")
             model.free()
+            console.log("Model Freed")
             queue.put((fold_idx, evaluation))
+            console.log("Eval put onto queue")
         except Exception as e:
-            console.print(f"\n".join(traceback.format_exception(e)))
+            console.print_exception() # f"\n".join(traceback.format_exception(e))
             queue.put((fold_idx, None))
     
     train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
@@ -2330,22 +2334,28 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                 queue = Queue()
                 futures = []
                 for fold_idx, threshold in thresholds:
+                    console.log(f"Scheduling threshold: {fold_idx}")
+                    console.log
                     f = executor.submit(process_threshold, grouped_trials, dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, dual_pointing_resulution_strategy, precomputed is not None, p_bar, fold_idx, queue)
                     futures.append(f)
 
                 for future in as_completed(futures):
-                    future_except = future.exception()
-                    if future_except is not None:
-                        console.log(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
+                    console.log("Eval completed")
+                    # future_except = future.exception()
+                    # if future_except is not None:
+                    #     console.log(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
                     while not queue.empty():
+                        console.log(f"{threshold_label} could not be performed, see logs for error")
                         threshold_label, fold_eval = queue.get()
                         if fold_eval is None:
                             console.log(f"{threshold_label} could not be performed, see logs for error")
                         else:
+                            console.log(f"{threshold_label} | Threshold evaluated")
                             trial_count = len(fold_eval["Behaviour"])
                             pointing_trials = np.array(fold_eval["Is Pointing"]).sum()
                             
-                            processed_evaluation, classification_failures = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, threshold_label, log=False)
+                            console.log(f"{threshold_label} | Processing Evaluation")
+                            processed_evaluation, classification_failures = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, threshold_label, log=True)
                             strict_path = join(metrics_plots, strictness_level)
                             if not isdir(strict_path):
                                 mkdir(strict_path)
@@ -2355,8 +2365,10 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                             model_config_path = join(resolution_config_path, model_name)
                             if not isdir(model_config_path):
                                 mkdir(model_config_path)
+                            console.log(f"{threshold_label} | Saving misclassifications: {model_config_path}")
                             classification_failures.to_csv(join(model_config_path, f"ClassificationFailures{threshold_label}.csv"), index=False)
 
+                            console.log(f"{threshold_label} | Saving Metrics")
                             handed_trial_accuracy_mean = save_metrics((model_name, strictness_level, threshold_label, dual_pointing_resulution_strategy), processed_evaluation, metrics_path, metrics_plots)
 
                             # # TODO: Breakdown by behaviour
@@ -2364,7 +2376,9 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                             #     best_model_config = ((model_name, model_builder), (threshold_label, dual_pointing_resulution_strategy), pointing_class)
                             #     best_model_score = handed_trial_accuracy_mean
                         
+                            console.log(f"{threshold_label} | Comparing to best model")
                             if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
+                                console.log(f"{threshold_label} | Set as new best model")
                                 best_model_config = ((model_name, model_builder, model_params, models[0].nan_strategy), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
                                 best_model_score = handed_trial_accuracy_mean
                         p_bar.advance(threshold_task)
@@ -2518,6 +2532,11 @@ def precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_
     del model
 
     return precomputed_trials
+
+    # TODO - Gesture end (once hold detected, when does hold stop)
+    # TODO - Interact on pointing end (try to determine pointing as contiguous hold phase within buffer) - event on mouse-up
+    # TODO - Ignore subsequent detections within the hold
+    # TODO - Evaluate classification based on the overlap of predicted hold phase block and ground truth, within some range of gesture end (e.g. if the 'gesture' is predicted and exceeds by a ~100ms, that should be fine.)
 
 def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, workers, use_precomputed):
     trials = PointingDatasetBuilder.__fetchtrials__(model_args.training_data_dir, limit=trial_limit) #, restrictions = right_handed_data if one_handed else None)

@@ -31,12 +31,12 @@ from rich.progress import Progress
 AUGMENTED_TRIAL_DIR = "AUGMENTED"
 DATA_DIRS = [
     f"OldPointingData/{AUGMENTED_TRIAL_DIR}",
-    f"NewPointingData/{AUGMENTED_TRIAL_DIR}"# ,
-    # f"NonPointingData/{AUGMENTED_TRIAL_DIR}"
+    f"NewPointingData/{AUGMENTED_TRIAL_DIR}",
+    f"NonPointingData/{AUGMENTED_TRIAL_DIR}"
 ]
 RANDOM_SEED = 31415697
 
-ANNOTATIONS_FILE = "annotations.json"
+ANNOTATIONS_FILE = "Annotations.json"
 NULL = "NULL"
 AXIS_LABELS = ["X", "Y", "Z"]
 
@@ -429,7 +429,7 @@ def main(root_dir: Path, plot_dir: Path):
                 case _:
                     pass
 
-            if "Target" in annotations and annotations["Target"] != "NA":
+            if "Target" in annotations and annotations["Target"] != "NA" and "-1" not in annotations["Target"]:
                 t_id = annotations["Target"][:2]
                 if t_id not in target_stats:
                     target_stats[t_id] = OnlineStats(frame_count, trial_count)
