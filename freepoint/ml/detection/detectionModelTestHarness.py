@@ -2335,20 +2335,20 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                 futures = []
                 for fold_idx, threshold in thresholds:
                     console.log(f"Scheduling threshold: {fold_idx}")
-                    console.log
                     f = executor.submit(process_threshold, grouped_trials, dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, dual_pointing_resulution_strategy, precomputed is not None, p_bar, fold_idx, queue)
                     futures.append(f)
 
+                console.log("Awaiting futures")
                 for future in as_completed(futures):
                     console.log("Eval completed")
                     # future_except = future.exception()
                     # if future_except is not None:
                     #     console.log(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
                     while not queue.empty():
-                        console.log(f"{threshold_label} could not be performed, see logs for error")
+                        console.log(f"Future Completed")
                         threshold_label, fold_eval = queue.get()
                         if fold_eval is None:
-                            console.log(f"{threshold_label} could not be performed, see logs for error")
+                            console.log(f"{threshold_label} | could not be performed, see logs for error")
                         else:
                             console.log(f"{threshold_label} | Threshold evaluated")
                             trial_count = len(fold_eval["Behaviour"])
