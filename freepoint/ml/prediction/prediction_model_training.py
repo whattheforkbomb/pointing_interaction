@@ -94,8 +94,8 @@ def common_calc_loss(output_class_sizes, loss_funcs, predictions, labels, sequen
         # print(f"Extracted class data: {output_group.shape}")
         if class_size == 1:
             output_group = output_group.ravel() # remove output dim, as should only be 1D array
-
-        i_loss = loss_funcs[i](output_group, unpacked_labels[:, i] if class_size == 1 else unpacked_labels[:, i].long()) # should already be a long?
+           
+        i_loss = loss_funcs[i](output_group, unpacked_labels[:, i]) # should already be a long?
         batch_start_idx = 0
         for j in range(len(annotations)):
             batch_end_idx = batch_start_idx + (sequence_lengths[j] if sequence_lengths is not None else labels.shape[1])
@@ -217,7 +217,7 @@ class GraphPointingPrediction(nn.Module):
                         else:
                             self.__dict__[f"_output_channels"] = 2
                             self.__dict__[f"_output_class_sizes"] = [1,1]
-                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
+                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(reduction='none'), torch.nn.MSELoss(reduction='none')]
 
                     case _:
                         self.__dict__[f"_{k}"] = v
@@ -384,7 +384,7 @@ class TemporalGraphPointingPrediction(nn.Module):
                         else:
                             self.__dict__[f"_output_channels"] = 2
                             self.__dict__[f"_output_class_sizes"] = [1,1]
-                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
+                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(reduction='none'), torch.nn.MSELoss(reduction='none')]
 
                     case _:
                         self.__dict__[f"_{k}"] = v
@@ -498,7 +498,7 @@ class LSTMPointingPrediction(nn.Module):
                         else:
                             self.__dict__[f"_output_channels"] = 2
                             self.__dict__[f"_output_class_sizes"] = [1,1]
-                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
+                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(reduction='none'), torch.nn.MSELoss(reduction='none')]
                     case _:
                         self.__dict__[f"_{k}"] = v
             else:
@@ -634,7 +634,7 @@ class TCNPointingPrediction(nn.Module):
                         else:
                             self.__dict__[f"_output_channels"] = 2
                             self.__dict__[f"_output_class_sizes"] = [1,1]
-                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(), torch.nn.MSELoss()]
+                            self.__dict__["_loss_funcs"] = [torch.nn.MSELoss(reduction='none'), torch.nn.MSELoss(reduction='none')]
                     case _:
                         self.__dict__[f"_{k}"] = v
             else:

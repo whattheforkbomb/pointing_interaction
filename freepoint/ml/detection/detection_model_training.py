@@ -115,8 +115,12 @@ class GraphPointingRecognition(nn.Module):
     def built(self):
         return self._built
     
-    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
-        return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, None, annotations, reporting_func)
+    def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func):
+        return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, sequence_lengths, annotations, reporting_func)
+    
+    
+    # def calc_loss(self, predictions, labels, sequence_lengths, annotations, reporting_func=None):
+    #     return common_calc_loss(self._output_class_sizes, self._loss_funcs, predictions, labels, None, annotations, reporting_func)
     
     def from_hyperparams(self, **hyperparams):
         self._built = False
@@ -172,7 +176,7 @@ class GraphPointingRecognition(nn.Module):
                         output_channels = 0
                         for class_count, class_weights in v:
                             output_channels = output_channels + class_count
-                            if class_count == 2:
+                            if class_count == 1:
                                 loss_funcs.append(torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
                             else:
                                 loss_funcs.append(torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
@@ -291,7 +295,7 @@ class LSTMPointingRecognition(nn.Module):
                         output_channels = 0
                         for class_count, class_weights in v:
                             output_channels = output_channels + class_count
-                            if class_count == 2:
+                            if class_count == 1:
                                 loss_funcs.append(torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))
                             else:
                                 loss_funcs.append(torch.nn.CrossEntropyLoss(weight=torch.tensor(np.array(class_weights, dtype=np.float32), device='cuda')))

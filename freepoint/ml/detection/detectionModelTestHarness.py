@@ -1540,6 +1540,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     if log:
         console.print(metrics_table)
     
+    print("Building Metrics Dictionairy")
     return {
         "Any Hit Count": any_hit,
         # one handed
@@ -1829,7 +1830,8 @@ def mean_metrics(model_config, metrics, metrics_path, metrics_plots, prediction_
 
 def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     metrics_csv = [*model_config]
-    title = f"{model_config[0]} ({model_config[3]}) | {model_config[1]} | {model_config[2]}"
+    title = f"{model_config[0]} ({model_config[3]}) - {model_config[1]} - {model_config[2]}"
+    print(title)
     metrics_table = Table(title=title)
     metrics_table.add_column("Metric")
     metrics_table.add_column("Value")
@@ -1839,6 +1841,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     metrics_table.add_row("Any Hit Count", f"{any_hit_mean:.2f}%", "At least one pointing event detected during pointing")
 
     # Accuracy Metrics
+    print("Getting classification confusion")
     trial_accuracy_mean = metrics['Accuracy']
     trial_recall_mean = metrics["Recall"]
     trial_precisionii_mean = metrics["Precision (II)"]
@@ -1877,6 +1880,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     metrics_table.add_row("False Positives (I)", f"{trial_fpi_mean:.2f}%", "Pointing event/s detected early/late on the pointing hand")
 
     # Frame Metrics
+    print("Getting per-frame classification confusion")
     frame_tp_mean = metrics['Frame-Level True Positive Rate']
     frame_tn_mean = metrics['Frame-Level True Negative Rate']
     frame_fp_mean = metrics['Frame-Level False Positive Rate']
@@ -1891,6 +1895,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     metrics_table.add_row("FN Rate", f"{frame_fn_mean:.2f}%", "False negative rate")
 
     # Pointing Latency
+    print("Getting Pointing Latency")
     true_latency = (metrics["Valid Detection Latencies"]) * 10
     true_latency_mean = true_latency.mean()
     true_latency_sd = true_latency.std()
@@ -1911,6 +1916,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     metrics_table.add_row("Late Invalid Event Latency", f"{late_false_latency_mean:.2f} (S.D.={late_false_latency_sd:.2f}, N={late_false_latency.shape[0]})", "Latency of invalid predictions after the hold phase")
 
     # Non-Pointing Latency
+    print("Getting Non-Pointing Latency")
     npg_latency = (metrics["Within Non-Pointing Gesture Raw Latencies"]) * 10
     npg_latency_mean = npg_latency.mean()
     npg_latency_sd = npg_latency.std()
@@ -1929,12 +1935,14 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     metrics_table.add_row("Post-Gesture Latency", f"{late_npg_latency_mean:.2f} (S.D.={late_npg_latency_sd:.2f}, N={late_npg_latency.shape[0]})", "Latency of predictions after non-pointing gestures")
 
     console.print(metrics_table)
+    print("Writing Metrics")
     with open(metrics_path, 'a') as metrics_file:
         metrics_file.write(f"{','.join([str(m) for m in metrics_csv])}\n")
 
     bin_count = 50
 
     # Pointing Gesture Latency
+    print("Creating Latency Plots")
     fig, axes = plt.subplots(ncols=3, figsize=(16, 8), sharey=True)
 
     ## Early
@@ -2057,6 +2065,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     plt.close(fig)
 
     # Class probabilities
+    print("Creating Missclassification Plots")
     tpi_class_probs = metrics["True Positive (I) Class Probabilities"]
     tpii_class_probs = metrics["True Positive (II) Class Probabilities"]
     fpi_class_probs = metrics["False Positive (I) Class Probabilities"]
@@ -2111,7 +2120,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
             fig.savefig(latency_fig_path)
             plt.close(fig)
 
-    return trial_accuracy_mean
+    return trial_accuracy_mean, model_config_path
 
 def plot_ROC(evaluation):
     pass
@@ -2224,14 +2233,15 @@ def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_
                         if future_except is not None:
                             console.log(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
                         while not lpocv_queue.empty():
-                            fold_idx, fold_eval = lpocv_queue.get()
-                            if fold_eval is None:
+                            fold_idx, fold_result = lpocv_queue.get()
+                            if fold_result is None:
                                 console.log(f"LPOCV Fold {fold_idx} could not be performed, see logs for error")
                             else:
+                                fold_eval, cf = fold_result
                                 trial_count = len(fold_eval["Behaviour"])
                                 pointing_trials = np.array(fold_eval["Is Pointing"]).sum()
                                 
-                                processed_evaluation, cf = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, fold_idx)
+                                processed_evaluation = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, fold_idx)
                                 classification_failures.append(cf)
 
                                 # TODO: Breakdown by behaviour
@@ -2280,16 +2290,14 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
     def process_threshold(grouped_trial_windows, dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, use_precomputed, p_bar, fold_idx, queue:Queue):
         try:
             model = model_builder(threshold, dual_pointing_resulution_strategy)
-            console.log("Model built, running eval")
             evaluation = evaluate_detection(model, using_joint_classes, pointing_class, dataset, grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx, use_precomputed)
-            console.log("Eval complete, freeing model")
             model.free()
-            console.log("Model Freed")
             queue.put((fold_idx, evaluation))
-            console.log("Eval put onto queue")
+            # return (fold_idx, evaluation)
         except Exception as e:
             console.print_exception() # f"\n".join(traceback.format_exception(e))
             queue.put((fold_idx, None))
+            # return (fold_idx, None)
     
     train_trials, validate_trials, test_trials, excluded_trial_groups = PointingDataset.lno_test_train_trial_split(
         trials, 0.3,
@@ -2314,7 +2322,7 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
     relaxed_eval = ("Relaxed (START & HOLD)", [pointing_class, pointing_class-1])
 
     model_configurations = get_model_configs(models, input_features, model_class_sizes, pointing_class, 1 if model_args.resample is None else model_args.resample)
-    with Progress(console=console) as p_bar, ThreadPoolExecutor(max_workers=workers) as executor:
+    with Progress(console=console, refresh_per_second=0.5) as p_bar, ThreadPoolExecutor(max_workers=workers) as executor:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
         threshold_task = p_bar.add_task("Evaluating current model configuration against thresholds", total=None)
         # multipoint = p_bar.add_task("Evaluating against different multiple pointing event resolution", total=None)
@@ -2340,45 +2348,42 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
 
                 console.log("Awaiting futures")
                 for future in as_completed(futures):
-                    console.log("Eval completed")
-                    # future_except = future.exception()
-                    # if future_except is not None:
-                    #     console.log(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
+                    print("Eval completed")
+                    try:
+                        future_except = future.exception(5)
+                        if future_except is not None:
+                            print(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
+                    except:
+                        console.print_exception(width=120, word_wrap=True, show_locals=True)
+
                     while not queue.empty():
-                        console.log(f"Future Completed")
-                        threshold_label, fold_eval = queue.get()
-                        if fold_eval is None:
-                            console.log(f"{threshold_label} | could not be performed, see logs for error")
+                        print(f"Future Completed")
+                        threshold_label, fold_result = queue.get()
+                        if fold_result is None:
+                            print(f"{threshold_label} | could not be performed, see logs for error")
                         else:
-                            console.log(f"{threshold_label} | Threshold evaluated")
+                            print(f"{threshold_label} | Threshold evaluated")
+                            fold_eval, classification_failures = fold_result
                             trial_count = len(fold_eval["Behaviour"])
                             pointing_trials = np.array(fold_eval["Is Pointing"]).sum()
+
+                            print(f"{threshold_label} | Processing Evaluation")
+                            processed_evaluation = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, threshold_label, log=False)
+
+                            print(f"{threshold_label} | Saving Metrics")
+                            handed_trial_accuracy_mean, model_config_path = save_metrics((model_name, strictness_level, threshold_label, dual_pointing_resulution_strategy), processed_evaluation, metrics_path, metrics_plots)
+
+                            print(f"{threshold_label} | Saving misclassifications: {model_config_path}")
+                            classification_failures.to_csv(join(model_config_path, f"ClassificationFailures_{threshold_label}.csv"), index=False)
                             
-                            console.log(f"{threshold_label} | Processing Evaluation")
-                            processed_evaluation, classification_failures = process_evaluation(fold_eval, f"{model_name} ({dual_pointing_resulution_strategy}) with {threshold_label} - {strictness_level}", trial_count, pointing_trials, threshold_label, log=True)
-                            strict_path = join(metrics_plots, strictness_level)
-                            if not isdir(strict_path):
-                                mkdir(strict_path)
-                            resolution_config_path = join(strict_path, dual_pointing_resulution_strategy)
-                            if not isdir(resolution_config_path):
-                                mkdir(resolution_config_path)
-                            model_config_path = join(resolution_config_path, model_name)
-                            if not isdir(model_config_path):
-                                mkdir(model_config_path)
-                            console.log(f"{threshold_label} | Saving misclassifications: {model_config_path}")
-                            classification_failures.to_csv(join(model_config_path, f"ClassificationFailures{threshold_label}.csv"), index=False)
-
-                            console.log(f"{threshold_label} | Saving Metrics")
-                            handed_trial_accuracy_mean = save_metrics((model_name, strictness_level, threshold_label, dual_pointing_resulution_strategy), processed_evaluation, metrics_path, metrics_plots)
-
                             # # TODO: Breakdown by behaviour
                             # if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
                             #     best_model_config = ((model_name, model_builder), (threshold_label, dual_pointing_resulution_strategy), pointing_class)
                             #     best_model_score = handed_trial_accuracy_mean
                         
-                            console.log(f"{threshold_label} | Comparing to best model")
+                            print(f"{threshold_label} | Comparing to best model")
                             if len(accepted_gt_pointing_labels) == 1 and handed_trial_accuracy_mean > best_model_score:
-                                console.log(f"{threshold_label} | Set as new best model")
+                                print(f"{threshold_label} | Set as new best model")
                                 best_model_config = ((model_name, model_builder, model_params, models[0].nan_strategy), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
                                 best_model_score = handed_trial_accuracy_mean
                         p_bar.advance(threshold_task)
@@ -2396,8 +2401,8 @@ def get_model_configs(models, input_features, model_class_sizes, pointing_class,
             "Require Contiguous StartOrHold Thresholded", 
             lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
-                (f"{i}-contiguous-startOrHoldThresholded-prior-to-hold_{t}-threshold", (t, i, 1, True, j)) 
-                for t in [0.5,0.55,0.6,0.65] for i in [3,5] for j in [0.6,0.65,0.7,0.75,0.8]
+                (f"{i}-contiguous-startOrHoldThresholded-prior-to-hold_{t}_{j}-thresholds", (t, i, 1, True, j)) 
+                for t in [0.5,0.55,0.6,0.65] for i in [3,5,7] for j in [0.6,0.65,0.7,0.75,0.8]
             ] if pointing_class > 1 else None, 
             False
         ),
