@@ -1373,6 +1373,7 @@ def evaluate_detection(
         evaluation_results["False Positives (III)"].append(false_positives_iii)
         evaluation_results["True Negatives"].append(true_negatives)
         evaluation_results["False Negatives"].append(false_negatives)
+
         evaluation_results["True Positive (I) Class Probabilities"].append(tpi_class_probs)
         evaluation_results["True Positive (II) Class Probabilities"].append(tpii_class_probs)
         evaluation_results["False Positive (I) Class Probabilities"].append(fpi_class_probs)
@@ -1539,6 +1540,28 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     
     if log:
         console.print(metrics_table)
+
+
+    classificication_class_probs = {}
+    for class_prob_label in [
+        "True Positive (I) Class Probabilities",
+        "True Positive (II) Class Probabilities",
+        "False Positive (I) Class Probabilities",
+        "False Positive (II) Class Probabilities",
+        "False Positive (III) Class Probabilities",
+        "True Negative Class Probabilities",
+        "False Negative Class Probabilities"
+    ]:
+        if class_prob_label in evaluation_results:
+            class_probs = evaluation_results[class_prob_label]
+            classificication_class_probs[class_prob_label] = []
+            if len(class_probs) > 0:
+                for i in range(len(class_probs)):
+                    if len(class_probs[i]) > 1:
+                        classificication_class_probs[class_prob_label].append(np.concatenate(class_probs[i], axis=0))
+                    elif len(class_probs[i]) > 0:
+                        classificication_class_probs[class_prob_label].append(class_probs[i])
+                classificication_class_probs[class_prob_label] = np.concatenate(classificication_class_probs[class_prob_label], axis=0)
     
     print("Building Metrics Dictionairy")
     return {
@@ -1558,15 +1581,13 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "False Positive Rate (III)": fpr_iii,
         "True Negative Rate": tnr,
         "False Negative Rate": fnr,
-        "True Negatives": np.concat(evaluation_results["True Negatives"], axis=1),
-        "False Negatives": np.concat(evaluation_results["False Negatives"], axis=1),
-        "True Positive (I) Class Probabilities": np.concat(evaluation_results["True Positive (I) Class Probabilities"], axis=1),
-        "True Positive (II) Class Probabilities": np.concat(evaluation_results["True Positive (II) Class Probabilities"], axis=1),
-        "False Positive (I) Class Probabilities": np.concat(evaluation_results["False Positive (I) Class Probabilities"], axis=1),
-        "False Positive (II) Class Probabilities": np.concat(evaluation_results["False Positive (II) Class Probabilities"], axis=1),
-        "False Positive (III) Class Probabilities": np.concat(evaluation_results["False Positive (III) Class Probabilities"], axis=1),
-        "True Negative Class Probabilities": np.concat(evaluation_results["True Negative Class Probabilities"], axis=1),
-        "False Negative Class Probabilities": np.concat(evaluation_results["False Negative Class Probabilities"], axis=1),
+        "True Positive (I) Class Probabilities": classificication_class_probs["True Positive (I) Class Probabilities"],
+        "True Positive (II) Class Probabilities": classificication_class_probs["True Positive (II) Class Probabilities"],
+        "False Positive (I) Class Probabilities": classificication_class_probs["False Positive (I) Class Probabilities"],
+        "False Positive (II) Class Probabilities": classificication_class_probs["False Positive (II) Class Probabilities"],
+        "False Positive (III) Class Probabilities": classificication_class_probs["False Positive (III) Class Probabilities"],
+        "True Negative Class Probabilities": classificication_class_probs["True Negative Class Probabilities"],
+        "False Negative Class Probabilities": classificication_class_probs["False Negative Class Probabilities"],
         # frame-level
         "Frame-Level True Positive Rate": handed_tp_rate,
         "Frame-Level False Positive Rate": handed_fp_rate,
