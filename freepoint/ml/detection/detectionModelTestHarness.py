@@ -2452,8 +2452,8 @@ def get_model_configs(models, input_features, model_class_sizes, pointing_class,
             "Require StartOrHold Thresholded", 
             lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
-                (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True, k))
-                for t in [0.65,0.7,0.75,0.8] for i in [3,5,7] for j in [1,2,3] for k in [0.7,0.75,0.8,0.85]
+                (f"{i}-start-prior-to-hold_{j}-buffer_{t}_{k}-thresholds", (t, i, j, True, k))
+                for t in [0.65,0.7,0.75,0.8] for i in [3,5,7] for j in [1,2,3] for k in [0.75,0.8,0.85, 0.9]
             ] if pointing_class > 1 else None,
             False
         ),
