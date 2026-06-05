@@ -2129,15 +2129,16 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
         ("FNP", "False Negative Class Probabilities", fn_class_probs)
     ]:
         print(f"Plotting {name} - {probs.shape}")
-        print(f"Plotting {name}")
         if probs.shape[0] > 0:
             fig, axes = plt.subplots(ncols=3, nrows=2, figsize=(16, 8), sharex=True, sharey=True)
             fig.suptitle(name)
             for i, j in [(i, j) for i in range(2) for j in range(3)]:
                 idx = (3*i) + j
+                print(i,j,idx)
                 class_probs = probs[:, idx]
-                start = np.min(class_probs)
-                end = np.max(class_probs)
+                print(class_probs)
+                start = np.nanmin(class_probs)
+                end = np.nanmax(class_probs)
                 hist_bins =  np.linspace(start, end, bin_count+1)
                 hist, _ = np.histogram(class_probs, bins=hist_bins, range=(start, end))
                 axes[i,j].hist(hist_bins[:-1], hist, histtype='bar', edgecolor='k', linewidth=0.2, weights=hist, color=class_colours[idx])
@@ -2147,6 +2148,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
                 if j < 1:
                     axes[i,j].set_ylabel(f"{hand_names[i]}")
                 del hist_bins, hist
+            print(f"Getting path for {name}")
             strict_path = join(metrics_plots, model_config[1])
             if not isdir(strict_path):
                 mkdir(strict_path)
@@ -2157,6 +2159,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
             if not isdir(model_config_path):
                 mkdir(model_config_path)
             latency_fig_path = join(model_config_path, f"ClassProb_{model_config[2]}_{s_name}.png")
+            print(f"Saving {latency_fig_path} plot")
             fig.savefig(latency_fig_path)
             plt.close(fig)
 
