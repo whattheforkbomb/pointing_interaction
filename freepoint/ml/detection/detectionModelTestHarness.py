@@ -134,15 +134,21 @@ class MockWrapper(DetectionModel):
         self.grouped_trial_windows = grouped_trial_windows
         self.mocked_response = None
         self.indices = None
+        self.output_shape = output_shape
         match output_shape:
             case "LEFT":
                 self.indices = [0,1,2]
             case "RIGHT":
                 self.indices = [3,4,5]
-            case "BOTH":
+            case _:
                 self.indices = [0,1,2,3,4,5]
 
-    def prepare_mock(self, trial_key:str, window_idx:int):
+    def prepare_mock(self, trial_key:str|None=None, window_idx:int|None=None):
+        if trial_key is None:
+            self.mocked_response = np.zeros((window_idx, 6))
+            self.mocked_response[:,[0,3]] = 0.95
+            return None
+        
         if trial_key not in self.grouped_trial_windows:
             self.mocked_response = None
             return f"Unable to locate precomputed {self.model} data for {trial_key}"
@@ -156,7 +162,7 @@ class MockWrapper(DetectionModel):
         return None
 
     def make_prediction(self, window):
-        if self.indices is None:
+        if self.output_shape is "JOINT":
             mock_resp = np.zeros((self.mocked_response.shape[0], 5))
             # null is the lowest values for null on the two hands, since the null is derived from the max probability that doesn't belong to the hand
             mock_resp[:, 0] = np.nanmin(self.mocked_response[:, [0,3]])
@@ -1037,7 +1043,7 @@ def evaluate_detection(
                     # print(f"What? {hand} | {hold_frames[0]} -> {hold_frames[1]} | {trial_frame}({window_start}, {on_hand.pointing_event}) | {gt[on_hand.pointing_event]} in {accepted_gt_pointing_labels} ({accepted_pointing_frames[on_hand.pointing_event]}, {gt}) | {latency}")
 
                 latency_failed.append(latency)
-        elif on_hand is not None and off_hand is not None:
+        elif on_hand is not None and off_hand is not None and accepted_pointing_frames.shape[0] > 0:
             missing_holds = np.concat(
                 (
                     on_hand.raw_labels[accepted_pointing_frames, :],
@@ -1045,7 +1051,7 @@ def evaluate_detection(
                 ) if hand else (
                     off_hand.raw_labels[accepted_pointing_frames, :],
                     on_hand.raw_labels[accepted_pointing_frames, :]
-                ), axis=0
+                ), axis=(1 if accepted_pointing_frames.shape[0]>1 else 0)
             )
             if missing_holds.ndim < 2:
                 missing_holds = missing_holds.reshape(1, missing_holds.shape[0])
@@ -1122,7 +1128,7 @@ def evaluate_detection(
                 (
                     np.zeros(right_hand.raw_labels.shape[1]) if left_hand is None else left_hand.raw_labels,
                     np.zeros(left_hand.raw_labels.shape[1]) if right_hand is None else right_hand.raw_labels
-                ), axis=0
+                ), axis=1
             )
             if raw_labels.ndim < 2:
                 raw_labels = raw_labels.reshape(1, raw_labels.shape[0])
@@ -1333,6 +1339,14 @@ def evaluate_detection(
             l_len = len(latency_failed)
             p_bar.advance(windows_task)
         p_bar.remove_task(windows_task)
+
+        # Reset the buffers to NULL pointing between trials
+        if use_precomputed:
+            for dm in [model.detection_model, model.left_handed_detection_model, model.right_handed_detection_model]:
+                if dm is not None:
+                    dm.prepare_mock(window_idx=model.prediction_length)
+            for i in range(model.event_buffer.shape[0]):
+                model.detect_pointing(model_in)
 
         if len(failed_predictions) > 0:
             console.log(f"Predictions were not made for the following windows for trial '{trial_key}':\n{''.join(failed_predictions)}")
@@ -1556,12 +1570,15 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
             class_probs = evaluation_results[class_prob_label]
             classificication_class_probs[class_prob_label] = []
             if len(class_probs) > 0:
+                # print(class_probs)
                 for i in range(len(class_probs)):
                     if len(class_probs[i]) > 1:
                         classificication_class_probs[class_prob_label].append(np.concatenate(class_probs[i], axis=0))
                     elif len(class_probs[i]) > 0:
-                        classificication_class_probs[class_prob_label].append(class_probs[i])
+                        classificication_class_probs[class_prob_label].append(class_probs[i][0])
+                # print(classificication_class_probs)
                 classificication_class_probs[class_prob_label] = np.concatenate(classificication_class_probs[class_prob_label], axis=0)
+                print(classificication_class_probs)
     
     print("Building Metrics Dictionairy")
     return {
@@ -2111,6 +2128,8 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
         ("TNP", "True Negative Class Probabilities", tn_class_probs),
         ("FNP", "False Negative Class Probabilities", fn_class_probs)
     ]:
+        print(f"Plotting {name} - {probs.shape}")
+        print(f"Plotting {name}")
         if probs.shape[0] > 0:
             fig, axes = plt.subplots(ncols=3, nrows=2, figsize=(16, 8), sharex=True, sharey=True)
             fig.suptitle(name)
