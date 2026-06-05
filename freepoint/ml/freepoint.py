@@ -83,8 +83,8 @@ class MockWrapper(DetectionModel):
     '''
         @argument indices: Which indices from the model output should be used (dependent on the hand)
     '''
-    def __init__(self, precomputed_output_dir, indices:list[int]):
-        self.model = precomputed_output_dir
+    def __init__(self, precomputed_output_dir, indices:list[int], window_size, prediction_length):
+        super().__init__(f"PC - {precomputed_output_dir}", window_size, prediction_length)
         self.grouped_trial_windows = {}
         self.mocked_response = None
         self.mocking_error = None
@@ -93,13 +93,13 @@ class MockWrapper(DetectionModel):
     def prepare_mock(self, trial_key:str, window_idx:int):
         if trial_key not in self.grouped_trial_windows:
             self.mocked_response = None
-            self.mocking_error = f"Unable to locate precomputed {self.model} data for {trial_key}"
+            self.mocking_error = f"Unable to locate precomputed {self.model_name} data for {trial_key}"
             return 
         
         windows = self.grouped_trial_windows.get[trial_key]
         if len(windows) >= window_idx:
             self.mocked_response = None
-            self.mocking_error = f"Unable to locate precomputed {self.model} data for window {window_idx} in {trial_key}"
+            self.mocking_error = f"Unable to locate precomputed {self.model_name} data for window {window_idx} in {trial_key}"
             return
         
         self.mocked_response = windows[window_idx]
@@ -216,6 +216,7 @@ class VectorPredictor():
 
 class OneHandedModelWrapper(DetectionModel):
     def __init__(self, left: DetectionModel, right: DetectionModel, executor: ThreadPoolExecutor|None=None, timeout_seconds:int = 2):
+        super().__init__(f"2x One-Handed {left.name}", left.window_size, left.prediction_length)
         self.left = left
         self.right = right
         self.executor = executor
@@ -238,13 +239,23 @@ class OneHandedModelWrapper(DetectionModel):
         return np.concatenate((left_out, right_out), axis=1 if left_out.ndim > 1 else 0)
     
 class GestureDetection():
-    def __init__(self, model: DetectionModel, output_decoders: tuple[OutputDecoder, OutputDecoder], one_handed:bool=False, executor: ThreadPoolExecutor|None = None):
+    FIRST_EVENT = "FIRST"
+    HIGHEST_CONFIDENCE = "CONFIDENCE"
+    OMIT = "OMIT"
+
+    def __init__(
+            self, model: DetectionModel, output_decoders: tuple[OutputDecoder, OutputDecoder], 
+            frame_duration_ms:int, 
+            executor: ThreadPoolExecutor|None = None
+    ):
         self.left_hand_decoder = output_decoders[0]
         self.right_hand_decoder = output_decoders[1]
         self.executor = executor
         self.detection_model = model
         self.prediction_length = self.detection_model.prediction_length
-        self.pool = None
+        selection_time_min = 962.61 - 248.51 # median and iqr. of the selection time from (Whiffing. J, et. al, 2025), this will capture 75% of trials from their study.
+        event_buffer_len = int(np.ceil(selection_time_min / (frame_duration_ms * self.detection_model.prediction_length))) # get the number of windows that represents the 'minimum' selection duration
+        self.event_buffer = np.zeros(event_buffer_len)
 
     @staticmethod
     def get_handed_probabilities(class_probabilities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -262,21 +273,66 @@ class GestureDetection():
                 left = class_probabilities[:, :3].copy()
                 right = class_probabilities[:, 3:].copy()
         
-        return left, right
+        return left, right, 2 if class_probabilities.shape[1] > 4 else 1
 
     def process_window(self, window: np.ndarray):
+
+        def take_first(left, right):
+            if left.pointing_event[0] < right.pointing_event[0]:
+                right.pointing_event = None
+            else:
+                left.pointing_event = None
+        
+        def take_most_confident(left, right, pointing_class):
+            if left.raw_labels[left.pointing_event[1], pointing_class] > right.raw_labels[right.pointing_event[1], pointing_class]:
+                right.pointing_event = None
+            else:
+                left.pointing_event = None
+        
+        def omit_both(left, right, left_buffer, right_buffer):
+            if left_buffer[-1] and not right_buffer[-1]:
+                right.pointing_event = None
+            elif right_buffer[-1] and not left_buffer[-1]:
+                left.pointing_event = None
+            else:
+
+
         class_probabilities = self.detection_model.make_prediction(window)
-        left_class_probabilities, right_class_probabilities = GestureDetection.get_handed_probabilities(class_probabilities)
+        left_class_probabilities, right_class_probabilities, pointing_class = GestureDetection.get_handed_probabilities(class_probabilities)
         
+        left_pointing = self.left_hand_decoder.decode_output(left_class_probabilities)
+        right_pointing = self.left_hand_decoder.decode_output(right_class_probabilities)
+
+        if left_pointing is not None and right_pointing is not None:
+            if left_pointing.pointing_event is not None and right_pointing.pointing_event is not None:
+                # how to choose the correct event
+                match self.two_hand_strategy:
+                    case GestureDetection.FIRST_EVENT:
+                        take_first(left_pointing, right_pointing)
+
+                    case GestureDetection.HIGHEST_CONFIDENCE:
+                        
+
+                    case GestureDetection.OMIT:
+                        
+                    case _:
+                        # Do nothing
+                        pass
+
+        if left_pointing.pointing_event is not None and np.any(self.event_buffer[:] > left_pointing.raw_labels[left_pointing.pointing_event, self.pointing_class]):
+                left_pointing.pointing_event = None
+        if right_pointing.pointing_event is not None and np.any(self.event_buffer[:] > right_pointing.raw_labels[right_pointing.pointing_event, self.pointing_class]):
+            right_pointing.pointing_event = None
 
 
-    @staticmethod
-    def build(models, model_args, model_kwargs, decoder, decoder_args, decoder_kwargs):
-        
-        
-        return GestureDetection(
 
-        )
+    # @staticmethod
+    # def build(models, model_args, model_kwargs, decoder, decoder_args, decoder_kwargs):
+        
+        
+    #     return GestureDetection(
+
+    #     )
 
 class FreePoint():
 
