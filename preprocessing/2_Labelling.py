@@ -140,7 +140,7 @@ def save_override(participant_id, condition, trial_idx, overrides, path, metadat
     # if metadata_updated:
     if "GESTURE" in overrides:
         metadata[participant_id]["Conditions"][f"{condition[0]}_{condition[1]}"]["Trials"][str(trial_idx)]["GESTURE"] = overrides["GESTURE"]
-        print(f"Updating gesture metadata: {metadata[participant_id]["Conditions"][f"{condition[0]}_{condition[1]}"]["Trials"][str(trial_idx)]}\nWriting to: {path}")
+        print(f"Updating gesture metadata: {metadata[participant_id]['Conditions'][f'{condition[0]}_{condition[1]}']['Trials'][str(trial_idx)]}\nWriting to: {path}")
         with open(path, 'w') as manifest_file:
             manifest_str = json.dumps(metadata)
             manifest_file.writelines(manifest_str)

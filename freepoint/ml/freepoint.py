@@ -6,6 +6,10 @@ sys.path.insert(1, script_root)
 from ml.detection.detection_model_training import get_features, GraphPointingRecognition, LSTMPointingRecognition, TCNPointingRecognition
 from ml.common.core_model_training import ModelKeys, load_input_features, load_output_features, unpack_batch, fill_nan, UPPER_BODY_SKELETON_JOINTS, EASY_NON_POINTING, HARD_NON_POINTING
 
+# Parallel Processing
+from concurrent.futures import ThreadPoolExecutor, CancelledError
+from queue import Queue
+
 from pathlib import Path
 from os import mkdir, listdir
 
@@ -17,13 +21,14 @@ import pandas as pd
 import torch
 from hmmlearn.hmm import GaussianHMM
 
+
 class DetectionModel():
     def __init__(self, model_name, window_size, prediction_length):
         self.window_size = window_size
         self.prediction_length = prediction_length
         self.model_name = model_name
 
-    def make_prediction(self, window):
+    def make_prediction(self, window) -> np.ndarray:
         raise NotImplementedError("Please Implement this method")
 
 class HMMWrapper(DetectionModel):
@@ -53,7 +58,7 @@ class HMMWrapper(DetectionModel):
         return lambda df, trial_key, phase_frame_indices: fill_nan(df, input_features, output_features, expected_trial_length, log=(gap_fill_log_file, trial_key) if gap_fill_log_file is not None else gap_fill_log_file, phase_frame_indices=phase_frame_indices)
 
     # Given a window of input frames, return class probabilities for predicted frames
-    def make_prediction(self, window):
+    def make_prediction(self, window) -> np.ndarray:
         def viterbi_decode(X):
             logprob, states = self.model.decode(X, algorithm='viterbi')
             return logprob, states
@@ -80,7 +85,6 @@ class MockWrapper(DetectionModel):
     '''
     def __init__(self, precomputed_output_dir, indices:list[int]):
         self.model = precomputed_output_dir
-        # TODO: Load precomputed data, group windows by trial and resample_idx
         self.grouped_trial_windows = {}
         self.mocked_response = None
         self.mocking_error = None
@@ -100,7 +104,7 @@ class MockWrapper(DetectionModel):
         
         self.mocked_response = windows[window_idx]
 
-    def make_prediction(self, window):
+    def make_prediction(self, window) -> np.ndarray:
         return self.mocked_response[:, self.indices]
 
 class NetworkWrapper(DetectionModel):
@@ -132,7 +136,7 @@ class NetworkWrapper(DetectionModel):
         self.nan_strategy = self.model.nan_strategy
 
     # Given a window of input frames, return class probabilities for predicted frames
-    def make_prediction(self, window):
+    def make_prediction(self, window) -> np.ndarray:
         assert window.shape[0] == self.window_size
         assert window.shape[1] == self.model._input_size
 
@@ -205,3 +209,76 @@ class OutputDecoder():
 
     def decode_output(self, prediction_labels) -> PointingDetection:
         raise NotImplementedError("Please Implement this method")
+    
+class VectorPredictor():
+    def __init__(self, model):
+        pass
+
+class OneHandedModelWrapper(DetectionModel):
+    def __init__(self, left: DetectionModel, right: DetectionModel, executor: ThreadPoolExecutor|None=None, timeout_seconds:int = 2):
+        self.left = left
+        self.right = right
+        self.executor = executor
+        self.timeout_seconds = timeout_seconds
+
+    def make_prediction(self, window):
+        if self.executor is not None:
+            left_out = self.executor.submit(self.left.make_prediction, window)
+            right_out = self.right.make_prediction(window)
+            try:
+                left_out = left_out.result(self.timeout_seconds)
+            except CancelledError as ce:
+                left_out = np.zeros_like(right_out)
+            except Exception as ex:
+                left_out = np.zeros_like(right_out)
+        else:
+            left_out = self.left.make_prediction(window)
+            right_out = self.right.make_prediction(window)
+
+        return np.concatenate((left_out, right_out), axis=1 if left_out.ndim > 1 else 0)
+    
+class GestureDetection():
+    def __init__(self, model: DetectionModel, output_decoders: tuple[OutputDecoder, OutputDecoder], one_handed:bool=False, executor: ThreadPoolExecutor|None = None):
+        self.left_hand_decoder = output_decoders[0]
+        self.right_hand_decoder = output_decoders[1]
+        self.executor = executor
+        self.detection_model = model
+        self.prediction_length = self.detection_model.prediction_length
+        self.pool = None
+
+    @staticmethod
+    def get_handed_probabilities(class_probabilities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        match class_probabilities.shape[1]:
+            case 3: # Joint Labels     | [NULL, LEFT_HOLD, RIGHT_HOLD]
+                left = class_probabilities[:, [0,1]].copy()
+                right = class_probabilities[:, [0,2]].copy()
+            case 4: # MultiHead Labels | LEFT: [NULL, HOLD], RIGHT: [NULL, HOLD]
+                left = class_probabilities[:, :2].copy()
+                right = class_probabilities[:, 2:].copy()
+            case 5: # Joint Labels     | [NULL, LEFT_HOLD, RIGHT_HOLD]
+                left = class_probabilities[:, [0,1,2]].copy()
+                right = class_probabilities[:, [0,3,4]].copy()
+            case 6:  # MultiHead Labels | LEFT: [NULL, START, HOLD], RIGHT: [NULL, START, HOLD]
+                left = class_probabilities[:, :3].copy()
+                right = class_probabilities[:, 3:].copy()
+        
+        return left, right
+
+    def process_window(self, window: np.ndarray):
+        class_probabilities = self.detection_model.make_prediction(window)
+        left_class_probabilities, right_class_probabilities = GestureDetection.get_handed_probabilities(class_probabilities)
+        
+
+
+    @staticmethod
+    def build(models, model_args, model_kwargs, decoder, decoder_args, decoder_kwargs):
+        
+        
+        return GestureDetection(
+
+        )
+
+class FreePoint():
+
+    def __init__(gesture_detection: GestureDetection, vector_prediction: VectorPredictor):
+        pass
