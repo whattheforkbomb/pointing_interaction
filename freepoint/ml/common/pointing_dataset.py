@@ -45,7 +45,7 @@ class PointingDataset(Dataset):
     def __init__(self, data: list, gap_filling: Callable[[pd.DataFrame, str, dict[str,int]], pd.DataFrame | None], 
                  feature_extractor: Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray, np.ndarray] | None], 
                  predicted_frames: int = -1, cache_limit: int = 1024, loaded_data_frames = OrderedDict(), 
-                 flatten_sequences = False
+                 flatten_sequences = False, resample = 1
     ):
         self.data = data
         self.loaded_data_frames = loaded_data_frames
@@ -54,6 +54,7 @@ class PointingDataset(Dataset):
         self.predicted_frames = predicted_frames
         self.cache_limit = cache_limit
         self.flatten_sequences = flatten_sequences
+        self.frame_length_ms = 10 * resample
 
     @staticmethod
     def lno_test_train_trial_split(trials: dict, test_ratio: float, nesting_extractor: Callable[[dict[str, Any]], str], lnocv_field_extractor: Callable[[dict[str, Any]], str]):
@@ -967,4 +968,4 @@ class PointingDatasetBuilder():
         step_size = self.window_size * self.sample_rate if self.window_size > 0 else self.sample_rate
         print(f"First window frame count: {self.windows[0][2].shape}, step size = {step_size}\nFirst Window: {self.windows[0][2]}")
 
-        return PointingDataset(self.windows, self.gap_filling, self.feature_extractor, self.predicted_frames, self.cache_limit, loaded_data_frames=self.cache, flatten_sequences=self.flatten_sequences), dataset_breakdown, excluded_breakdown
+        return PointingDataset(self.windows, self.gap_filling, self.feature_extractor, self.predicted_frames, self.cache_limit, loaded_data_frames=self.cache, flatten_sequences=self.flatten_sequences, resample=self.sample_rate), dataset_breakdown, excluded_breakdown
