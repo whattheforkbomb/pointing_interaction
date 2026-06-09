@@ -238,6 +238,19 @@ class OneHandedModelWrapper(DetectionModel):
 
         return np.concatenate((left_out, right_out), axis=1 if left_out.ndim > 1 else 0)
     
+# TODO:
+# - Adjust detection to manage a PointingEvent for each hand.
+# - When not None, it describes an ongoing event, with the index for first frame of the pointing hold phase.
+#     If the end has been detected (Hold followed by NULL), we track the frame for the end of the hold phase.
+#     otherwise, we wait for the next window to check if the gesture has ended.
+# - While a pointing event is ongoing, we'll need to track the input frames to get the user pose during the gesture
+#   ? We might want to raise a pointing event during a gesture, if we want live feedback or interaction, for example
+# - When the end of a hold phase is detected, we raise the pointing event.
+#     - We'll need to take the pointing pose for the frames
+#     - Ideally identify the most 'likely' frame
+#     - Have the Vector Prediction thread evaluate the pointing event.
+#     - We may want to track the target positions, either in global space, or in the egocentric space...
+# - Once an event has been detected, we should suppress subsequent events, based on the expected selection/gesture time from our prior work.
 class GestureDetection():
     FIRST_EVENT = "FIRST"
     HIGHEST_CONFIDENCE = "CONFIDENCE"
