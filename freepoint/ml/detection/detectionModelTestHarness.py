@@ -598,7 +598,7 @@ class FreePointDetection():
         self.pointing_class = pointing_class
         self.one_handed = one_handed
         frame_ms = 10*resample
-        selection_time_min = 962.61 - 248.51 # mean and std.dev. of the selection time from (Whiffing. J, et. al, 2025)
+        selection_time_min = 728.61 - 105.63 # median and IQR of the start phase in Casual Pointing from (Whiffing. J, et. al, 2025)
         event_buffer_len = int(np.ceil(selection_time_min / (frame_ms * self.prediction_length))) # get the number of windows that represents the 'minimum' selection duration
         self.event_buffer = np.zeros(event_buffer_len)
         model_description = f"using an underlying {'1' if one_handed else '2'} handed {self.detection_model.model_name} model" if self.detection_model is not None else f"using 2 underlying (Left: {self.left_handed_detection_model.model_name}, Right: {self.right_handed_detection_model.model_name}) models, one for each hand"
