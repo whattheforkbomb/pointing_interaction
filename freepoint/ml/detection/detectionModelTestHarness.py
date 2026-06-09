@@ -2387,7 +2387,7 @@ def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_
 
 def test_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers=6, precomputed=None):
     def process_threshold(grouped_trial_windows, dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, use_precomputed, p_bar, fold_idx, queue:Queue, exit_event:Event):
-        if e.is_set():
+        if exit_event.is_set():
             queue.put((None, None))
             return
         try:
