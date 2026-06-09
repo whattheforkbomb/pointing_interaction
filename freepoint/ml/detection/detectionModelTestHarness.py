@@ -1566,7 +1566,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "False Negative Class Probabilities"
     ]:
         if class_prob_label in evaluation_results:
-            print(class_prob_label)
+            # print(class_prob_label)
             class_probs = evaluation_results[class_prob_label]
             classificication_class_probs[class_prob_label] = []
             if len(class_probs) > 0:
@@ -2102,9 +2102,9 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     fig.savefig(latency_fig_path)
     plt.close(fig)
 
-    print("Class Probabilities")
+    # print("Class Probabilities")
     # Class probabilities
-    print("Creating Missclassification Plots")
+    # print("Creating Missclassification Plots")
     tpi_class_probs = metrics["True Positive (I) Class Probabilities"]
     tpii_class_probs = metrics["True Positive (II) Class Probabilities"]
     fpi_class_probs = metrics["False Positive (I) Class Probabilities"]
@@ -2118,7 +2118,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
         "#790D0D", "#A72020","#DD7474",
         "#0D3379", "#205BA7","#74A2DD",
     ]
-    class_names = ["Null", "Start", "Hold"]
+    class_names = ["P(Null)", "P(Start)", "P(Hold)"]
     hand_names = [("On Hand", "Left"), ("Off Hand", "Right")]
     start = 0.
     end = 1.
@@ -2129,13 +2129,13 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
             ("True Positive (II)", tpii_class_probs, 0)
         ]),
         ("FalsePositives", "False Positives Class Probabilities", [
-            ("FPiP", fpi_class_probs, 0),
-            ("FPiiP", fpii_class_probs, 0),
-            ("FPiiiP", fpiii_class_probs, 1)
+            ("False Positive (I)", fpi_class_probs, 0),
+            ("False Positive (II)", fpii_class_probs, 0),
+            ("False Positive (III)", fpiii_class_probs, 1)
         ]),
         ("Negatives", "Negative Trial Class Probabilities", [
-            ("TNP", tn_class_probs, 1),
-            ("FNP", fn_class_probs, 0)
+            ("True Negative", tn_class_probs, 1),
+            ("False Negative", fn_class_probs, 0)
         ])
     ]:
         # print(f"Plotting {name} - {probs.shape}")
@@ -2160,7 +2160,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
 
                     if j > 0:
                         axes[j,i].set_xlabel(f"{p_name} Probability")
-                    axes[j, i].hist([hist_bins[:-1] for _ in range(3)], [hist_bins for _ in range(3)], histtype='bar', edgecolor='k', linewidth=0.2, weights=hand_hist_data, color=hand_hist_colours, label=hand_hist_labels)
+                    axes[j, i].hist([hist_bins[:-1] for _ in hand_hist_data], hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=hand_hist_data, color=hand_hist_colours, label=hand_hist_labels)
                     axes[j, i].legend()
                     # del hand_hist_data, hand_hist_colours, hand_hist_labels
             # print(f"Getting path for {name}")
@@ -2204,6 +2204,9 @@ def group_windows_by_trial(dataset, fields=None):
 def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots):
     def process_lpocv_fold(fold_grouped_trial_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, p_bar, lpocv_task, fold_idx, lpocv_queue:Queue, e:Event):
         try:
+            if e.is_set():
+                lpocv_queue.put((None, None))
+                return
             model = model_builder(threshold, dual_pointing_resulution_strategy)
             evaluation, classification_failures = evaluate_detection(model, using_joint_classes, pointing_class, lpocv_dataset, fold_grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx, exit_event=e)
             model.free()
@@ -2384,6 +2387,9 @@ def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_
 
 def test_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers=6, precomputed=None):
     def process_threshold(grouped_trial_windows, dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, use_precomputed, p_bar, fold_idx, queue:Queue, exit_event:Event):
+        if e.is_set():
+            queue.put((None, None))
+            return
         try:
             model = model_builder(threshold, dual_pointing_resulution_strategy)
             evaluation = evaluate_detection(model, using_joint_classes, pointing_class, dataset, grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx, use_precomputed, exit_event)
@@ -2439,11 +2445,15 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
         threshold_task = p_bar.add_task("Evaluating current model configuration against thresholds", total=None)
         # multipoint = p_bar.add_task("Evaluating against different multiple pointing event resolution", total=None)
         for model_name, model_builder, thresholds, strict_evaluation_only in model_configurations:
+            if cancelled:
+                break
             # Some decoders may not be applicable to all underlying models due to the number of classes they predict, so we want to skip if the case.
             if thresholds is None:
                 console.print(f"Skipping {model_name} as it is not applicable for the underlying model")
                 continue
             for strictness_level, accepted_gt_pointing_labels in [strict_eval] if strict_evaluation_only else [relaxed_eval, strict_eval]:
+                if cancelled:
+                    break
                 if len(accepted_gt_pointing_labels) > pointing_class:
                     console.print(f"Skipping {strictness_level} evaluation as there are no start phases in the ground truth")
                     continue
@@ -2457,9 +2467,11 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                     f = executor.submit(process_threshold, grouped_trials, dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_late_distance, dual_pointing_resulution_strategy, precomputed is not None, p_bar, fold_idx, queue, exit_event)
                     futures.append(f)
 
-                console.log("Awaiting futures")
+                # console.log("Awaiting futures")
                 for future in as_completed(futures):
-                    print("Eval completed")
+                    if cancelled:
+                        break
+                    # print("Eval completed")
                     try:
                         future_except = future.exception(5)
                         if future_except is not None:
