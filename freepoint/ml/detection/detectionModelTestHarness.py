@@ -32,6 +32,7 @@ from ml.detection.detection_model_training import get_features, GraphPointingRec
 
 ## Eval and plotting
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, precision_recall_fscore_support
+from scipy.ndimage import median_filter
 import matplotlib.pyplot as plt
 import matplotlib as mpl
 
@@ -434,39 +435,42 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
         detected_pointing_phases[:] = (predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label] >= self.threshold)
         hold_prob = prediction_labels[:, self.pointing_label]
         possible_pointing_events = np.copy(detected_pointing_phases)
-            
+        pointing_event = None
         # Find frames for which pointing was predicted and adjust for buffer length
         hold_phase_indices = (np.nonzero(possible_pointing_events)[0] + buffer_size).tolist()
-        # Get buffer + current predictions
-        is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
-        is_start[:buffer_size] = self.buffer
-        if self.treat_hold_as_start:
-            if self.start_threshold is not None:
-                is_start[buffer_size:] = (predicted_pointing_class[:] == self.pointing_label-1) | ((predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label-1] >= self.start_threshold))
+        if len(hold_phase_indices) > 0:
+            # Get buffer + current predictions
+            is_start = np.zeros(buffer_size + predicted_pointing_class.shape[0])
+            is_start[:buffer_size] = self.buffer
+            if self.treat_hold_as_start:
+                if self.start_threshold is not None:
+                    is_start[buffer_size:] = (predicted_pointing_class[:] == self.pointing_label-1) | ((predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label-1] >= self.start_threshold))
+                else:
+                    is_start[buffer_size:] = (predicted_pointing_class[:] > 0)
             else:
-                is_start[buffer_size:] = (predicted_pointing_class[:] > 0)
-        else:
-            is_start[buffer_size:] = ((predicted_pointing_class[:] == self.pointing_label-1) | (prediction_labels[:, self.pointing_label-1] >= self.start_threshold)) if self.start_threshold is not None else (predicted_pointing_class[:] == self.pointing_label-1)
-        # For each pointing prediction, validate that start_phase_count frames were predicted as start phase prior to it
-        for idx in hold_phase_indices:
-            found_start_sequences = np.correlate(is_start[idx-buffer_size:idx] > 0, self.valid_sequence_mask) >= self.min_start_sequence_length
-            # Remove pointing detections if there is less than the required number of the start phase being predicted
-            if not np.any(found_start_sequences):
-                possible_pointing_events[idx-buffer_size] = False
-        
-        # Update buffer with current start phase predictions
-        self.buffer = np.array(is_start[is_start.shape[0]-buffer_size:])
+                is_start[buffer_size:] = ((predicted_pointing_class[:] == self.pointing_label-1) | (prediction_labels[:, self.pointing_label-1] >= self.start_threshold)) if self.start_threshold is not None else (predicted_pointing_class[:] == self.pointing_label-1)
+            # For each pointing prediction, validate that start_phase_count frames were predicted as start phase prior to it
+            # smoothed = median_filter(is_start, 3)
+            for idx in hold_phase_indices:
+                # found_start_sequences = np.correlate(smoothed[idx-buffer_size:idx] > 0, self.valid_sequence_mask) >= self.min_start_sequence_length
+                found_start_sequences = np.correlate(is_start[idx-buffer_size:idx] > 0, self.valid_sequence_mask) >= self.min_start_sequence_length
+                # Remove pointing detections if there is less than the required number of the start phase being predicted
+                if not np.any(found_start_sequences):
+                    possible_pointing_events[idx-buffer_size] = False
+            
+            # Update buffer with current start phase predictions
+            self.buffer = np.array(is_start[is_start.shape[0]-buffer_size:])
 
-        # Extract pointing detection (if any)
-        pointing_event = np.nonzero(possible_pointing_events)
-        if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
-            pointing_event = None
-        else:
-            best = 0
-            for i in pointing_event[0]:
-                if hold_prob[i] > best:
-                    pointing_event = i
-                    best = hold_prob[i]
+            # Extract pointing detection (if any)
+            pointing_event = np.nonzero(possible_pointing_events)
+            if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
+                pointing_event = None
+            else:
+                best = 0
+                for i in pointing_event[0]:
+                    if hold_prob[i] > best:
+                        pointing_event = i
+                        best = hold_prob[i]
 
         return PointingDetection(prediction_labels, detected_pointing_phases, possible_pointing_events, pointing_event)
 
@@ -2452,8 +2456,8 @@ def get_model_configs(models, input_features, model_class_sizes, pointing_class,
             "Require StartOrHold Thresholded", 
             lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
-                (f"{i}-start-prior-to-hold_{j}-buffer_{t}_{k}-thresholds", (t, i, j, True, k))
-                for t in [0.65,0.7,0.75,0.8] for i in [3,5,7] for j in [1,2,3] for k in [0.75,0.8,0.85, 0.9]
+                (f"{i}-start-prior-to-hold_1-buffer_{t}_{k}-thresholds", (t, i, 1, True, k))
+                for t in [0.7,0.75,0.8] for i in [3,5,7]for k in [0.75,0.8,0.85,0.9]
             ] if pointing_class > 1 else None,
             False
         ),
@@ -2611,7 +2615,7 @@ def main(checkpoint_dir, model_path, architecture, expected_trial_length, input_
     if not isdir(metrics_plots):
         mkdir(metrics_plots)
     with open(metrics_path, 'w') as metrics_file:
-        metrics_file.write("Config Name,Strictness,Threshold,Dual Pointing Event Resolution Strategy,Any Hit,Accuracy,True Positive Rate (I),True Positive Rate (II),True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Positive Rate (III),False Negative Rate,Recall,Precision (I),Precision (II),F1 (I),F1 (II),Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Early Latency (Mean),Early Latency (Std.Dev.),Valid Latency (Mean),Valid Latency (Std.Dev.),Late Latency (Mean),Late Latency (Std.Dev.),Pre Non-Pointing Latency (Mean),Pre Non-Pointing Latency (Std.Dev.),Within Non-Pointing Latency (Mean),Within Non-Pointing Latency (Std.Dev.),Post Non-Pointing Latency (Mean),Post Non-Pointing Latency (Std.Dev.)\n")
+        metrics_file.write("Config Name,Strictness,Threshold,Dual Pointing Event Resolution Strategy,Any Hit,Accuracy,Recall,Precision (I),Precision (II),F1 (I),F1 (II),True Positive Rate (I),True Positive Rate (II),True Negative Rate,False Positive Rate,False Positive Rate (I),False Positive Rate (II),False Positive Rate (III),False Negative Rate,Frame-Level TPR,Frame-Level TNR,Frame-Level FPR,Frame-Level FNR,Early Latency (Mean),Early Latency (Std.Dev.),Valid Latency (Mean),Valid Latency (Std.Dev.),Late Latency (Mean),Late Latency (Std.Dev.),Pre Non-Pointing Latency (Mean),Pre Non-Pointing Latency (Std.Dev.),Within Non-Pointing Latency (Mean),Within Non-Pointing Latency (Std.Dev.),Post Non-Pointing Latency (Mean),Post Non-Pointing Latency (Std.Dev.)\n")
 
     precomputed_trials = None
     precomputed_dir_path = Path(join(checkpoint_dir, "precomputed_model_output"))
