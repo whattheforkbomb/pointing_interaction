@@ -17,7 +17,9 @@ from functools import reduce
 
 # Parallel Processing
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Event
 from queue import Queue
+import signal
 
 ## Data
 from pathlib import Path
@@ -565,7 +567,7 @@ class FreePointDetection():
             del self.left_handed_detection_model
         if self.right_handed_detection_model is not None:
             del self.right_handed_detection_model
-        if self.pool is not None and self.internal_pool:
+        if self.internal_pool:
             self.pool.shutdown()
 
     def __init__(self, detection_models:list[Callable[[],DetectionModel]], output_decoder_builder:Callable[[],OutputDecoder], input_features, class_sizes, pointing_class:int, resample:int, one_handed=False, two_hand_strategy:str|None=None, pool:ThreadPoolExecutor|None=None):
@@ -577,8 +579,11 @@ class FreePointDetection():
             self.right_handed_detection_model = detection_models[1]()
             self.feature_indices = self.get_feature_indices(input_features)
             self.prediction_length = self.left_handed_detection_model.prediction_length
-            self.pool = ThreadPoolExecutor(max_workers=2) if pool is None else pool
-            self.internal_pool = pool is None
+            if pool is None:
+                self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="Detection")
+                self.internal_pool = True
+            else:
+                self.pool = pool
         else:
             self.detection_model = detection_models[0]()
             self.left_handed_detection_model = None
@@ -964,7 +969,7 @@ def evaluate_detection(
         model:FreePointDetection, using_joint_classes: bool, pointing_class: int,
         dataset:PointingDataset, trials:dict[str,tuple[dict[str,Any],list[tuple[int,int,int]]]], 
         p_bar:Progress, accepted_gt_pointing_labels:list[int], distance:int, fold_idx:int, 
-        use_precomputed:bool=False
+        use_precomputed:bool=False, exit_event:Event|None = None
     ):
     # TP (I) - Pointing detected only during the hold phase of a pointing gesture
     # TP (I) - Pointing detected only during the hold phase of a pointing gesture
@@ -974,7 +979,7 @@ def evaluate_detection(
             on_hand:PointingDetection, off_hand:PointingDetection, gt:np.ndarray, accepted_gt_pointing_labels:list[int], distance:int,
             any_hit:bool, true_positives_i:bool, true_positives_ii:bool, false_positives_i:bool, false_positives_ii:bool,
             handed_frame_tp_rate:int, handed_frame_fp_rate:int, handed_frame_tn_rate:int, handed_frame_fn_rate:int, pointing_frames:int,
-            latency_succeeded:list[int], latency_failed:list[int], hold_frames: tuple[int,int], window_start:int, hand,
+            latency_succeeded:list[int], latency_failed:list[int], hold_frames: tuple[int,int], window_start:int,
             fpi_class_probs, fpii_class_probs, tpi_class_probs, tpii_class_probs, fn_class_probs
         ):
         
@@ -1007,15 +1012,10 @@ def evaluate_detection(
         )
 
         if on_hand.pointing_event is not None:
-            raw_labels = np.concat(
-                (
-                    on_hand.raw_labels[on_hand.pointing_event, :],
-                    np.zeros(on_hand.raw_labels.shape[1]) if off_hand is None else off_hand.raw_labels[on_hand.pointing_event, :]
-                ) if hand else (
-                    np.zeros(on_hand.raw_labels.shape[1]) if off_hand is None else off_hand.raw_labels[on_hand.pointing_event, :],
-                    on_hand.raw_labels[on_hand.pointing_event, :]
-                ), axis=0
-            )
+            raw_labels = np.concat((
+                on_hand.raw_labels[on_hand.pointing_event, :],
+                np.zeros(on_hand.raw_labels.shape[1]) if off_hand is None else off_hand.raw_labels[on_hand.pointing_event, :]
+            ), axis=0)
             raw_labels = raw_labels.reshape(1, raw_labels.shape[0])
 
             trial_frame = window_start + (on_hand.pointing_event*5)
@@ -1050,30 +1050,21 @@ def evaluate_detection(
 
                 latency_failed.append(latency)
         elif on_hand is not None and off_hand is not None and accepted_pointing_frames.shape[0] > 0:
-            missing_holds = np.concat(
-                (
-                    on_hand.raw_labels[accepted_pointing_frames, :],
-                    off_hand.raw_labels[accepted_pointing_frames, :]
-                ) if hand else (
-                    off_hand.raw_labels[accepted_pointing_frames, :],
-                    on_hand.raw_labels[accepted_pointing_frames, :]
-                ), axis=(1 if accepted_pointing_frames.shape[0]>1 else 0)
-            )
+            missing_holds = np.concat((
+                on_hand.raw_labels[accepted_pointing_frames, :],
+                off_hand.raw_labels[accepted_pointing_frames, :]
+            ), axis=(1 if accepted_pointing_frames.shape[0]>1 else 0))
             if missing_holds.ndim < 2:
                 missing_holds = missing_holds.reshape(1, missing_holds.shape[0])
             fn_class_probs.append(missing_holds)
 
         if off_hand.pointing_event is not None:
             false_positives_ii = True
-            raw_labels = np.concat(
-                (
-                    np.zeros(off_hand.raw_labels.shape[1]) if on_hand is None else on_hand.raw_labels[off_hand.pointing_event, :],
-                    off_hand.raw_labels[off_hand.pointing_event, :]
-                ) if hand else (
-                    off_hand.raw_labels[off_hand.pointing_event, :],
-                    np.zeros(off_hand.raw_labels.shape[1]) if on_hand is None else on_hand.raw_labels[off_hand.pointing_event, :]
-                ), axis=0
-            )
+            raw_labels = np.concat((
+                off_hand.raw_labels[off_hand.pointing_event, :],
+                np.zeros(off_hand.raw_labels.shape[1]) if on_hand is None else on_hand.raw_labels[off_hand.pointing_event, :]
+            ), axis=0)
+
             raw_labels = raw_labels.reshape(1, raw_labels.shape[0])
             fpii_class_probs.append(raw_labels)
             true_positives_ii = False
@@ -1195,6 +1186,8 @@ def evaluate_detection(
     l_len = 0
     classification_failures = []
     for trial_key, (trial_annotations, trial_windows) in trials.items():
+        if exit_event.is_set():
+            break
         # Trial Meta
         hand                      = trial_annotations[PointingDatasetBuilder.POINTING_HAND]
         behaviour                 = trial_annotations[PointingDatasetBuilder.BEHAVIOUR_INFO][1]
@@ -1306,7 +1299,6 @@ def evaluate_detection(
                         any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, 
                         handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames,
                         latency_succeeded, latency_failed, hold_frames, prediction_start_frame,
-                        True,
                         fpi_class_probs, fpii_class_probs, tpi_class_probs, tpii_class_probs, fn_class_probs
                     )
                 # if (left_pointing_event.pointing_event is not None):
@@ -1322,7 +1314,6 @@ def evaluate_detection(
                         any_hit, true_positives_i, true_positives_ii, false_positives_i, false_positives_ii, 
                         handed_frame_tp_rate, handed_frame_fp_rate, handed_frame_tn_rate, handed_frame_fn_rate, pointing_frames,
                         latency_succeeded, latency_failed, hold_frames, prediction_start_frame,
-                        False,
                         fpi_class_probs, fpii_class_probs, tpi_class_probs, tpii_class_probs, fn_class_probs
                     )
                 # if (right_pointing_event.pointing_event is not None):
@@ -1398,7 +1389,7 @@ def evaluate_detection(
         evaluation_results["True Positive (II) Class Probabilities"].append(tpii_class_probs)
         evaluation_results["False Positive (I) Class Probabilities"].append(fpi_class_probs)
         evaluation_results["False Positive (II) Class Probabilities"].append(fpii_class_probs)
-        evaluation_results["False Positive (III) Class Probabilities"].append(fpii_class_probs)
+        evaluation_results["False Positive (III) Class Probabilities"].append(fpiii_class_probs)
         evaluation_results["True Negative Class Probabilities"].append(tn_class_probs)
         evaluation_results["False Negative Class Probabilities"].append(fn_class_probs)
 
@@ -1507,6 +1498,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     in_non_pointing_gesture_latency = evaluation_results["Within Non-Pointing Gesture Latency"]
     out_non_pointing_gesture_latency = evaluation_results["Outside Non-Pointing Gesture Latency"]
     
+    print("Getting latency")
     tpl = []
     fpl = []
     in_npgl = []
@@ -1562,7 +1554,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
     if log:
         console.print(metrics_table)
 
-
+    print("Getting misclassification class probs")
     classificication_class_probs = {}
     for class_prob_label in [
         "True Positive (I) Class Probabilities",
@@ -1574,6 +1566,7 @@ def process_evaluation(evaluation_results, model_config_label, trial_count, poin
         "False Negative Class Probabilities"
     ]:
         if class_prob_label in evaluation_results:
+            print(class_prob_label)
             class_probs = evaluation_results[class_prob_label]
             classificication_class_probs[class_prob_label] = []
             if len(class_probs) > 0:
@@ -1997,7 +1990,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
         early_hist_bins = np.linspace(early_start, early_end, bin_count+1)
         early_hist, _ = np.histogram(early_false_latency, bins=early_hist_bins, range=(early_start, early_end))
         axes[0].hist(early_hist_bins[:-1], early_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=early_hist, color="#8F6F44")
-        # axes[0].set_yscale('log')
+        axes[0].set_yscale('log')
         del early_hist_bins, early_hist
     else:
         axes[0].text(0.5, 0.5, "N/A...", color='r')
@@ -2012,7 +2005,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
         valid_hist_bins = np.linspace(valid_start, valid_end, bin_count+1)
         valid_hist, _ = np.histogram(true_latency, bins=valid_hist_bins, range=(valid_start, valid_end))
         axes[1].hist(valid_hist_bins[:-1], valid_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=valid_hist, color="#415E85")
-        # axes[1].set_yscale('log')
+        axes[1].set_yscale('log')
         del valid_hist_bins, valid_hist
     else:
         axes[1].text(0.5, 0.5, "N/A...", color='r')
@@ -2026,7 +2019,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
         late_hist_bins =  np.linspace(late_start, late_end, bin_count+1)
         late_hist, _ = np.histogram(late_false_latency, bins=late_hist_bins, range=(late_start, late_end))
         axes[2].hist(late_hist_bins[:-1], late_hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=late_hist, color="#8F4444")
-        # axes[2].set_yscale('log')
+        axes[2].set_yscale('log')
         del late_hist_bins, late_hist
     else:
         axes[2].text(0.5, 0.5, "N/A...", color='r')
@@ -2109,6 +2102,7 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
     fig.savefig(latency_fig_path)
     plt.close(fig)
 
+    print("Class Probabilities")
     # Class probabilities
     print("Creating Missclassification Plots")
     tpi_class_probs = metrics["True Positive (I) Class Probabilities"]
@@ -2125,41 +2119,50 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
         "#0D3379", "#205BA7","#74A2DD",
     ]
     class_names = ["Null", "Start", "Hold"]
-    hand_names = ["Left", "Right"]
-    for s_name, name, probs in [
-        ("TPiP", "True Positive (I) Class Probabilities", tpi_class_probs),
-        ("TPiiP", "True Positive (II) Class Probabilities", tpii_class_probs),
-        ("FPiP", "False Positive (I) Class Probabilities", fpi_class_probs),
-        ("FPiiP", "False Positive (II) Class Probabilities", fpii_class_probs),
-        ("FPiiiP", "False Positive (III) Class Probabilities", fpiii_class_probs),
-        ("TNP", "True Negative Class Probabilities", tn_class_probs),
-        ("FNP", "False Negative Class Probabilities", fn_class_probs)
+    hand_names = [("On Hand", "Left"), ("Off Hand", "Right")]
+    start = 0.
+    end = 1.
+    hist_bins = np.linspace(start, end, bin_count+1)
+    for s_name, name, sub_probs in [
+        ("TruePositives", "True Positives Class Probabilities", [    
+            ("True Positive (I)", tpi_class_probs, 0),
+            ("True Positive (II)", tpii_class_probs, 0)
+        ]),
+        ("FalsePositives", "False Positives Class Probabilities", [
+            ("FPiP", fpi_class_probs, 0),
+            ("FPiiP", fpii_class_probs, 0),
+            ("FPiiiP", fpiii_class_probs, 1)
+        ]),
+        ("Negatives", "Negative Trial Class Probabilities", [
+            ("TNP", tn_class_probs, 1),
+            ("FNP", fn_class_probs, 0)
+        ])
     ]:
         # print(f"Plotting {name} - {probs.shape}")
-        start = 0.
-        end = 1.
-        if probs.shape[0] > 0:
-            fig, axes = plt.subplots(ncols=3, nrows=2, figsize=(16, 8), sharex=True, sharey=True)
-            fig.suptitle(name)
-            # print(axes.shape)
-            for i, j in [(i, j) for i in range(2) for j in range(3)]:
-                idx = (3*i) + j
-                # print(i,j,idx)
-                class_probs = probs[:, idx]
-                # print(class_probs)
-                hist_bins =  np.linspace(start, end, bin_count+1)
-                # print(f"bins: {hist_bins}")
-                hist, _ = np.histogram(class_probs, bins=hist_bins, range=(start, end))
-                # print(f"hist: {hist}")
-                axes[i,j].hist(hist_bins[:-1], hist_bins, histtype='bar', edgecolor='k', linewidth=0.2, weights=hist, color=class_colours[idx])
-                # axes[2].set_yscale('log')
-                # print(f"Setting x label")
-                if i > 0:
-                    axes[i,j].set_xlabel(f"{class_names[j]} Probability")
-                # print(f"Setting y label")
-                if j < 1:
-                    axes[i,j].set_ylabel(f"{hand_names[i]}")
-                del hist_bins, hist
+        fig, axes = plt.subplots(ncols=len(sub_probs), nrows=2, figsize=(16, 8), sharex=True, sharey=True)
+        fig.suptitle(name)
+
+        # print(axes.shape)
+        for i, (p_name, probs, hand_name_idx) in enumerate(sub_probs):
+            if probs.shape[0] > 0:
+                for j in range(2):
+                    hand_hist_data = []
+                    hand_hist_colours = []
+                    hand_hist_labels = []
+                    for k in range(3):
+                        idx = (3*j) + k
+                        class_probs = probs[:, idx]
+                        hist, _ = np.histogram(class_probs, bins=hist_bins, range=(start, end))
+                        hand_hist_data.append(hist)
+                        hand_hist_colours.append(class_colours[idx])
+                        hand_hist_labels.append(class_names[k])
+                    axes[j,i].set_ylabel(f"{hand_names[j][hand_name_idx]}")
+
+                    if j > 0:
+                        axes[j,i].set_xlabel(f"{p_name} Probability")
+                    axes[j, i].hist([hist_bins[:-1] for _ in range(3)], [hist_bins for _ in range(3)], histtype='bar', edgecolor='k', linewidth=0.2, weights=hand_hist_data, color=hand_hist_colours, label=hand_hist_labels)
+                    axes[j, i].legend()
+                    # del hand_hist_data, hand_hist_colours, hand_hist_labels
             # print(f"Getting path for {name}")
             strict_path = join(metrics_plots, model_config[1])
             if not isdir(strict_path):
@@ -2170,9 +2173,9 @@ def save_metrics(model_config, metrics, metrics_path, metrics_plots):
             model_config_path = join(resolution_config_path, model_config[0])
             if not isdir(model_config_path):
                 mkdir(model_config_path)
-            latency_fig_path = join(model_config_path, f"ClassProb_{model_config[2]}_{s_name}.png")
-            # print(f"Saving {latency_fig_path} plot")
-            fig.savefig(latency_fig_path)
+            class_prob_fig_path = join(model_config_path, f"ClassProb_{model_config[2]}_{s_name}.png")
+            # print(f"Saving {class_prob_fig_path} plot")
+            fig.savefig(class_prob_fig_path)
             plt.close(fig)
 
     return trial_accuracy_mean, model_config_path
@@ -2199,10 +2202,10 @@ def group_windows_by_trial(dataset, fields=None):
     return grouped_test_trials
 
 def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots):
-    def process_lpocv_fold(fold_grouped_trial_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, p_bar, lpocv_task, fold_idx, lpocv_queue:Queue):
+    def process_lpocv_fold(fold_grouped_trial_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, p_bar, lpocv_task, fold_idx, lpocv_queue:Queue, e:Event):
         try:
             model = model_builder(threshold, dual_pointing_resulution_strategy)
-            evaluation, classification_failures = evaluate_detection(model, using_joint_classes, pointing_class, lpocv_dataset, fold_grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx)
+            evaluation, classification_failures = evaluate_detection(model, using_joint_classes, pointing_class, lpocv_dataset, fold_grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx, exit_event=e)
             model.free()
 
             # lpocv_evaluations.append(processed_evaluation)
@@ -2252,22 +2255,43 @@ def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_
     relaxed_eval = ("Relaxed (START & HOLD)", [pointing_class, pointing_class-1])
 
     model_configurations = get_model_configs(models, input_features, model_class_sizes, pointing_class, 1 if model_args.resample is None else model_args.resample)
-    with Progress(console=console) as p_bar, ThreadPoolExecutor(max_workers=6) as executor:
+    cancelled = False
+    exit_event = Event()
+    executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ModelConfigTesting")
+    queue = Queue()
+    def shutdown_pool(signum, frame):
+        print(f"Shutting down the threadpool {executor._thread_name_prefix}")
+        print(f"Shutting down the threadpool {executor._thread_name_prefix}")
+        print(f"Shutting down the threadpool {executor._thread_name_prefix}")
+        print(f"Shutting down the threadpool {executor._thread_name_prefix}")
+        queue.put((None, None))
+        exit_event.set()
+        executor.shutdown(wait=False, cancel_futures=True)
+    print("Updating interrupt handler")
+    original_sig_handler = signal.signal(signal.SIGINT, shutdown_pool)
+    print("interrupt handler updated")
+    with Progress(console=console) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
         threshold_task = p_bar.add_task("Evaluating current model configuration against thresholds", total=None)
         lpocv_task = p_bar.add_task("Evaluating trial level performance for model configuration", total=None)
         # multipoint = p_bar.add_task("Evaluating against different multiple pointing event resolution", total=None)
         for model_name, model_builder, thresholds, strict_evaluation_only in model_configurations:
             # Some decoders may not be applicable to all underlying models due to the number of classes they predict, so we want to skip if the case.
+            if cancelled:
+                break
             if thresholds is None:
                 console.print(f"Skipping {model_name} as it is not applicable for the underlying model")
                 continue
             for strictness_level, accepted_gt_pointing_labels in [strict_eval] if strict_evaluation_only else [relaxed_eval]:#, strict_eval]:
+                if cancelled:
+                    break
                 if len(accepted_gt_pointing_labels) > pointing_class:
                     console.print(f"Skipping {strictness_level} evaluation as there are no start phases in the ground truth")
                     continue
                 p_bar.reset(threshold_task, description=f"{strictness_level} evaluation (Pointing Detected in {accepted_gt_pointing_labels}) of {model_name}", total=len(thresholds))
                 for threshold_label, threshold in thresholds:
+                    if cancelled:
+                        break
                     console.log(f"Accepting Early detections if within {valid_early_distance} frames")
                     # p_bar.reset(multipoint, description=f"Evaluating against different multiple pointing event resolution", total=3)
                     dual_pointing_resulution_strategy = FreePointDetection.HIGHEST_CONFIDENCE
@@ -2277,18 +2301,26 @@ def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_
                     futures = []
                     for fold_idx, fold_trial_grouped_windows in enumerate(grouped_trial_lpocv_folds):
                         console.log(f"{fold_idx} | Evaluating {len(fold_grouped_trial_windows)} Resampled Trials")
-                        f = executor.submit(process_lpocv_fold, fold_trial_grouped_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, dual_pointing_resulution_strategy, p_bar, lpocv_task, fold_idx, lpocv_queue)
+                        f = executor.submit(process_lpocv_fold, fold_trial_grouped_windows, lpocv_dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_early_distance, dual_pointing_resulution_strategy, p_bar, lpocv_task, fold_idx, lpocv_queue, exit_event)
                         futures.append(f)
                 
                     lpocv_metrics = {}
                     behaviour_metrics = {}
                     classification_failures = []
                     for future in as_completed(futures):
+                        if cancelled:
+                            break
                         future_except = future.exception()
                         if future_except is not None:
                             console.log(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
+                        if future.cancelled():
+                            cancelled = True
+                            break
                         while not lpocv_queue.empty():
                             fold_idx, fold_result = lpocv_queue.get()
+                            if fold_idx is None and fold_result is None:
+                                cancelled = True
+                                break
                             if fold_result is None:
                                 console.log(f"LPOCV Fold {fold_idx} could not be performed, see logs for error")
                             else:
@@ -2335,17 +2367,26 @@ def lpocv_processing(trials, checkpoint_dir, model_path, architecture, expected_
                         
                     # p_bar.advance(multipoint)                
                     p_bar.advance(threshold_task)
+                    
             p_bar.advance(mc_task)
+            if cancelled:
+                break
+
+    if cancelled:
+        exit(1)
+
+    signal.signal(signal.SIGINT, original_sig_handler)
+    executor.shutdown()
 
     del lpocv_dataset
     del lpocv_folds
     return best_model_config
 
 def test_processing(trials, checkpoint_dir, model_path, architecture, expected_trial_length, input_features, output_features, model_args, trial_limit, metrics_path, metrics_plots, workers=6, precomputed=None):
-    def process_threshold(grouped_trial_windows, dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, use_precomputed, p_bar, fold_idx, queue:Queue):
+    def process_threshold(grouped_trial_windows, dataset, model_builder, threshold, using_joint_classes, pointing_class,accepted_gt_pointing_labels, distance, dual_pointing_resulution_strategy, use_precomputed, p_bar, fold_idx, queue:Queue, exit_event:Event):
         try:
             model = model_builder(threshold, dual_pointing_resulution_strategy)
-            evaluation = evaluate_detection(model, using_joint_classes, pointing_class, dataset, grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx, use_precomputed)
+            evaluation = evaluate_detection(model, using_joint_classes, pointing_class, dataset, grouped_trial_windows, p_bar, accepted_gt_pointing_labels, distance, fold_idx, use_precomputed, exit_event)
             model.free()
             queue.put((fold_idx, evaluation))
             # return (fold_idx, evaluation)
@@ -2377,7 +2418,23 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
     relaxed_eval = ("Relaxed (START & HOLD)", [pointing_class, pointing_class-1])
 
     model_configurations = get_model_configs(models, input_features, model_class_sizes, pointing_class, 1 if model_args.resample is None else model_args.resample)
-    with Progress(console=console, refresh_per_second=0.5) as p_bar, ThreadPoolExecutor(max_workers=workers) as executor:
+    cancelled = False
+    exit_event = Event()
+    executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ModelConfigTesting")
+    queue = Queue()
+
+    def shutdown_pool(signum, frame):
+        print(f"Shutting down the threadpool {executor._thread_name_prefix}")
+        print(f"Shutting down the threadpool {executor._thread_name_prefix}")
+        print(f"Shutting down the threadpool {executor._thread_name_prefix}")
+        print(f"Shutting down the threadpool {executor._thread_name_prefix}")
+        queue.put((None, None))
+        exit_event.set()
+        cancelled = True
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    original_sig_handler = signal.signal(signal.SIGINT, shutdown_pool)
+    with Progress(console=console, refresh_per_second=0.5) as p_bar:
         mc_task = p_bar.add_task("Evaluating trial level performance for model configurations", total=len(model_configurations))
         threshold_task = p_bar.add_task("Evaluating current model configuration against thresholds", total=None)
         # multipoint = p_bar.add_task("Evaluating against different multiple pointing event resolution", total=None)
@@ -2394,11 +2451,10 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                 console.log(f"Accepting Early detections if within {valid_late_distance} frames")
                 # p_bar.reset(multipoint, description=f"Evaluating against different multiple pointing event resolution", total=3)
                 dual_pointing_resulution_strategy = FreePointDetection.HIGHEST_CONFIDENCE
-                queue = Queue()
                 futures = []
                 for fold_idx, threshold in thresholds:
                     console.log(f"Scheduling threshold: {fold_idx}")
-                    f = executor.submit(process_threshold, grouped_trials, dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_late_distance, dual_pointing_resulution_strategy, precomputed is not None, p_bar, fold_idx, queue)
+                    f = executor.submit(process_threshold, grouped_trials, dataset, model_builder, threshold, using_joint_classes, pointing_class, accepted_gt_pointing_labels, valid_late_distance, dual_pointing_resulution_strategy, precomputed is not None, p_bar, fold_idx, queue, exit_event)
                     futures.append(f)
 
                 console.log("Awaiting futures")
@@ -2408,12 +2464,21 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                         future_except = future.exception(5)
                         if future_except is not None:
                             print(f"Future Failed: {''.join(traceback.format_exception(future_except))}")
+                            continue
+                        future_cancelled = future.cancelled()
+                        if future_cancelled:
+                            print(f"Future Cancelled")
+                            continue
                     except:
                         console.print_exception(width=120, word_wrap=True, show_locals=True)
 
                     while not queue.empty():
                         print(f"Future Completed")
                         threshold_label, fold_result = queue.get()
+                        if threshold_label is None and fold_result is None:
+                            print("Cancelling")
+                            cancelled=True
+                            break
                         if fold_result is None:
                             print(f"{threshold_label} | could not be performed, see logs for error")
                         else:
@@ -2442,9 +2507,19 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
                                 best_model_config = ((model_name, model_builder, model_params, models[0].nan_strategy), (threshold_label, threshold, dual_pointing_resulution_strategy), pointing_class)
                                 best_model_score = handed_trial_accuracy_mean
                         p_bar.advance(threshold_task)
-                    # p_bar.advance(multipoint)                
-            p_bar.advance(mc_task)
+                    # p_bar.advance(multipoint)       
 
+                    if cancelled:
+                        break         
+            p_bar.advance(mc_task)
+            if cancelled:
+                break
+
+    if cancelled:
+        exit(1)
+
+    signal.signal(signal.SIGINT, original_sig_handler)
+    executor.shutdown()
     del dataset
     del grouped_trials
     
@@ -2545,7 +2620,14 @@ def precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_
     precomputed_trials = {}
     model = FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, pointing_class, 1 if model_args.resample is None else model_args.resample)
 
-    with Progress(console=console) as p_bar, ThreadPoolExecutor(max_workers=workers) as executor:
+    cancelled = False
+    exit_event = Event()
+    executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ModelPrecomp")
+    queue = Queue()
+    print("Updating interrupt handler")
+    original_sig_handler = signal.signal(signal.SIGINT, lambda i, f, p=executor, q=queue, e=exit_event: shutdown_pool(i, f, p, q, e))
+    print("interrupt handler updated")
+    with Progress(console=console) as p_bar:
         grouped_trials = group_windows_by_trial(dataset)
         tpc_task = p_bar.add_task("Precomputing model output", total=len(grouped_trials))
         wpc_task = p_bar.add_task("...", total=None)
@@ -2599,6 +2681,12 @@ def precompute_model_output(precomputed_dir_path, trials, checkpoint_dir, model_
     del dataset
     model.free()
     del model
+
+    if cancelled:
+        exit(1)
+
+    signal.signal(signal.SIGINT, original_sig_handler)
+    executor.shutdown()
 
     return precomputed_trials
 
