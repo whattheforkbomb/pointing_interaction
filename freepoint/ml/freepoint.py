@@ -15,6 +15,7 @@ from os import mkdir, listdir
 
 import numpy as np
 import pandas as pd
+from scipy.ndimage import median_filter
 
 ## Models
 # from torchsummary import summary
@@ -154,6 +155,30 @@ class NetworkWrapper(DetectionModel):
                 return predictions.numpy()
         else:
             return predictions
+        
+class OneHandedModelWrapper(DetectionModel):
+    def __init__(self, left: DetectionModel, right: DetectionModel, executor: ThreadPoolExecutor|None=None, timeout_seconds:int=2):
+        super().__init__(f"2x One-Handed {left.name}", left.window_size, left.prediction_length)
+        self.left = left
+        self.right = right
+        self.executor = executor
+        self.timeout_seconds = timeout_seconds
+
+    def make_prediction(self, window):
+        if self.executor is not None:
+            left_out = self.executor.submit(self.left.make_prediction, window)
+            right_out = self.right.make_prediction(window)
+            try:
+                left_out = left_out.result(self.timeout_seconds)
+            except CancelledError as ce:
+                left_out = np.zeros_like(right_out)
+            except Exception as ex:
+                left_out = np.zeros_like(right_out)
+        else:
+            left_out = self.left.make_prediction(window)
+            right_out = self.right.make_prediction(window)
+
+        return np.concatenate((left_out, right_out), axis=1 if left_out.ndim > 1 else 0)
 
 
 ############################################################################################################################################################ 
@@ -195,48 +220,145 @@ class NetworkWrapper(DetectionModel):
 #   
 ############################################################################################################################################################ 
 
-class PointingDetection():
-    def __init__(self, raw_labels, possible_start):
-        self.raw_labels: np.ndarray[int] = raw_labels
-        self.detected_pointing_phases: np.ndarray[bool] = detected_pointing_phases
-        self.possible_events: np.ndarray[bool] = possible_events
-        self.pointing_event: int = pointing_event
+class PointingDetectionEvent():
+    def __init__(self, start:int, hold_confidence:np.ndarray, end:int|None=None, max_buffer_length:int=40):
+        self.start = start
+        self.end = end
+        self.buffer = np.copy(hold_confidence)
+        self.max_buffer_length = max_buffer_length
+    
+    @property
+    def duration(self):
+        return self.buffer.shape[0]
+    
+    @property
+    def is_complete(self):
+        return self.end is not None
+    
+    @property
+    def most_confident(self):
+        idx = np.argmax(self.buffer, axis=self.buffer.ndim-1)
+        return self.start+idx, self.buffer[idx]
+    
+    def extend(self, window_length:int, hold_confidence:np.ndarray, end:int|None=None):
+        buffer = np.concatenate((self.buffer, hold_confidence), axis = self.buffer.ndim-1)
+        self.end = end
+        self.start = self.start-window_length
+        if buffer.shape[0] > self.max_buffer_length:
+            buffer = buffer[-self.max_buffer_length:]
 
 class OutputDecoder():
     def __init__(self, pointing_label:int, description:str):
         self.pointing_label = pointing_label
         self.description = description
 
-    def decode_output(self, prediction_labels) -> PointingDetection:
+    def decode_output(self, class_predictions:np.ndarray, ongoing_event:PointingDetectionEvent) -> PointingDetectionEvent:
         raise NotImplementedError("Please Implement this method")
-    
-class VectorPredictor():
-    def __init__(self, model):
-        pass
 
-class OneHandedModelWrapper(DetectionModel):
-    def __init__(self, left: DetectionModel, right: DetectionModel, executor: ThreadPoolExecutor|None=None, timeout_seconds:int = 2):
-        super().__init__(f"2x One-Handed {left.name}", left.window_size, left.prediction_length)
-        self.left = left
-        self.right = right
-        self.executor = executor
-        self.timeout_seconds = timeout_seconds
+class MultiThresholdPrecedingStartDecoder(OutputDecoder):
+    def __init__(
+        self, min_start_duration:int, 
+        min_start_threshold:float, min_hold_threshold:float, required_start_threshold:tuple[float, int]=(0.,0), required_hold_threshold:tuple[float,int]=(0.,0),
+        smooth_model_output:bool=False, is_contiguous:bool=False, fragmentation_allowance:int=0
+    ):
+        '''
+            :param min_start_duration: The number of predicted `START` frames required ahead of a predicted `HOLD` phase
+            :param min_start_threshold: The minimum threshold accepted for the `START` phase
+            :param min_hold_threshold: The minimum threshold accepted for the `HOLD` phase
+            :param required_start_threshold: The threshold and number of frames that must exceed this threshold in the predicted `START` phase
+            :param required_hold_threshold: he threshold and number of frames that must exceed this threshold in the predicted `HOLD` phase
+            :param smooth_model_output: Whether model output should be smoothed using a median filter. This is to help reduce effects of model output fragmentation
+            :param is_contiguous: Whether the predicted `START` phases must be contiguous.
+            :param fragmentation_allowance: How many frames ahead of the predicted `HOLD` phase can the predicted `START` phase be?
+        '''
+        
+        contiguous_description = ' Contiguous' if is_contiguous else ''
+        fragmentation_description = f', within {fragmentation_allowance} frames,' if fragmentation_allowance>0 else ''
+        advanced_start_phase_thresholding = f", w/ >= {required_start_threshold[0]} frames >= {required_start_threshold[1]}" if required_start_threshold[0] > 0 else ''
+        advanced_hold_phase_thresholding = f", w/ >= {required_hold_threshold[0]} frames >= {required_hold_threshold[1]}" if required_hold_threshold[0] > 0 else ''
+        description = f"Require {min_start_duration}{contiguous_description} Start frames{fragmentation_description} of a Hold frame. P(Start) >= {min_start_threshold}{advanced_start_phase_thresholding}, P(Hold) >= {min_hold_threshold}{advanced_hold_phase_thresholding}"
+        super().__init__(2, description) # must be 2, as only works for models that predict NULL (0), START (1), and HOLD (2)
+        
+        self.min_start_duration = min_start_duration
+        self.min_start_threshold = min_start_threshold
+        self.min_hold_threshold = min_hold_threshold
+        self.required_start_threshold = required_start_threshold
+        self.required_hold_threshold = required_hold_threshold
+        self.smooth_model_output = smooth_model_output
+        self.is_contiguous = is_contiguous
+        if self.is_contiguous:
+            self.valid_sequence_mask = np.ones(self.min_start_duration)
+        self.fragmentation_allowance = fragmentation_allowance
 
-    def make_prediction(self, window):
-        if self.executor is not None:
-            left_out = self.executor.submit(self.left.make_prediction, window)
-            right_out = self.right.make_prediction(window)
-            try:
-                left_out = left_out.result(self.timeout_seconds)
-            except CancelledError as ce:
-                left_out = np.zeros_like(right_out)
-            except Exception as ex:
-                left_out = np.zeros_like(right_out)
-        else:
-            left_out = self.left.make_prediction(window)
-            right_out = self.right.make_prediction(window)
+        self.buffer = np.zeros((min_start_duration+self.fragmentation_allowance, 2))
 
-        return np.concatenate((left_out, right_out), axis=1 if left_out.ndim > 1 else 0)
+    def decode_output(self, class_predictions:np.ndarray, ongoing_event:PointingDetectionEvent|None) -> PointingDetectionEvent:
+        start_class_indices = [0, 1] if ongoing_event is not None else [0]
+
+        buffer_len = self.buffer.shape[0]
+
+        buf = np.zeros((buffer_len+class_predictions.shape[0], self.buffer.shape[1]))
+        buf[:buffer_len,:] = self.buffer
+        buf[buffer_len:,:] = class_predictions[:, 1:]
+
+        if self.smooth_model_output:
+            # Only need to smooth the last value from the buffer
+            buf[buffer_len-1:, :] = median_filter(buf[buffer_len-1:], 3, axes=1)
+        
+        is_start = (buf[:, start_class_indices] > self.min_start_threshold)
+        if is_start.ndim > 1:
+            is_start = np.any(is_start, axis=0)
+        
+        if self.required_start_threshold[0] > 0:
+            # Ignore detected start if below require threshold
+            strict_is_start = buf[is_start, start_class_indices] > self.required_start_threshold[1]
+            if strict_is_start.ndim > 1:
+                strict_is_start = np.any(strict_is_start, axis=0)
+            if np.sum(strict_is_start) < self.required_start_threshold[0]:
+                is_start[:] = False
+
+        ## Find Hold Frames:
+        is_hold = (buf[buffer_len:,1] >= self.min_hold_threshold)
+
+        if self.required_hold_threshold[0] > 0:
+            # Ignore detected hold if below require threshold
+            strict_is_hold = buf[is_hold, 1] > self.required_hold_threshold[1]
+            if np.sum(strict_is_hold) < self.required_hold_threshold[0]:
+                is_hold[:] = False
+
+        # possible hold frame indices
+        is_hold = (np.nonzero(is_hold)[0]+buffer_len)
+        
+        for possible_hold_idx in is_hold.tolist():
+            # Remove pointing detections if there is less than the required number of the start phase being predicted
+            if self.is_contiguous:
+                found_start_sequences = np.correlate(is_start[possible_hold_idx-buffer_len:possible_hold_idx] > 0, self.valid_sequence_mask) >= self.min_start_duration
+                if not np.any(found_start_sequences):
+                    is_hold[possible_hold_idx-buffer_len] = False
+            else:
+                start_count = np.sum(is_start[possible_hold_idx-buffer_len:possible_hold_idx])
+                if start_count < self.min_start_duration:
+                    is_hold[possible_hold_idx-buffer_len] = False
+        
+        self.buffer = np.array(buf[buf.shape[0]-buffer_len:])
+
+        # check for valid hold phases
+        hold_start = None
+        hold_end = None
+        for h_idx in range(is_hold.shape[0]):
+            if not is_hold[h_idx]:
+                if hold_start is not None:
+                    # TODO: check if null is likely...
+                    break
+            else:
+                if hold_start is None:
+                    hold_start = h_idx
+                hold_end = h_idx
+
+        # TODO: check for existing event, check if end of hold phase or 
+
+    def clear(self):
+        self.buffer[:,:] = 0.
     
 # TODO:
 # - Adjust detection to manage a PointingEvent for each hand.
@@ -251,24 +373,32 @@ class OneHandedModelWrapper(DetectionModel):
 #     - Have the Vector Prediction thread evaluate the pointing event.
 #     - We may want to track the target positions, either in global space, or in the egocentric space...
 # - Once an event has been detected, we should suppress subsequent events, based on the expected selection/gesture time from our prior work.
+
+
 class GestureDetection():
     FIRST_EVENT = "FIRST"
     HIGHEST_CONFIDENCE = "CONFIDENCE"
     OMIT = "OMIT"
 
     def __init__(
-            self, model: DetectionModel, output_decoders: tuple[OutputDecoder, OutputDecoder], 
-            frame_duration_ms:int, 
-            executor: ThreadPoolExecutor|None = None
+        self, model: DetectionModel, output_decoders: tuple[OutputDecoder, OutputDecoder], 
+        frame_duration_ms:int, 
+        executor: ThreadPoolExecutor|None = None,
+        provide_class_probabilities:bool=False
     ):
         self.left_hand_decoder = output_decoders[0]
         self.right_hand_decoder = output_decoders[1]
         self.executor = executor
         self.detection_model = model
         self.prediction_length = self.detection_model.prediction_length
+        self.provide_class_probabilities = provide_class_probabilities
+
         selection_time_min = 962.61 - 248.51 # median and iqr. of the selection time from (Whiffing. J, et. al, 2025), this will capture 75% of trials from their study.
         event_buffer_len = int(np.ceil(selection_time_min / (frame_duration_ms * self.detection_model.prediction_length))) # get the number of windows that represents the 'minimum' selection duration
         self.event_buffer = np.zeros(event_buffer_len)
+        
+        self.left_pointing_event = None
+        self.right_pointing_event = None
 
     @staticmethod
     def get_handed_probabilities(class_probabilities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -287,9 +417,8 @@ class GestureDetection():
                 right = class_probabilities[:, 3:].copy()
         
         return left, right, 2 if class_probabilities.shape[1] > 4 else 1
-
-    def process_window(self, window: np.ndarray):
-
+    
+    def process_window(self, window: np.ndarray) -> tuple[PointingDetectionEvent|None, PointingDetectionEvent|None] | tuple[PointingDetectionEvent|None, np.ndarray, PointingDetectionEvent|None, np.ndarray]:
         def take_first(left, right):
             if left.pointing_event[0] < right.pointing_event[0]:
                 right.pointing_event = None
@@ -347,6 +476,9 @@ class GestureDetection():
 
     #     )
 
+class VectorPredictor():
+    def __init__(self, model):
+        pass
 class FreePoint():
 
     def __init__(gesture_detection: GestureDetection, vector_prediction: VectorPredictor):
