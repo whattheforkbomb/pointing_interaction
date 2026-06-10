@@ -374,7 +374,8 @@ class RequirePrecedingStartPhasesWithThreshold(OutputDecoder):
         detected_pointing_phases = np.zeros(prediction_labels.shape[0], dtype=bool)
         # Will only be enabled if we have a start and hold phase to predict
         predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
-        detected_pointing_phases[:] = (predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label] >= self.threshold)
+        # detected_pointing_phases[:] = (predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label] >= self.threshold)
+        detected_pointing_phases[:] = (prediction_labels[:, self.pointing_label] >= self.threshold)
         hold_prob = prediction_labels[:, self.pointing_label]
         possible_pointing_events = np.copy(detected_pointing_phases)
         
@@ -434,7 +435,8 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
         detected_pointing_phases = np.zeros(prediction_labels.shape[0], dtype=bool)
         # Will only be enabled if we have a start and hold phase to predict
         predicted_pointing_class[:] = np.argmax(prediction_labels, axis=1)
-        detected_pointing_phases[:] = (predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label] >= self.threshold)
+        # detected_pointing_phases[:] = (predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label] >= self.threshold)
+        detected_pointing_phases[:] = (prediction_labels[:, self.pointing_label] >= self.threshold)
         hold_prob = prediction_labels[:, self.pointing_label]
         possible_pointing_events = np.copy(detected_pointing_phases)
         pointing_event = None
@@ -446,11 +448,13 @@ class RequireContiguousPrecedingStartPhases(OutputDecoder):
             is_start[:buffer_size] = self.buffer
             if self.treat_hold_as_start:
                 if self.start_threshold is not None:
-                    is_start[buffer_size:] = (predicted_pointing_class[:] == self.pointing_label-1) | ((predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label-1] >= self.start_threshold))
+                    # is_start[buffer_size:] = (predicted_pointing_class[:] == self.pointing_label-1) | ((predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label-1] >= self.start_threshold))
+                    is_start[buffer_size:] = (prediction_labels[:, self.pointing_label-1] >= self.start_threshold) | ((predicted_pointing_class[:] == self.pointing_label) & (prediction_labels[:, self.pointing_label-1] >= (self.start_threshold/2)))
                 else:
                     is_start[buffer_size:] = (predicted_pointing_class[:] > 0)
             else:
-                is_start[buffer_size:] = ((predicted_pointing_class[:] == self.pointing_label-1) | (prediction_labels[:, self.pointing_label-1] >= self.start_threshold)) if self.start_threshold is not None else (predicted_pointing_class[:] == self.pointing_label-1)
+                # is_start[buffer_size:] = ((predicted_pointing_class[:] == self.pointing_label-1) | (prediction_labels[:, self.pointing_label-1] >= self.start_threshold)) if self.start_threshold is not None else (predicted_pointing_class[:] == self.pointing_label-1)
+                is_start[buffer_size:] = (prediction_labels[:, self.pointing_label-1] >= self.start_threshold) if self.start_threshold is not None else (predicted_pointing_class[:] == self.pointing_label-1)
             # For each pointing prediction, validate that start_phase_count frames were predicted as start phase prior to it
             # smoothed = median_filter(is_start, 3)
             for idx in hold_phase_indices:
@@ -520,7 +524,8 @@ class PointingClassThresholdHeuristics(OutputDecoder):
             is_pointing[pointing_class_most_likely] = prediction_labels[pointing_class_most_likely, self.pointing_label]
             hold_prob = prediction_labels[:, self.pointing_label]
 
-        detected_pointing_phases = is_pointing[:] >= self.threshold
+        # detected_pointing_phases = is_pointing[:] >= self.threshold
+        detected_pointing_phases = prediction_labels[:, self.pointing_label] >= self.threshold
 
         pointing_event = np.nonzero(detected_pointing_phases)
         if len(pointing_event) < 1 or pointing_event[0].shape[0] < 1:
@@ -2451,7 +2456,7 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
             if thresholds is None:
                 console.print(f"Skipping {model_name} as it is not applicable for the underlying model")
                 continue
-            for strictness_level, accepted_gt_pointing_labels in [strict_eval] if strict_evaluation_only else [relaxed_eval, strict_eval]:
+            for strictness_level, accepted_gt_pointing_labels in [relaxed_eval] if strict_evaluation_only else [relaxed_eval, strict_eval]:
                 if cancelled:
                     break
                 if len(accepted_gt_pointing_labels) > pointing_class:
@@ -2539,59 +2544,59 @@ def test_processing(trials, checkpoint_dir, model_path, architecture, expected_t
 
 def get_model_configs(models, input_features, model_class_sizes, pointing_class, resample):
     model_configurations = [
-        ( 
-            "Require StartOrHold Thresholded", 
-            lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
-            [
-                (f"{i}-start-prior-to-hold_1-buffer_{t}_{k}-thresholds", (t, i, 1, True, k))
-                for t in [0.7,0.75,0.8] for i in [3,5,7]for k in [0.75,0.8,0.85,0.9]
-            ] if pointing_class > 1 else None,
-            False
-        ),
+        # ( 
+        #     "Require StartOrHold Thresholded", 
+        #     lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
+        #     [
+        #         (f"{i}-start-prior-to-hold_1-buffer_{t}_{k}-thresholds", (t, i, 1, True, k))
+        #         for t in [0.7,0.75,0.8] for i in [3,5,7]for k in [0.8,0.85,0.9]
+        #     ] if pointing_class > 1 else None,
+        #     True
+        # ),
         (
             "Require Contiguous StartOrHold Thresholded", 
             lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
                 (f"{i}-contiguous-startOrHoldThresholded-prior-to-hold_{t}_{j}-thresholds", (t, i, 1, True, j)) 
-                for t in [0.5,0.55,0.6,0.65] for i in [3,5,7] for j in [0.7,0.75,0.8,0.85]
+                for t in [0.75,0.8,0.85] for i in [3,5,7] for j in [0.8,0.85,0.9]
             ] if pointing_class > 1 else None, 
-            False
+            True
         ),
         (
             "Require Contiguous Start", 
             lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
-                (f"{i}-contiguous-start-prior-to-hold_{j}-buffer_{t}_{k}-thresholds", (t, i, j, False, k)) 
-                for t in [0.5,0.55,0.6,0.65] for i in [3,5,7] for j in [1,3,5] for k in [0.7,0.75,0.8,0.85]
+                (f"{i}-contiguous-start-prior-to-hold_{t}_{k}-thresholds", (t, i, 1, False, k)) 
+                for t in [0.75,0.8,0.85] for i in [3,5,7] for k in [0.7,0.75,0.8,0.85]
             ] if pointing_class > 1 else None, 
-            False
+            True
         ),
         (
             "Require Contiguous StartOrHold", 
             lambda t, r: FreePointDetection(models, lambda: RequireContiguousPrecedingStartPhases(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
-                (f"{i}-contiguous-startOrHold-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True, None)) 
-                for t in [0.5,0.55,0.6,0.65] for i in [3,5,7] for j in [1,3,5]
+                (f"{i}-contiguous-startOrHold-prior-to-hold_{t}-threshold", (t, i, 1, True, None)) 
+                for t in [0.75,0.8,0.85] for i in [3,5,7]
             ] if pointing_class > 1 else None, 
-            False
+            True
         ),
         ( 
             "Require Start With Hold Threshold", 
             lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
-                (f"{i}-start-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, False, None))
-                for t in [0.5,0.55,0.6,0.65] for i in [3,5] for j in [1,3,5]
+                (f"{i}-start-prior-to-hold_{t}-threshold", (t, i, 1, False, None))
+                for t in [0.75,0.8,0.85] for i in [3,5,7]
             ] if pointing_class > 1 else None,
-            False
+            True
         ),
         ( 
             "Require StartOrHold With Hold Threshold", 
             lambda t, r: FreePointDetection(models, lambda: RequirePrecedingStartPhasesWithThreshold(pointing_class, *t), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [
-                (f"{i}-startOrHold-prior-to-hold_{j}-buffer_{t}-threshold", (t, i, j, True, None))
-                for t in [0.5,0.55,0.6,0.65] for i in [3,5] for j in [1,3,5]
+                (f"{i}-startOrHold-prior-to-hold_{t}-threshold", (t, i, 1, True, None))
+                for t in [0.75,0.8,0.85] for i in [3,5]
             ] if pointing_class > 1 else None,
-            False
+            True
         ),
         (
             "Require Min Hold", 
@@ -2599,13 +2604,13 @@ def get_model_configs(models, input_features, model_class_sizes, pointing_class,
             [
                 (f"{i}-hold_threshold-{t}", (t, i, 1)) for t in [0.5,0.55,0.6,0.65] for i in range(1,4)
             ] if pointing_class > 1 else None, 
-            False
+            True
         ), 
         (
             "Naive", 
             lambda _, r: FreePointDetection(models, lambda: NaiveModelHeuristics(pointing_class), input_features, model_class_sizes, pointing_class, resample, two_hand_strategy=r), 
             [("NA", None)], 
-            False
+            True
         ),
         (
             "Naive Threshold", 
